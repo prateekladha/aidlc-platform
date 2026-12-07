@@ -2,3 +2,7 @@ node_modules/
 dist/
 .env
 *.pem
+
+# Python bytecode
+__pycache__/
+*.pyc

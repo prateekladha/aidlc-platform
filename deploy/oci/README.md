@@ -2,14 +2,17 @@
 
 Same practice as the dt-selfcare/rockstar-radar deploy: the app runs on an Always-Free **Ampere A1** VM;
 **secret values live in OCI Vault**, pulled via the VM's own identity (instance principal) into a **RAM-only
-(tmpfs)** volume on each boot. The DB is the **OCI Autonomous Database** (`aidlc-adb`, Oracle 23ai). The `.env`
+(tmpfs)** volume on each boot. The DB is an **OCI Autonomous Database** (Oracle 23ai): since 2026-12-07 aidlc has its own `AIDLC_APP` schema in the shared `dt-selfcare-adb` (next to rockstar-radar's `ROCKSTAR_APP`); the old `aidlc-adb` was retired. The `.env`
 on the VM holds only non-secret OCIDs.
 
 ## Already provisioned (by the platform operator, via OCI CLI)
-- **ADB**: `aidlc-adb` (Oracle 23ai, Always-Free) — the data layer.
+- **ADB**: schema `AIDLC_APP` in the shared `dt-selfcare-adb` (Oracle 23ai, Always-Free, TLS). Create the user once with
+  `deploy/oci/bootstrap-db-user.py`; the app creates its tables and indexes on start (`store.init()`).
 - **Vault**: `aidlc-vault` + `aidlc-kek`, loaded with the app secrets:
   `MASTER_KEK`, `AIDLC_OPENAI_COMPAT_*` (DeepSeek), `RAZORPAY_KEY_ID/SECRET`,
-  `ORACLE_USER/PASSWORD/CONNECT_STRING/WALLET_PASSWORD`, and `ORACLE_WALLET_PEM` (the ADB mTLS cert).
+  `ORACLE_USER/PASSWORD/CONNECT_STRING/WALLET_PASSWORD`, and `ORACLE_WALLET_PEM`. `ORACLE_USER` is `AIDLC_APP`
+  and `ORACLE_CONNECT_STRING` is the shared ADB's TLS (LOW) DSN. The wallet is optional for a TLS-only ADB; the
+  current one still works as a trust store, so the chart keeps mounting it.
 
 ## 1. Create the VM (once)
 Compute → Instances → Create: **Ubuntu 22.04**, shape **VM.Standard.A1.Flex**, public IP, your SSH key.

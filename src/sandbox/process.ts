@@ -93,6 +93,7 @@ class ProcessSandbox implements Sandbox {
             cwd: appDir, env: scrubbedEnv(this.dir, jobFile), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
         });
         this.child = child;
+        await emit('sandbox.created', { kind: 'process' });
         let tail = '';
         const keep = (b: Buffer) => { tail = (tail + b.toString('utf8')).slice(-1500); };
         child.stdout?.on('data', keep); child.stderr?.on('data', keep);

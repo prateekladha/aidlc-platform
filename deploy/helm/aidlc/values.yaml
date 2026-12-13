@@ -35,6 +35,43 @@ secrets:
   - ORACLE_WALLET_PASSWORD
   - ORACLE_WALLET_PEM
 
+# Optional integrations. Each group is its own ExternalSecret + its own k8s Secret, attached to the pod as
+# OPTIONAL env — so a group whose Vault secrets don't exist yet simply stays off (the sign-in button / the
+# "Install the GitHub App" path are hidden) and never blocks a deploy. Create the Vault secrets, then
+# `kubectl -n aidlc rollout restart deploy/aidlc` to pick them up. See deploy/INTEGRATIONS.md.
+optionalSecrets:
+  aidlc-github:            # the platform GitHub App: onboarding + "Continue with GitHub"
+    - AIDLC_GITHUB_APP_ID
+    - AIDLC_GITHUB_APP_SLUG
+    - AIDLC_GITHUB_APP_KEY           # the App's private key (PEM, or base64 of the PEM)
+    - AIDLC_GITHUB_CLIENT_ID
+    - AIDLC_GITHUB_CLIENT_SECRET
+    - AIDLC_GITHUB_WEBHOOK_SECRET
+  aidlc-google:            # "Continue with Google"
+    - GOOGLE_OAUTH_CLIENT_ID
+    - GOOGLE_OAUTH_CLIENT_SECRET
+
+externalSecrets:
+  enabled: true            # false = bring your own `aidlc-secrets` Secret (local clusters, tests)
+
+# Where a run executes. k8s-job = every run gets its own pod (own filesystem + service account, none of the
+# control plane's secrets). process = a scrubbed child process inside the control-plane pod.
+sandbox:
+  provider: k8s-job
+  # If the cluster cannot START a run's pod (RBAC missing, image pull, no capacity) the run falls back to
+  # the process sandbox and says so in its event trail. `none` = fail the run instead.
+  fallback: process
+  runner:
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 1536Mi }
+
+# The control plane's Role (create/delete Jobs + Secrets, read Pods in THIS namespace). A deployer bound to
+# the built-in `edit` role cannot create Roles, so this is off by default and applied once, out of band:
+#   kubectl apply -n aidlc -f deploy/k8s/rbac.yaml
+rbac:
+  create: false
+
 app:
   replicas: 1
   port: 8787

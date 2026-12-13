@@ -38,7 +38,6 @@ export class SandboxedEngine implements Engine {
             workItem: { title: wi.title, rawRequest: wi.rawRequest, createdBy: wi.createdBy },
             repo: { fullName: repo.fullName, defaultBranch: repo.defaultBranch },
         };
-        await input.emit('sandbox.created', { kind: sandbox.ref.startsWith('k8s') ? 'k8s-job' : sandbox.ref.startsWith('proc') ? 'process' : 'other' });
         return sandbox.runJob(job, input.emit);
     }
 }

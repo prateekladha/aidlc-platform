@@ -13,6 +13,11 @@ spec:
     metadata: { labels: { app: aidlc } }
     spec:
       enableServiceLinks: false
+      {{- if eq .Values.sandbox.provider "k8s-job" }}
+      serviceAccountName: aidlc            # may create/delete run Jobs + their Secrets (deploy/k8s/rbac.yaml)
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -26,12 +31,26 @@ spec:
           # All model/DB/billing secret VALUES arrive from the Vault-synced Secret (names == env names).
           envFrom:
             - secretRef: { name: aidlc-secrets }
+            {{- range $name, $_ := .Values.optionalSecrets }}
+            - secretRef: { name: {{ $name }}, optional: true }
+            {{- end }}
           env:
             - { name: PORT, value: {{ .Values.app.port | quote }} }
             - { name: ORACLE_WALLET_DIR, value: /wallet }    # ewallet.pem mounted from the secret below
             - { name: HOME, value: /work }
-            - { name: AIDLC_LOCAL_REPO_ROOT, value: /work/runs }
-            - { name: AIDLC_SANDBOX_ROOT, value: /work/sandboxes }
+            - { name: AIDLC_SANDBOX_BASE, value: /work/run-sandboxes }
+            - { name: AIDLC_SANDBOX, value: {{ .Values.sandbox.provider | quote }} }
+            - { name: AIDLC_SANDBOX_FALLBACK, value: {{ .Values.sandbox.fallback | quote }} }
+            {{- if eq .Values.sandbox.provider "k8s-job" }}
+            # Runs execute as Jobs from this same image; they call back to the Service inside the cluster.
+            - { name: AIDLC_RUNNER_IMAGE, value: {{ include "aidlc.image" . | quote }} }
+            - { name: AIDLC_RUNNER_PULL_SECRET, value: {{ .Values.imagePullSecret | quote }} }
+            - { name: AIDLC_RUNNER_SERVICE_ACCOUNT, value: aidlc-runner }
+            - { name: AIDLC_CALLBACK_URL, value: "http://aidlc.{{ .Release.Namespace }}.svc.cluster.local" }
+            - { name: AIDLC_RUNNER_CPU_REQUEST, value: {{ .Values.sandbox.runner.resources.requests.cpu | quote }} }
+            - { name: AIDLC_RUNNER_MEMORY_REQUEST, value: {{ .Values.sandbox.runner.resources.requests.memory | quote }} }
+            - { name: AIDLC_RUNNER_MEMORY_LIMIT, value: {{ .Values.sandbox.runner.resources.limits.memory | quote }} }
+            {{- end }}
             - { name: APP_PUBLIC_BASE_URL, value: "https://{{ .Values.domain }}" }
           ports: [{ name: http, containerPort: {{ .Values.app.port }} }]
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, initialDelaySeconds: 5 }

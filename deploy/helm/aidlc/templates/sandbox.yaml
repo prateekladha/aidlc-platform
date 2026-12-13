@@ -1,0 +1,58 @@
+{{- /* Per-run isolation. The control plane (ServiceAccount `aidlc`) launches each run as a Job that runs
+       under `aidlc-runner` — a service account with NO permissions and no API token mounted. */}}
+{{- if eq .Values.sandbox.provider "k8s-job" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aidlc
+  labels: {{- include "aidlc.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aidlc-runner
+  labels: {{- include "aidlc.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# Run pods accept no inbound traffic, and may reach only DNS, the control plane (to report progress), and
+# the public internet (GitHub + the model API) — not other workloads or private ranges in the cluster.
+# Enforced only where the cluster's network plugin implements NetworkPolicy (flannel alone does not).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidlc-runner
+  labels: {{- include "aidlc.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app: aidlc-runner } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to: [{ podSelector: { matchLabels: { app: aidlc } } }]
+      ports: [{ protocol: TCP, port: {{ .Values.app.port }} }]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports: [{ protocol: TCP, port: 443 }]
+{{- if .Values.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aidlc-sandbox
+  labels: {{- include "aidlc.labels" . | nindent 4 }}
+rules:
+  - { apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "delete"] }
+  - { apiGroups: [""], resources: ["secrets"], verbs: ["create", "delete"] }
+  - { apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aidlc-sandbox
+  labels: {{- include "aidlc.labels" . | nindent 4 }}
+subjects: [{ kind: ServiceAccount, name: aidlc, namespace: {{ .Release.Namespace }} }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidlc-sandbox }
+{{- end }}
+{{- end }}

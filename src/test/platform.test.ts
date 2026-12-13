@@ -356,7 +356,7 @@ it('github app: webhook requires a valid signature; an uninstall removes the con
 });
 
 // ── Kubernetes Job sandbox (against a fake cluster API) ─────────────────────────────────────────────────
-interface FakeK8s { port: number; close(): void; jobs: Record<string, any>; secrets: Record<string, any>; deleted: string[]; podPhase: string; podWaiting?: string; rejectJobs?: number }
+interface FakeK8s { port: number; close(): void; jobs: Record<string, any>; secrets: Record<string, any>; deleted: string[]; podPhase: string; podWaiting?: string; rejectJobs?: number; jobFailed?: string; noPods?: boolean }
 async function startFakeK8s(): Promise<FakeK8s> {
     const st: FakeK8s = { port: 0, close() { /* below */ }, jobs: {}, secrets: {}, deleted: [], podPhase: 'Running' };
     const json = (res: http.ServerResponse, code: number, o: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
@@ -368,7 +368,10 @@ async function startFakeK8s(): Promise<FakeK8s> {
             const j = JSON.parse(raw); st.jobs[j.metadata.name] = j; return json(res, 201, { ...j, metadata: { ...j.metadata, uid: 'uid-1' } });
         }
         if (m === 'POST' && u.pathname === '/api/v1/namespaces/aidlc/secrets') { const s = JSON.parse(raw); st.secrets[s.metadata.name] = s; return json(res, 201, s); }
+        const jobGet = /^\/apis\/batch\/v1\/namespaces\/aidlc\/jobs\/([^/]+)$/.exec(u.pathname);
+        if (m === 'GET' && jobGet) return st.jobs[jobGet[1]] ? json(res, 200, { status: st.jobFailed ? { conditions: [{ type: 'Failed', status: 'True', reason: st.jobFailed }] } : {} }) : json(res, 404, {});
         if (m === 'GET' && u.pathname === '/api/v1/namespaces/aidlc/pods') {
+            if (st.noPods) return json(res, 200, { items: [] });
             return json(res, 200, { items: [{ status: { phase: st.podPhase, containerStatuses: [{ state: st.podWaiting ? { waiting: { reason: st.podWaiting } } : { running: {} } }] } }] });
         }
         if (m === 'DELETE') { st.deleted.push(u.pathname); return json(res, 200, {}); }
@@ -406,7 +409,7 @@ it('sandbox(k8s-job): one locked-down Job + one Secret per run; result arrives o
         await call(h.base, 'POST', '/internal/runs/run_K8S_1/events', { token: file.callback.token, body: { events: [{ type: 'stage_start', payload: { stage: 'dev' } }] } });
         await call(h.base, 'POST', '/internal/runs/run_K8S_1/result', { token: file.callback.token, body: { output: { state: 'awaiting_gate', costTokens: 9, prUrl: 'https://github.com/acme/app/pull/2' } } });
         assert.deepStrictEqual(await running, { state: 'awaiting_gate', costTokens: 9, prUrl: 'https://github.com/acme/app/pull/2', stage: undefined });
-        assert.deepStrictEqual(events, ['stage_start']);
+        assert.deepStrictEqual(events, ['sandbox.created', 'stage_start']);
         await sbx.destroy();
         assert.deepStrictEqual(k.deleted, [`/apis/batch/v1/namespaces/aidlc/jobs/${name}`, `/api/v1/namespaces/aidlc/secrets/${name}`]);
     } finally { k.close(); }
@@ -422,6 +425,13 @@ it('sandbox(k8s-job): a pod that dies mid-run fails the run; a pod that never st
         await until(async () => k.secrets[k8sName('run_K8S_2')], 5000, 'secret');
         await sleep(120); k.podPhase = 'Failed';
         await assert.rejects(p, (e: Error) => !(e instanceof SandboxStartError) && /stopped unexpectedly/.test(e.message));
+        // (a2) the pod is evicted/deleted mid-run and the Job gives up → the run fails (it does not hang)
+        k.podPhase = 'Running';
+        const a2 = (await mk().create(k8sSpec('run_K8S_2b'))).runJob!(k8sJob('run_K8S_2b'), () => undefined);
+        await until(async () => k.secrets[k8sName('run_K8S_2b')], 5000, 'secret');
+        await sleep(120); k.noPods = true; k.jobFailed = 'BackoffLimitExceeded';
+        await assert.rejects(a2, (e: Error) => !(e instanceof SandboxStartError) && /stopped unexpectedly \(BackoffLimitExceeded/.test(e.message));
+        k.noPods = false; k.jobFailed = undefined;
         // (b) image can't be pulled → SandboxStartError → fallback provider runs it, with an event
         k.podPhase = 'Pending'; k.podWaiting = 'ImagePullBackOff';
         await assert.rejects((await mk().create(k8sSpec('run_K8S_3'))).runJob!(k8sJob('run_K8S_3'), () => undefined), (e: Error) => e instanceof SandboxStartError && /ImagePullBackOff/.test(e.message));

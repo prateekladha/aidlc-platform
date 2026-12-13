@@ -172,24 +172,37 @@ class K8sJobSandbox implements Sandbox {
             });
             if (s.status >= 300) throw new SandboxStartError(`could not create the run's secret (${s.status}): ${String(s.json?.message || '').slice(0, 300)}`);
 
-            // 3) watch the pod while the runner reports over the callback channel
-            const startBy = Date.now() + (o.startTimeoutMs ?? 150_000);
+            await emit('sandbox.created', { kind: 'k8s-job' });
+
+            // 3) watch the Job + its pod while the runner reports over the callback channel
+            const t0 = Date.now();
+            const startBy = t0 + (o.startTimeoutMs ?? 150_000);
+            const FATAL_WAITING = /ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError/;
             let started = false, stop = false;
+            const died = (why: string): Error => (started
+                ? new Error(`the run's sandbox stopped unexpectedly${why ? ` (${why})` : ''}`)
+                : new SandboxStartError(`the run's sandbox failed to start${why ? ` (${why})` : ''}`));
             const watch = (async () => {
                 while (!stop) {
                     await new Promise((z) => setTimeout(z, o.pollMs ?? 3000));
                     if (stop) return;
-                    let st: { phase: string; reason: string };
-                    try { st = await this.podStatus(); } catch { continue; }
+                    let st: { phase: string; reason: string }; let jobFailed = '';
+                    try {
+                        const jr = await api.request('GET', `/apis/batch/v1/namespaces/${ns}/jobs/${this.name}`);
+                        if (jr.status === 404) jobFailed = 'the Job was deleted';
+                        const failed = (jr.json?.status?.conditions || []).find((c: any) => c.type === 'Failed' && c.status === 'True');
+                        if (failed) jobFailed = String(failed.reason || 'Job failed');
+                        st = await this.podStatus();
+                    } catch { continue; }
                     if (st.phase === 'Running' || st.phase === 'Succeeded') started = true;
-                    if (st.phase === 'Failed') {
-                        // give an in-flight /result a moment, then report why the pod died
-                        await new Promise((z) => setTimeout(z, 2000));
-                        const err = started ? new Error(`the run's sandbox stopped unexpectedly${st.reason ? ` (${st.reason})` : ''}`)
-                            : new SandboxStartError(`the run's sandbox failed to start${st.reason ? ` (${st.reason})` : ''}`);
+                    if (st.phase === 'Failed' || jobFailed) {
+                        // give an in-flight /result a moment to land, then report why the pod died
+                        await new Promise((z) => setTimeout(z, o.pollMs ? 200 : 2000));
+                        const err = died([jobFailed, st.reason].filter(Boolean).join(' — '));
                         if (!started) throw err;
                         o.hub.fail(job.runId, err); return;
                     }
+                    if (!started && FATAL_WAITING.test(st.reason) && Date.now() - t0 > (o.pollMs ? 0 : 20_000)) throw died(st.reason);
                     if (!started && Date.now() > startBy) throw new SandboxStartError(`the run's sandbox did not start in time${st.reason ? ` (${st.reason})` : ''}`);
                 }
             })();

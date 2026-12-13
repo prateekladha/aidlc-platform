@@ -157,7 +157,9 @@ export function createApp(opts: AppOptions): App {
     const hits = new Map<string, { n: number; reset: number }>();
     function limited(req: http.IncomingMessage, bucket: string, max: number, windowMs: number): boolean {
         if (opts.rateLimit === false) return false;
-        const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
+        // Behind the ingress, the LAST X-Forwarded-For entry is the one our proxy appended; earlier entries
+        // are whatever the client sent and must not be trusted to pick the bucket.
+        const ip = String(req.headers['x-forwarded-for'] || '').split(',').pop()!.trim() || req.socket.remoteAddress || 'unknown';
         const key = `${bucket}:${ip}`, now = Date.now();
         const h = hits.get(key);
         if (!h || h.reset < now) { hits.set(key, { n: 1, reset: now + windowMs }); if (hits.size > 5000) for (const [k, v] of hits) if (v.reset < now) hits.delete(k); return false; }
@@ -341,7 +343,7 @@ export function createApp(opts: AppOptions): App {
             if (!cfg?.webhookSecret || !verifyWebhookSignature(cfg.webhookSecret, raw, String(req.headers['x-hub-signature-256'] || ''))) return send(res, 401, { error: 'bad signature' });
             let ev: any = {}; try { ev = JSON.parse(raw.toString('utf8')); } catch { /* ignore */ }
             const event = String(req.headers['x-github-event'] || '');
-            if (event === 'installation' && (ev.action === 'deleted' || ev.action === 'suspend') && ev.installation?.id) {
+            if (event === 'installation' && ev.action === 'deleted' && ev.installation?.id) {
                 await store.deleteInstallationByGh(Number(ev.installation.id));   // runs for it now fail with "reconnect"
             }
             return send(res, 200, { ok: true });

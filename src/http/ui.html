@@ -1149,6 +1149,9 @@ a{color:inherit;text-decoration:none}
 .feed .ev .et .why{display:block;font-size:12px;color:var(--faint);margin-top:2px}
 .feed .ev.sub .et{font-size:12px;color:var(--faint)}.feed .ev.sub .gi{font-size:11px}
 .feed code{font-family:var(--font-m);font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.gatewhy{background:var(--warn-weak);border-radius:10px;padding:11px 13px;font-size:12.5px;color:var(--fg);margin-bottom:12px;overflow-wrap:anywhere}
+.gatewhy .gk{font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--warn);margin-bottom:5px}
+.gatewhy ul{margin:7px 0 0;padding-left:17px;color:var(--muted)}.gatewhy li{margin:2px 0}
 .ticker{font-family:var(--font-m);font-size:11.5px;color:var(--faint);margin-top:9px;overflow-wrap:anywhere}
 .feed .ev.g .gi{color:var(--good)}.feed .ev.w .gi{color:var(--warn)}.feed .ev.r .gi{color:var(--crit)}.feed .ev.r .et{color:var(--crit)}
 .feed .empty{color:var(--faint);font-size:13px;padding:18px 0;text-align:center}
@@ -1570,6 +1573,7 @@ function renderRail(){
     if(st.state==='active'){ cls=' sel'; mark='<span class="st"><span class="spin"></span></span>'; du='running'; }
     else if(st.state==='done'){ mark='<span class="st" style="color:var(--good)">✓</span>'; du=fmtDur(st.end-st.start); }
     else if(st.state==='failed'){ mark='<span class="st" style="color:var(--crit)">✕</span>'; du='failed'; }
+    else if(st.state==='held'){ cls=' sel'; mark='<span class="st" style="color:var(--warn)">⏸</span>'; du='held at a gate'; }
     else if(st.state==='skipped' || R.final){ cls=' off'; mark='<span class="st" style="color:var(--faint)">–</span>'; du=st.state==='skipped'?'skipped':'not needed'; }
     return '<div class="railitem'+cls+'"><div><div class="nm">'+esc(sl(s))+'</div><div class="du">'+esc(du)+'</div></div>'+mark+'</div>';
   }).join('');
@@ -1588,19 +1592,30 @@ function resultRunning(){
     +(R.turns?'<div class="ticker">'+R.turns+' model turns · '+R.tools+' tool calls'+(R.tokens?' · '+R.tokens.toLocaleString()+' tokens':'')+(R.lastTool?' · now: '+esc(R.lastTool):'')+'</div>':'')
     +'<p class="lead" style="font-size:12.5px;margin-top:10px">The run executes in its own isolated sandbox. When it is done, the pull request is held at your gate — nothing merges on its own.</p>';
 }
+var GATE_LABEL={merge_confirmation:'merge confirmation',coverage_review:'requirements coverage review',quality_review:'quality review',approval:'approval',money_review:'money-path review',migration_review:'migration review',security_review:'security review'};
+function gateLabel(k){ return GATE_LABEL[k]||String(k||'').replace(/_/g,' '); }
+function gateWhy(){
+  var g=R.gate; if(!g||!g.summary) return '';
+  var parts=g.summary.split(/\s*\|\s*/), head=parts[0], i=head.indexOf(': ');
+  var items=parts.length>1?[i>=0?head.slice(i+2):head].concat(parts.slice(1)):[];
+  var lead=parts.length>1&&i>=0?head.slice(0,i):head;
+  return '<div class="gatewhy"><div class="gk">'+esc(gateLabel(g.kind))+' · '+esc(sl(g.stage))+'</div><div>'+esc(lead.slice(0,400))+'</div>'
+    +(items.length?'<ul>'+items.slice(0,10).map(function(x){return '<li>'+esc(x.slice(0,200))+'</li>'}).join('')+'</ul>':'')+'</div>';
+}
 function resultFinal(p){
   var pr=prOf({prUrl:p.prUrl}), held=p.state==='awaiting_gate', failed=p.state==='failed';
   var head = pr&&held ? 'Pull request opened — held at your gate' : held ? 'Held at a human gate' : p.state==='awaiting_input' ? 'The pipeline needs your input' : failed ? 'The run failed' : 'Run finished';
   var h='<h3 style="font-size:15px;margin-bottom:12px">'+esc(head)+'</h3>';
   if(pr) h+='<a class="btn pri block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request ↗</a><div class="diffbox" style="margin-bottom:12px">'+esc(pr)+'</div>';
   else if(p.prUrl) h+='<div class="errbox" style="margin:0 0 12px">'+esc(String(p.prUrl).slice(0,300))+'</div>';
+  if(held&&!pr) h+=gateWhy()+'<p class="lead" style="font-size:12.5px;margin:0 0 12px">The pipeline stopped itself rather than ship work it could not verify. Nothing was pushed. Tighten the request and run it again.</p>';
   if(R.questions&&R.questions.length) h+='<ul style="margin:0 0 12px 18px;font-size:13px;color:var(--muted)">'+R.questions.map(function(q){return '<li>'+esc(q)+'</li>'}).join('')+'</ul>';
   if(failed&&R.lastError) h+='<div class="errbox" style="margin:0 0 12px">'+esc(R.lastError.slice(0,400))+'</div>';
   h+='<div class="kv"><span class="k">State</span><b>'+esc(String(p.state||'').replace(/_/g,' '))+'</b></div>'
     +'<div class="kv"><span class="k">Duration</span><b class="mono">'+esc(fmtDur((R.endTs||Date.now())-R.startTs))+'</b></div>'
     +'<div class="kv"><span class="k">Tokens</span><b class="mono">'+((p.costTokens||0).toLocaleString())+'</b></div>';
-  if(held) h+='<div class="banner" style="margin:12px 0 0"><span>⏸</span><span>Nothing was merged. Review the pull request and merge when you are ready.</span></div>';
-  if(failed||p.state==='awaiting_input') h+='<div class="actions"><button class="btn" id="c-again">Edit and run again</button></div>';
+  if(held&&pr) h+='<div class="banner" style="margin:12px 0 0"><span>⏸</span><span>Nothing was merged. Review the pull request and merge when you are ready.</span></div>';
+  if(failed||p.state==='awaiting_input'||(held&&!pr)) h+='<div class="actions"><button class="btn" id="c-again">Edit and run again</button></div>';
   $('c-result').innerHTML=h;
   var again=$('c-again'); if(again) again.onclick=function(){ show('new'); $('n-intent').value=(R.wi&&R.wi.rawRequest)||''; $('n-intent').focus(); };
 }
@@ -1620,12 +1635,14 @@ function onRunEvent(e){
   else if(t==='stage_skip'){ R.stages[stg]={state:'skipped'}; if(R.seen.indexOf(stg)<0)R.seen.push(stg); feedLine('','–','<b>'+esc(sl(stg))+'</b> skipped<span class="why">'+esc(String(p.reason||'').slice(0,200))+'</span>',ts); }
   else if(t==='repair'){ feedLine('w','↻','Tests failed — repair attempt <b>'+esc(p.attempt)+'</b>',ts); }
   else if(t==='needs_input'){ R.questions=(p.questions||[]).map(String); feedLine('w','?','The pipeline has questions for you',ts); }
-  else if(t==='gate_open'){ feedLine('w','⏸','Gate opened at <b>'+esc(sl(stg))+'</b> — waiting for a human',ts); }
+  else if(t==='gate_open'){ var g=p.gate||{}; R.gate={stage:stg,kind:String(g.kind||''),summary:String(g.summary||'')};
+    feedLine('w','⏸','Gate opened at <b>'+esc(sl(stg))+'</b>'+(g.kind?' · '+esc(gateLabel(g.kind)):'')+' — waiting for a human',ts); }
   else if(t==='gate_decided'){ feedLine('g','✓','Gate at <b>'+esc(sl(stg))+'</b>: '+esc(p.decision||''),ts); }
   else if(t==='local.deploy_gate_approve'){ feedLine('','↗','Opening the pull request…',ts); }
   else if(t==='error'){ R.lastError=String(p.error||''); if(stg&&R.stages[stg]) R.stages[stg].state='failed'; feedLine('r','✕',esc(R.lastError.slice(0,300)),ts); }
   else if(t==='sandbox.destroyed'){ feedLine('','▢','Sandbox destroyed — the run\'s credentials went with it',ts); }
   else if(t==='run.finished'){ finish(ts);
+    Object.keys(R.stages).forEach(function(k){ if(R.stages[k].state==='active') R.stages[k].state=(p.state==='failed'?'failed':'held'); });
     var held=p.state==='awaiting_gate';
     setState(held||p.state==='awaiting_input'?'warn':p.state==='failed'?'crit':'good', held?'at your gate':String(p.state||'').replace(/_/g,' '));
     feedLine(p.state==='failed'?'r':'g',p.state==='failed'?'✕':'✓','Run finished · <b>'+esc(String(p.state||'').replace(/_/g,' '))+'</b>',ts);
@@ -1654,7 +1671,7 @@ function onObs(kind,p,ts){
 function finish(ts){ R.final=true; R.endTs=Date.parse(ts)||Date.now(); if(R.es){R.es.close();R.es=null;} clearInterval(R.timer); tickElapsed(); if(VIEW==='tasks') loadTasks(); }
 function openRun(runId,wi){
   if(R){ if(R.es)R.es.close(); clearInterval(R.timer); }
-  R={id:runId,wi:wi||null,stages:{},seen:[],lastSeq:-1,count:0,startTs:null,endTs:null,final:false,es:null,timer:null,questions:[],lastError:'',turns:0,tools:0,tokens:0,lastTool:'',lastCmd:''};
+  R={id:runId,wi:wi||null,gate:null,stages:{},seen:[],lastSeq:-1,count:0,startTs:null,endTs:null,final:false,es:null,timer:null,questions:[],lastError:'',turns:0,tools:0,tokens:0,lastTool:'',lastCmd:''};
   show('console'); $('c-empty').hidden=true; $('c-live').hidden=false;
   $('c-title').textContent=(wi&&(wi.title||wi.rawRequest))||'Run'; $('c-title').title=$('c-title').textContent;
   $('c-runid').textContent='run '+runId.slice(-6); $('c-elapsed').textContent=''; $('c-count').textContent='';

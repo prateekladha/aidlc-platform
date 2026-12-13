@@ -8,11 +8,12 @@
 
 import crypto from 'node:crypto';
 import { signToken, verifyToken } from './auth';
+import { setting } from '../config/secrets';
 
 export type SsoProvider = 'google' | 'github';
 export interface SsoProfile { provider: SsoProvider; email: string; name?: string; login?: string }
 
-const env = (k: string): string => (process.env[k] || '').trim();
+const env = setting;
 
 export const googleConfig = () => ({
     clientId: env('GOOGLE_OAUTH_CLIENT_ID'),

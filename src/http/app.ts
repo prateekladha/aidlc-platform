@@ -133,7 +133,7 @@ export function createApp(opts: AppOptions): App {
     /** The externally-visible origin (redirect URIs must match what's registered with the provider). */
     function publicBase(req: http.IncomingMessage): string {
         const fixed = (process.env.APP_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
-        return fixed || `http://${req.headers.host || 'localhost'}`;
+        return /^https?:\/\/[^/]+/.test(fixed) ? fixed : `http://${req.headers.host || 'localhost'}`;
     }
     function setCookie(req: http.IncomingMessage, name: string, value: string, maxAgeSec: number): string {
         const secure = publicBase(req).startsWith('https://') ? '; Secure' : '';

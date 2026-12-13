@@ -35,19 +35,25 @@ secrets:
   - ORACLE_WALLET_PASSWORD
   - ORACLE_WALLET_PEM
 
-# Optional integrations. Each group is its own ExternalSecret + its own k8s Secret, attached to the pod as
-# OPTIONAL env — so a group whose Vault secrets don't exist yet simply stays off (the sign-in button / the
-# "Install the GitHub App" path are hidden) and never blocks a deploy. Create the Vault secrets, then
-# `kubectl -n aidlc rollout restart deploy/aidlc` to pick them up. See deploy/INTEGRATIONS.md.
+# Optional integrations — each OFF by default. Turning one on renders its ExternalSecret; the synced Secret
+# is mounted as files and the app picks it up within a minute or two (no restart). Store the Vault secrets
+# FIRST, then enable — an enabled integration whose Vault secrets are missing never becomes ready, and the
+# deploy waits on it. CI sets these from repo variables (see .github/workflows/deploy.yml and
+# deploy/INTEGRATIONS.md).
+integrations:
+  github: false            # the platform GitHub App: onboarding + "Continue with GitHub"
+  google: false            # "Continue with Google"
+
+# Vault secret names per integration (also the file names the app reads).
 optionalSecrets:
-  aidlc-github:            # the platform GitHub App: onboarding + "Continue with GitHub"
+  github:
     - AIDLC_GITHUB_APP_ID
     - AIDLC_GITHUB_APP_SLUG
     - AIDLC_GITHUB_APP_KEY           # the App's private key (PEM, or base64 of the PEM)
     - AIDLC_GITHUB_CLIENT_ID
     - AIDLC_GITHUB_CLIENT_SECRET
     - AIDLC_GITHUB_WEBHOOK_SECRET
-  aidlc-google:            # "Continue with Google"
+  google:
     - GOOGLE_OAUTH_CLIENT_ID
     - GOOGLE_OAUTH_CLIENT_SECRET
 

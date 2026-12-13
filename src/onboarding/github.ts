@@ -5,6 +5,7 @@
 
 import crypto from 'node:crypto';
 import type { DataStore } from '../db/store';
+import { setting } from '../config/secrets';
 
 export interface GitHubAppConfig {
     appId: string;
@@ -16,17 +17,18 @@ export interface GitHubAppConfig {
 const apiUrl = (): string => (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
 const webUrl = (): string => (process.env.GITHUB_WEB_URL || 'https://github.com').replace(/\/+$/, '');
 
-/** The platform GitHub App, from env (values arrive from the secret store). null = not configured, in which
- *  case onboarding falls back to a tenant-supplied fine-grained token. The key may be PEM or base64(PEM). */
+/** The platform GitHub App, from settings (env, or the mounted integration Secret). null = not configured,
+ *  in which case onboarding falls back to a tenant-supplied fine-grained token. The key may be PEM or
+ *  base64(PEM). */
 export function githubAppFromEnv(): GitHubAppConfig | null {
-    const appId = (process.env.AIDLC_GITHUB_APP_ID || '').trim();
-    let key = (process.env.AIDLC_GITHUB_APP_KEY || '').trim();
-    const slug = (process.env.AIDLC_GITHUB_APP_SLUG || '').trim();
+    const appId = setting('AIDLC_GITHUB_APP_ID');
+    let key = setting('AIDLC_GITHUB_APP_KEY');
+    const slug = setting('AIDLC_GITHUB_APP_SLUG');
     if (!appId || !key || !slug) return null;
     if (!key.includes('BEGIN')) { try { key = Buffer.from(key, 'base64').toString('utf8'); } catch { return null; } }
     key = key.replace(/\\n/g, '\n');
     if (!key.includes('PRIVATE KEY')) return null;
-    return { appId, privateKeyPem: key, webhookSecret: (process.env.AIDLC_GITHUB_WEBHOOK_SECRET || '').trim(), slug };
+    return { appId, privateKeyPem: key, webhookSecret: setting('AIDLC_GITHUB_WEBHOOK_SECRET'), slug };
 }
 
 /** Where a tenant goes to install the App on their account/org and pick repositories. */

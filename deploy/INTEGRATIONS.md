@@ -1,8 +1,12 @@
 # Switching on the optional integrations
 
 The platform runs without any of these: email + password sign-in and a pasted GitHub token both work on a
-bare deployment. Each integration below is **off until its secrets exist**, and turning one on never needs a
-code change — store the secrets, then restart the pod.
+bare deployment. Each integration below is **off by default**, and turning one on never needs a code change:
+store its secrets in the vault, then flip one repo variable and redeploy. The app reads the synced Secret
+from mounted files, so it switches on within a couple of minutes — no restart.
+
+Order matters: **secrets first, then the variable.** The deploy waits for an enabled integration's Secret to
+sync, so enabling one whose vault secrets are missing makes that deploy time out.
 
 | Integration | What it enables | Secrets (in the vault) |
 |---|---|---|
@@ -21,12 +25,11 @@ node scripts/github-app-setup.mjs --base https://<your-aidlc-host>          # ad
 Your browser opens GitHub with the app pre-filled — permissions (contents + pull requests: write, metadata +
 email: read), the callback URL, the webhook, and "request user authorization during installation". Click
 **Create GitHub App**. The script receives the app's id, private key, client secret and webhook secret from
-GitHub and writes them straight to the vault (nothing is printed), then tells you the two commands that
-switch it on:
+GitHub and writes them straight to the vault (nothing is printed). Then switch it on:
 
 ```bash
-kubectl -n aidlc annotate externalsecret aidlc-github force-sync=$(date +%s) --overwrite
-kubectl -n aidlc rollout restart deploy/aidlc
+gh variable set AIDLC_ENABLE_GITHUB_APP --body true
+gh workflow run deploy.yml --ref main
 ```
 
 Why "request user authorization during installation" matters: the `installation_id` GitHub puts in the
@@ -44,8 +47,8 @@ Google has no API for this step.
 ```bash
 scripts/vault-put.sh GOOGLE_OAUTH_CLIENT_ID
 scripts/vault-put.sh GOOGLE_OAUTH_CLIENT_SECRET
-kubectl -n aidlc annotate externalsecret aidlc-google force-sync=$(date +%s) --overwrite
-kubectl -n aidlc rollout restart deploy/aidlc
+gh variable set AIDLC_ENABLE_GOOGLE_SIGNIN --body true
+gh workflow run deploy.yml --ref main
 ```
 
 If the OAuth consent screen is in "Testing", only the test users you list can sign in; publish it to open it up.
@@ -77,7 +80,7 @@ enforced where the cluster's network plugin implements NetworkPolicy — flannel
 ```bash
 curl -s https://<host>/healthz              # → "sandbox": "k8s-job (fallback: process)"
 curl -s https://<host>/v1/auth/providers    # → which sign-in buttons are live
-kubectl -n aidlc get externalsecret         # aidlc-github / aidlc-google → SecretSynced once their secrets exist
+kubectl -n aidlc get externalsecret         # aidlc-github / aidlc-google appear (SecretSynced) once enabled
 ```
 
 Then start a run and watch `kubectl -n aidlc get pods -w`: an `aidlc-run-…` pod appears for the run and is

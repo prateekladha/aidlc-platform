@@ -1147,6 +1147,9 @@ a{color:inherit;text-decoration:none}
 .feed .ev .et{min-width:0;overflow-wrap:anywhere;color:var(--muted)}
 .feed .ev .et b{color:var(--fg);font-weight:600}
 .feed .ev .et .why{display:block;font-size:12px;color:var(--faint);margin-top:2px}
+.feed .ev.sub .et{font-size:12px;color:var(--faint)}.feed .ev.sub .gi{font-size:11px}
+.feed code{font-family:var(--font-m);font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.ticker{font-family:var(--font-m);font-size:11.5px;color:var(--faint);margin-top:9px;overflow-wrap:anywhere}
 .feed .ev.g .gi{color:var(--good)}.feed .ev.w .gi{color:var(--warn)}.feed .ev.r .gi{color:var(--crit)}.feed .ev.r .et{color:var(--crit)}
 .feed .empty{color:var(--faint);font-size:13px;padding:18px 0;text-align:center}
 .railitem{cursor:default}
@@ -1582,6 +1585,7 @@ function tickElapsed(){ if(!R) return; var end=R.endTs||Date.now(); $('c-elapsed
 function resultRunning(){
   var a=Object.keys(R.stages).filter(function(s){return R.stages[s].state==='active'})[0];
   $('c-result').innerHTML='<div style="display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:600"><span class="spin"></span><span>'+(a?'Working on '+esc(sl(a))+'…':'Starting…')+'</span></div>'
+    +(R.turns?'<div class="ticker">'+R.turns+' model turns · '+R.tools+' tool calls'+(R.tokens?' · '+R.tokens.toLocaleString()+' tokens':'')+(R.lastTool?' · now: '+esc(R.lastTool):'')+'</div>':'')
     +'<p class="lead" style="font-size:12.5px;margin-top:10px">The run executes in its own isolated sandbox. When it is done, the pull request is held at your gate — nothing merges on its own.</p>';
 }
 function resultFinal(p){
@@ -1605,7 +1609,7 @@ function onRunEvent(e){
   R.lastSeq=e.seq; R.count++;
   var p=e.payload||{}, t=e.type, ts=e.ts;
   if(!R.startTs) R.startTs=Date.parse(ts)||Date.now();
-  if(t.indexOf('obs.')===0){ $('c-count').textContent=R.count+' events'; return; }
+  if(t.indexOf('obs.')===0){ onObs(t.slice(4),p,ts); $('c-count').textContent=R.count+' events'; return; }
   var stg=p.stage;
   if(t==='run.started'){ feedLine('g','▸','Run started on <b>'+esc(p.repo||S.repo||'')+'</b>',ts); }
   else if(t==='sandbox.created'){ feedLine('g','▣','Isolated sandbox ready'+(p.kind?' <span class="why">'+(p.kind==='k8s-job'?'its own pod — separate filesystem, no platform secrets':p.kind==='process'?'separate process — scrubbed environment, private work dir':esc(p.kind))+'</span>':''),ts); }
@@ -1632,10 +1636,25 @@ function onRunEvent(e){
   $('c-count').textContent=R.count+' events';
   renderRail();
 }
+// The engine's own trace (obs.*): surface the parts a person cares about — files written, commands run,
+// quality checks — as quiet lines, and keep a live ticker so a long stage never looks stalled.
+function shortCmd(c){ c=String(c||'').replace(/^cd\s+\S+\s*&&\s*/,'').replace(/\s*2>&1.*$/,'').replace(/\s+/g,' ').trim(); return c.length>110?c.slice(0,110)+'…':c; }
+function onObs(kind,p,ts){
+  var d=(p&&p.payload)||{};
+  if(kind==='model.turn'){ R.turns++; }
+  else if(kind==='tool.called'){ R.tools++; R.lastTool=String(d.name||''); }
+  else if(kind==='cost.recorded'){ R.tokens+=Number(d.tokens)||0; }
+  else if(kind==='file.written'){ feedLine('sub','✎','Wrote <code>'+esc(d.path||'')+'</code>',ts); }
+  else if(kind==='sandbox.command'){ var c=shortCmd(d.cmd); if(c&&c!==R.lastCmd){ R.lastCmd=c; feedLine('sub','$','<code>'+esc(c)+'</code>',ts); } }
+  else if(kind==='quality.scored'){ feedLine('sub',d.pass?'✓':'·','Quality check '+esc(d.score)+' / '+esc(d.bar)+(d.pass?' — passed':' — below the bar'),ts); }
+  else if(kind==='quality.revising'){ feedLine('sub','↻','Revising its own work (revision '+esc(d.revision)+')',ts); }
+  else if(kind==='coverage.checked'){ var tot=Number(d.total)||0, un=(d.unmet||[]).length; feedLine('sub',d.pass?'✓':'·','Requirements covered: '+(tot-un)+' of '+tot,ts); }
+  if(!R.final) resultRunning();
+}
 function finish(ts){ R.final=true; R.endTs=Date.parse(ts)||Date.now(); if(R.es){R.es.close();R.es=null;} clearInterval(R.timer); tickElapsed(); if(VIEW==='tasks') loadTasks(); }
 function openRun(runId,wi){
   if(R){ if(R.es)R.es.close(); clearInterval(R.timer); }
-  R={id:runId,wi:wi||null,stages:{},seen:[],lastSeq:-1,count:0,startTs:null,endTs:null,final:false,es:null,timer:null,questions:[],lastError:''};
+  R={id:runId,wi:wi||null,stages:{},seen:[],lastSeq:-1,count:0,startTs:null,endTs:null,final:false,es:null,timer:null,questions:[],lastError:'',turns:0,tools:0,tokens:0,lastTool:'',lastCmd:''};
   show('console'); $('c-empty').hidden=true; $('c-live').hidden=false;
   $('c-title').textContent=(wi&&(wi.title||wi.rawRequest))||'Run'; $('c-title').title=$('c-title').textContent;
   $('c-runid').textContent='run '+runId.slice(-6); $('c-elapsed').textContent=''; $('c-count').textContent='';

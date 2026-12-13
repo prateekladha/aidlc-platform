@@ -54,9 +54,9 @@ function store(secrets) {
         const r = spawnSync(path.join(here, 'vault-put.sh'), [k], { input: value, stdio: ['pipe', 'inherit', 'inherit'] });
         if (r.status !== 0) throw new Error(`could not store ${k} in the vault (is the oci CLI configured?)`);
     }
-    return 'Stored in the vault. To switch it on:\n'
-        + '  kubectl -n aidlc annotate externalsecret aidlc-github force-sync=$(date +%s) --overwrite\n'
-        + '  kubectl -n aidlc rollout restart deploy/aidlc';
+    return 'Stored in the vault. To switch it on (the app picks it up within a couple of minutes, no restart):\n'
+        + '  gh variable set AIDLC_ENABLE_GITHUB_APP --body true\n'
+        + '  gh workflow run deploy.yml --ref main';
 }
 
 const server = http.createServer(async (req, res) => {

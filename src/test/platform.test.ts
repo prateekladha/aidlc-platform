@@ -20,6 +20,7 @@ import { ProcessSandboxProvider, scrubbedEnv } from '../sandbox/process';
 import { K8sJobSandboxProvider, FallbackSandboxProvider, SandboxStartError, k8sName } from '../sandbox/k8s';
 import type { SandboxSpec } from '../sandbox/provider';
 import { PLATFORM_DEFAULTS } from '../tenancy/config';
+import { setting, clearSettingsCache } from '../config/secrets';
 import { startFakeIdp, listen, readBody as body, type FakeIdp } from './fakes';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -281,6 +282,25 @@ it('sso(github): signs in with the verified primary email; refuses when none is 
     h.idp.github.emails = [{ email: 'unverified@example.test', primary: true, verified: false }];
     assert.match(decodeURIComponent((await go()).headers.get('location') || ''), /no verified email/);
     h.idp.github.emails = [{ email: 'ada@example.test', primary: true, verified: true }];
+});
+
+it('settings: an integration switches on when its mounted Secret files appear (no restart)', async () => {
+    const h = await harness();
+    const keep = { id: process.env.GOOGLE_OAUTH_CLIENT_ID, secret: process.env.GOOGLE_OAUTH_CLIENT_SECRET, dir: process.env.AIDLC_SECRETS_DIR };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-int-'));
+    delete process.env.GOOGLE_OAUTH_CLIENT_ID; delete process.env.GOOGLE_OAUTH_CLIENT_SECRET; process.env.AIDLC_SECRETS_DIR = dir; clearSettingsCache();
+    try {
+        assert.strictEqual((await call(h.base, 'GET', '/v1/auth/providers')).json.google, false, 'off while the files are absent');
+        fs.writeFileSync(path.join(dir, 'GOOGLE_OAUTH_CLIENT_ID'), 'from-file-id\n'); fs.writeFileSync(path.join(dir, 'GOOGLE_OAUTH_CLIENT_SECRET'), 'from-file-secret\n');
+        clearSettingsCache();   // (in production the 30s cache simply expires)
+        assert.strictEqual((await call(h.base, 'GET', '/v1/auth/providers')).json.google, true, 'on once they exist');
+        assert.strictEqual(setting('GOOGLE_OAUTH_CLIENT_ID'), 'from-file-id', 'trailing newline trimmed');
+        assert.strictEqual(setting('../etc/passwd'), '', 'only plain setting names are ever read');
+    } finally {
+        process.env.GOOGLE_OAUTH_CLIENT_ID = keep.id; process.env.GOOGLE_OAUTH_CLIENT_SECRET = keep.secret;
+        if (keep.dir) process.env.AIDLC_SECRETS_DIR = keep.dir; else delete process.env.AIDLC_SECRETS_DIR;
+        clearSettingsCache();
+    }
 });
 
 // ── GitHub App onboarding ───────────────────────────────────────────────────────────────────────────────

@@ -1,6 +1,12 @@
-// Sandbox — the per-run isolated compute seam (THE security boundary; §3.3). One isolated microVM per run.
-// Impl #1 = E2B (managed Firecracker, e2b.ts); impl #2 later = self-hosted Firecracker/Kata on credits.
-// mock.ts is the in-proc impl for tests. Swapping impls never touches run logic.
+// Sandbox — the per-run isolated compute seam (THE security boundary). One sandbox per run.
+//   k8s.ts      a Kubernetes Job per run: its own pod, filesystem and service account, none of the control
+//               plane's secrets. The production boundary.
+//   process.ts  a child process per run with a scrubbed environment and a private, wiped work dir. Local
+//               dev + the fallback. Keeps platform secrets out of the run's env; NOT a kernel/FS boundary.
+//   mock.ts     in-proc, for unit tests.   e2b.ts  typed stub for a managed-microVM provider.
+// Swapping impls never touches run logic.
+
+import type { RunJob, JobEmit, JobOutput } from '../runs/job';
 
 export interface SandboxSpec {
     tenantId: string;
@@ -18,7 +24,10 @@ export interface Sandbox {
     exec(cmd: string): Promise<{ exitCode: number; stdout: string; stderr: string }>;
     writeFile(path: string, content: string): Promise<void>;
     readFile(path: string): Promise<string>;
-    destroy(): Promise<void>;    // tears down the microVM + everything in it (incl. the JIT secrets)
+    destroy(): Promise<void>;    // tears down the sandbox + everything in it (incl. the JIT secrets)
+    /** Run a whole job INSIDE the sandbox and stream its events back. Providers that can host the runner
+     *  (process, k8s-job) implement this; the control plane never executes tenant work in its own process. */
+    runJob?(job: RunJob, emit: JobEmit): Promise<JobOutput>;
 }
 
 export interface SandboxProvider {

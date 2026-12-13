@@ -1,6 +1,6 @@
 // Run dispatch — the core flow, tenant-scoped end to end. This is where the platform's guarantees compose:
 //   resolve per-tenant config → enforce concurrency → mint a REPO-SCOPED short-lived GitHub token →
-//   JIT-fetch the tenant's secrets → spin an ISOLATED microVM → run the (ported AIDLC) engine inside →
+//   JIT-fetch the tenant's secrets → create an ISOLATED sandbox → run the engine inside it →
 //   ALWAYS tear the sandbox down (secrets die with it) → meter the cost.
 // Every collaborator is an interface, so this is fully testable with mocks (see test/run.ts) and provider-
 // agnostic (E2B/Firecracker, Vault, Postgres swap in without touching this file). The `engine` seam is where
@@ -25,6 +25,7 @@ export interface EngineRunInput {
     sandbox: Sandbox;
     config: ResolvedConfig;
     secrets: Record<string, string>;   // JIT tenant secrets (model key, GitHub App creds) — never persisted
+    cloneToken?: string;               // short-lived repo-scoped GitHub App token ('' when the tenant uses their own token)
     emit: (type: string, payload?: Record<string, unknown>) => Promise<void>;
 }
 export interface EngineRunOutput { state: RunState; costTokens: number; prUrl?: string; stage?: string }
@@ -67,13 +68,15 @@ export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workIt
         // 1) repo-scoped, short-lived GitHub token (the sandbox clones with THIS, nothing broader).
         const installs = await ctx.listInstallations();
         const inst = installs.find((i) => i.id === repo.installationId);
-        if (!inst) throw new Error('installation missing for repo');
-        const cloneToken = await deps.github.mintRepoToken(inst.installationId, repo.fullName);
+        if (!inst) throw new Error('the GitHub connection for this repository was removed — reconnect it in Settings');
+        // A real App installation → mint a token scoped to THIS repo. A tenant-supplied token ('token' /
+        // legacy installs) needs no minting; it arrives with the JIT secrets below.
+        const cloneToken = inst.kind === 'app' ? await deps.github.mintRepoToken(inst.installationId, repo.fullName) : '';
 
         // 2) JIT tenant secrets (plaintext only here; injected into the sandbox, never persisted).
         const secrets = await deps.secrets.bundleForRun(ctx);
 
-        // 3) isolated microVM for this run.
+        // 3) isolated sandbox for this run.
         const sandbox = await deps.sandbox.create({
             tenantId: ctx.tenantId, runId: run.id,
             repoFullName: repo.fullName, branch: repo.defaultBranch,
@@ -85,7 +88,7 @@ export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workIt
         let out: EngineRunOutput;
         try {
             // 4) the (ported AIDLC) engine runs inside the isolation boundary.
-            out = await deps.engine.run({ ctx, run, sandbox, config, secrets, emit });
+            out = await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit });
         } finally {
             await sandbox.destroy(); // secrets die with the sandbox, always
             await emit('sandbox.destroyed');

@@ -86,6 +86,7 @@ export class PostgresDataStore implements DataStore {
     }
     async getInstallationByGh(installationId: number): Promise<Installation | null> { return one<Installation>(await this.q('SELECT data FROM installations WHERE gh_install_id=$1', [installationId])); }
     async listInstallations(tenantId: string): Promise<Installation[]> { return rows<Installation>(await this.q('SELECT data FROM installations WHERE tenant_id=$1', [tenantId])); }
+    async deleteInstallationByGh(installationId: number): Promise<void> { await this.q('DELETE FROM installations WHERE gh_install_id=$1', [installationId]); }
 
     // repos
     async createRepo(r: Omit<Repo, 'id' | 'createdAt'>): Promise<Repo> {
@@ -125,6 +126,7 @@ export class PostgresDataStore implements DataStore {
         return next;
     }
     async listRuns(tenantId: string): Promise<Run[]> { return rows<Run>(await this.q('SELECT data FROM runs WHERE tenant_id=$1', [tenantId])); }
+    async listActiveRuns(): Promise<Run[]> { return rows<Run>(await this.q(`SELECT data FROM runs WHERE data->>'state' IN ('running','queued')`)); }
 
     // events
     async appendEvent(e: Omit<RunEvent, 'id'>): Promise<RunEvent> {

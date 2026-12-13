@@ -24,6 +24,7 @@ export interface User {
     email: string;
     role: Role;
     passwordHash?: string;   // scrypt hash (sign-in). Absent for invited/SSO users until they set one.
+    authProvider?: 'password' | 'google' | 'github';   // how the account was created
     name?: string;
     createdAt: string;
 }
@@ -35,6 +36,9 @@ export interface Installation {
     provider: 'github';
     installationId: number;  // GitHub's installation id
     accountLogin: string;    // the org/user it's installed on
+    /** 'app' = a real GitHub App installation (we mint short-lived repo-scoped tokens for it).
+     *  'token' (or absent, legacy) = the tenant supplied their own fine-grained token instead. */
+    kind?: 'app' | 'token';
     createdAt: string;
 }
 
@@ -111,7 +115,7 @@ export interface ResolvedConfig {
     infraApprovers: string[];
     egressAllowlist: string[];  // hosts the sandbox may reach
     modelBilling: ModelBilling;
-    sandboxProvider: 'e2b' | 'mock';
+    sandboxProvider: 'e2b' | 'mock' | 'process' | 'k8s-job';
     modelProvider?: string;   // anthropic | deepseek | openrouter | groq | qwen | ... (openai-compat)
     modelBaseURL?: string;    // for a custom OpenAI-compatible endpoint
     artifactTtlDays: number;

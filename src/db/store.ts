@@ -26,6 +26,7 @@ export interface DataStore {
     createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation>;
     getInstallationByGh(installationId: number): Promise<Installation | null>; // global — webhook resolves → tenant
     listInstallations(tenantId: string): Promise<Installation[]>;
+    deleteInstallationByGh(installationId: number): Promise<void>;             // global — GitHub says it was uninstalled
     // repos
     createRepo(r: Omit<Repo, 'id' | 'createdAt'>): Promise<Repo>;
     getRepo(tenantId: string, id: string): Promise<Repo | null>;
@@ -39,6 +40,7 @@ export interface DataStore {
     getRun(tenantId: string, id: string): Promise<Run | null>;
     updateRun(tenantId: string, id: string, patch: Partial<Run>): Promise<Run>;
     listRuns(tenantId: string): Promise<Run[]>;
+    listActiveRuns(): Promise<Run[]>;   // global (platform housekeeping only): runs still queued/running
     // events
     appendEvent(e: Omit<RunEvent, 'id'>): Promise<RunEvent>;
     listEvents(tenantId: string, runId: string): Promise<RunEvent[]>;
@@ -96,6 +98,9 @@ export class InMemoryDataStore implements DataStore {
     async listInstallations(tenantId: string): Promise<Installation[]> {
         return [...this.installs.values()].filter((i) => i.tenantId === tenantId).map(clone);
     }
+    async deleteInstallationByGh(installationId: number): Promise<void> {
+        for (const [k, v] of this.installs) if (v.installationId === installationId) this.installs.delete(k);
+    }
 
     async createRepo(r: Omit<Repo, 'id' | 'createdAt'>): Promise<Repo> {
         const full: Repo = { ...r, id: newId('repo'), createdAt: now() };
@@ -137,6 +142,9 @@ export class InMemoryDataStore implements DataStore {
     }
     async listRuns(tenantId: string): Promise<Run[]> {
         return [...this.runs.values()].filter((r) => r.tenantId === tenantId).map(clone);
+    }
+    async listActiveRuns(): Promise<Run[]> {
+        return [...this.runs.values()].filter((r) => r.state === 'running' || r.state === 'queued').map(clone);
     }
 
     async appendEvent(e: Omit<RunEvent, 'id'>): Promise<RunEvent> {

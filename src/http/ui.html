@@ -1574,7 +1574,7 @@ function renderRail(){
     else if(st.state==='done'){ mark='<span class="st" style="color:var(--good)">✓</span>'; du=fmtDur(st.end-st.start); }
     else if(st.state==='failed'){ mark='<span class="st" style="color:var(--crit)">✕</span>'; du='failed'; }
     else if(st.state==='held'){ cls=' sel'; mark='<span class="st" style="color:var(--warn)">⏸</span>'; du='held at a gate'; }
-    else if(st.state==='skipped' || R.final){ cls=' off'; mark='<span class="st" style="color:var(--faint)">–</span>'; du=st.state==='skipped'?'skipped':'not needed'; }
+    else if(st.state==='skipped' || R.final){ cls=' off'; mark='<span class="st" style="color:var(--faint)">–</span>'; du=st.state==='skipped'?'skipped':(R.clean?'not needed':'not reached'); }
     return '<div class="railitem'+cls+'"><div><div class="nm">'+esc(sl(s))+'</div><div class="du">'+esc(du)+'</div></div>'+mark+'</div>';
   }).join('');
 }
@@ -1641,7 +1641,7 @@ function onRunEvent(e){
   else if(t==='local.deploy_gate_approve'){ feedLine('','↗','Opening the pull request…',ts); }
   else if(t==='error'){ R.lastError=String(p.error||''); if(stg&&R.stages[stg]) R.stages[stg].state='failed'; feedLine('r','✕',esc(R.lastError.slice(0,300)),ts); }
   else if(t==='sandbox.destroyed'){ feedLine('','▢','Sandbox destroyed — the run\'s credentials went with it',ts); }
-  else if(t==='run.finished'){ finish(ts);
+  else if(t==='run.finished'){ R.clean=!!prOf({prUrl:p.prUrl})||p.state==='passed'; finish(ts);
     Object.keys(R.stages).forEach(function(k){ if(R.stages[k].state==='active') R.stages[k].state=(p.state==='failed'?'failed':'held'); });
     var held=p.state==='awaiting_gate';
     setState(held||p.state==='awaiting_input'?'warn':p.state==='failed'?'crit':'good', held?'at your gate':String(p.state||'').replace(/_/g,' '));

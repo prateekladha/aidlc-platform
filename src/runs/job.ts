@@ -45,6 +45,9 @@ async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput> {
 /** Execute one job. The real engine is imported lazily so the fake path (tests) stays light. */
 export async function executeJob(job: RunJob, emit: JobEmit): Promise<JobOutput> {
     if (job.engine === 'fake') return runFakeJob(job, emit);
+    // Tell the engine which repository this run is about BEFORE it loads (its triage prompt is built at
+    // import time). A runner process handles exactly one job, so this is safe to set process-wide.
+    process.env.AIDLC_REPO_CATALOG = JSON.stringify([{ repo: job.repo.fullName, purpose: 'The repository connected to this workspace. Every change in this run belongs here.' }]);
     const { runAidlcJob } = await import('./engine.aidlc.local');
     return runAidlcJob(job, emit);
 }

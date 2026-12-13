@@ -21,8 +21,7 @@ import { PostgresDataStore } from '../db/store.postgres';
 import { newDb } from 'pg-mem';
 import { RazorpayBilling, InMemoryCreditsLedger, CreditsMeter } from '../billing/razorpay';
 
-const cases: Array<[string, () => Promise<void>]> = [];
-const it = (name: string, fn: () => Promise<void>) => cases.push([name, fn]);
+import { it, runAll } from './harness';
 
 // ── tenant isolation ──────────────────────────────────────────────────────────
 it('tenant isolation: one tenant cannot read another tenant\'s records', async () => {
@@ -122,7 +121,7 @@ it('GitHub App JWT: real RS256 signature verifies with the public key', async ()
 it('dispatch: repo-scoped token → JIT secrets injected → isolated sandbox → engine → teardown → meter', async () => {
     const store = new InMemoryDataStore();
     const a = await onboardTenant(store, { slug: 'run', name: 'Run', ownerEmail: 'o@r.com' });
-    const inst = await connectInstallation(a.ctx, { installationId: 777, accountLogin: 'run' });
+    const inst = await connectInstallation(a.ctx, { installationId: 777, accountLogin: 'run', kind: 'app' });
     const repo = await whitelistRepo(a.ctx, { installationId: inst.id, fullName: 'run/app', defaultBranch: 'main' });
     const sp = new EnvelopeSecretProvider();
     await storeSecret(a.ctx, sp, 'ANTHROPIC_API_KEY', 'sk-ant-xyz');
@@ -308,14 +307,7 @@ it('getUserByEmail: global, case-insensitive, unique per tenant membership', asy
     assert.strictEqual(await store.getUserByEmail('nobody@x.test'), null, 'unknown email → null');
 });
 
-// ── runner ────────────────────────────────────────────────────────────────────
-(async () => {
-    let failed = 0;
-    for (const [name, fn] of cases) {
-        try { await fn(); console.log(`  ✓ ${name}`); }
-        catch (e: any) { failed += 1; console.log(`  ✗ ${name}\n      ${e?.stack || e?.message || e}`); }
-    }
-    console.log('');
-    if (failed) { console.log(`aidlc-platform foundation: ${failed}/${cases.length} FAILED`); process.exit(1); }
-    console.log(`aidlc-platform foundation: all ${cases.length} passed`);
-})();
+// ── platform tests (HTTP surface, SSO, GitHub App, sandboxes) register themselves ──
+import './platform.test';
+
+void runAll('aidlc-platform');

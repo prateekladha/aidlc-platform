@@ -80,6 +80,7 @@ export class OracleDataStore implements DataStore {
     }
     async getInstallationByGh(installationId: number): Promise<Installation | null> { return first<Installation>(await this.q('SELECT data FROM installations WHERE gh_install_id=:gh', { gh: installationId })); }
     async listInstallations(tenantId: string): Promise<Installation[]> { return rowsData<Installation>(await this.q('SELECT data FROM installations WHERE tenant_id=:t', { t: tenantId })); }
+    async deleteInstallationByGh(installationId: number): Promise<void> { await this.q('DELETE FROM installations WHERE gh_install_id=:gh', { gh: installationId }); }
 
     // repos
     async createRepo(r: Omit<Repo, 'id' | 'createdAt'>): Promise<Repo> {
@@ -119,6 +120,7 @@ export class OracleDataStore implements DataStore {
         return next;
     }
     async listRuns(tenantId: string): Promise<Run[]> { return rowsData<Run>(await this.q('SELECT data FROM runs WHERE tenant_id=:t', { t: tenantId })); }
+    async listActiveRuns(): Promise<Run[]> { return rowsData<Run>(await this.q(`SELECT data FROM runs WHERE JSON_VALUE(data, '$.state') IN ('running','queued')`)); }
 
     // events
     async appendEvent(e: Omit<RunEvent, 'id'>): Promise<RunEvent> {

@@ -10,6 +10,9 @@ import { dispatchRun, type DispatchDeps } from './runs/dispatch';
 import type { Tenant, User, ModelBilling, Plan } from './types';
 import { hashPassword, verifyPassword, signToken, slugify } from './auth/auth';
 
+/** A caller mistake with a message that is safe to show them (the HTTP layer maps it to a 400). */
+export class UserError extends Error {}
+
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export interface AuthResult { tenant: Tenant; user: User; token: string; }
 
@@ -19,13 +22,14 @@ export async function signup(
     input: { email: string; password: string; workspaceName: string; name?: string },
 ): Promise<AuthResult> {
     const email = (input.email || '').trim().toLowerCase();
-    if (!EMAIL_RE.test(email)) throw new Error('enter a valid email address');
-    if ((input.workspaceName || '').trim().length < 2) throw new Error('workspace name is required');
-    if (await store.getUserByEmail(email)) throw new Error('an account with that email already exists — sign in instead');
-    const passwordHash = hashPassword(input.password);   // throws if < 8 chars
+    if (!EMAIL_RE.test(email)) throw new UserError('enter a valid email address');
+    if ((input.workspaceName || '').trim().length < 2) throw new UserError('workspace name is required');
+    if (await store.getUserByEmail(email)) throw new UserError('an account with that email already exists — sign in instead');
+    if (!input.password || input.password.length < 8) throw new UserError('password must be at least 8 characters');
+    const passwordHash = hashPassword(input.password);
     const tenant = await store.createTenant({ slug: slugify(input.workspaceName), name: input.workspaceName.trim(), plan: 'free', modelBilling: 'byo_key' });
     const ctx = new TenantContext(store, tenant.id);
-    const user = await ctx.createUser({ email, role: 'owner', passwordHash, name: input.name });
+    const user = await ctx.createUser({ email, role: 'owner', passwordHash, name: input.name, authProvider: 'password' });
     const token = signToken({ sub: user.id, tid: tenant.id, role: user.role, email });
     return { tenant, user, token };
 }
@@ -33,11 +37,33 @@ export async function signup(
 /** Sign in with email + password. Generic error (never reveal which half failed). */
 export async function login(store: DataStore, input: { email: string; password: string }): Promise<AuthResult> {
     const user = await store.getUserByEmail((input.email || '').trim().toLowerCase());
-    if (!user || !verifyPassword(input.password || '', user.passwordHash)) throw new Error('invalid email or password');
+    if (!user || !verifyPassword(input.password || '', user.passwordHash)) throw new UserError('invalid email or password');
     const tenant = await store.getTenant(user.tenantId);
     if (!tenant) throw new Error('workspace not found');
     const token = signToken({ sub: user.id, tid: tenant.id, role: user.role, email: user.email });
     return { tenant, user, token };
+}
+
+/** Single sign-on: the identity provider has VERIFIED this email. Sign the matching user in, or — first
+ *  time — create their workspace + owner (no password; they can only come back through the provider). */
+export async function ssoSignIn(
+    store: DataStore,
+    profile: { email: string; name?: string; provider: 'google' | 'github' },
+): Promise<AuthResult & { created: boolean }> {
+    const email = (profile.email || '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) throw new UserError('the identity provider did not return a valid email address');
+    const existing = await store.getUserByEmail(email);
+    if (existing) {
+        const tenant = await store.getTenant(existing.tenantId);
+        if (!tenant) throw new Error('workspace not found');
+        return { tenant, user: existing, token: signToken({ sub: existing.id, tid: tenant.id, role: existing.role, email }), created: false };
+    }
+    const who = (profile.name || email.split('@')[0]).trim().slice(0, 40) || 'My';
+    const wsName = `${who}'s workspace`;
+    const tenant = await store.createTenant({ slug: slugify(who), name: wsName, plan: 'free', modelBilling: 'byo_key' });
+    const ctx = new TenantContext(store, tenant.id);
+    const user = await ctx.createUser({ email, role: 'owner', name: profile.name, authProvider: profile.provider });
+    return { tenant, user, token: signToken({ sub: user.id, tid: tenant.id, role: user.role, email }), created: true };
 }
 
 export async function onboardTenant(
@@ -53,13 +79,13 @@ export async function onboardTenant(
     return { tenant, owner, ctx };
 }
 
-export async function connectInstallation(ctx: TenantContext, input: { installationId: number; accountLogin: string }) {
-    return ctx.createInstallation({ provider: 'github', installationId: input.installationId, accountLogin: input.accountLogin });
+export async function connectInstallation(ctx: TenantContext, input: { installationId: number; accountLogin: string; kind?: 'app' | 'token' }) {
+    return ctx.createInstallation({ provider: 'github', installationId: input.installationId, accountLogin: input.accountLogin, kind: input.kind ?? 'token' });
 }
 
 export async function whitelistRepo(ctx: TenantContext, input: { installationId: string; fullName: string; defaultBranch: string }) {
     const inst = (await ctx.listInstallations()).find((i) => i.id === input.installationId);
-    if (!inst) throw new Error('installation not found for this tenant');
+    if (!inst) throw new UserError('installation not found for this tenant');
     return ctx.createRepo({ installationId: inst.id, fullName: input.fullName, defaultBranch: input.defaultBranch });
 }
 
@@ -73,7 +99,7 @@ export async function submitWorkItem(
     input: { repoId: string; title: string; rawRequest: string; userId: string },
 ) {
     const repo = await ctx.getRepo(input.repoId);
-    if (!repo) throw new Error('repo not whitelisted for this tenant');
+    if (!repo) throw new UserError('repo not whitelisted for this tenant');
     const wi = await ctx.createWorkItem({ repoId: repo.id, title: input.title, rawRequest: input.rawRequest, createdBy: input.userId });
     const run = await dispatchRun(deps, ctx, wi.id);
     return { workItem: wi, run };

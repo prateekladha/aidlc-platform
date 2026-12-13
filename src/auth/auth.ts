@@ -60,11 +60,20 @@ export function verifyToken(token?: string, secret = authSecret()): Claims | nul
     } catch { return null; }
 }
 
-/** Parse a Bearer token from an Authorization header. */
+const USER_ROLES = new Set(['owner', 'admin', 'member']);
+
+/** Verify a USER session token. The same HMAC also signs narrower tokens (a sandboxed runner's callback
+ *  token, OAuth `state`) — those carry other roles and must never be accepted as a user session. */
+export function verifyUserToken(token?: string): Claims | null {
+    const c = verifyToken(token);
+    return c && USER_ROLES.has(c.role) ? c : null;
+}
+
+/** Parse a user session from an Authorization: Bearer header. */
 export function bearer(authHeader?: string): Claims | null {
     if (!authHeader) return null;
     const m = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-    return m ? verifyToken(m[1]) : null;
+    return m ? verifyUserToken(m[1]) : null;
 }
 
 /** Slugify a workspace name into a URL-safe tenant slug (with a short random suffix for uniqueness). */

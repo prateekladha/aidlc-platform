@@ -1,0 +1,28 @@
+# The control plane's permissions for per-run isolation — applied ONCE, out of band, by a cluster admin:
+#
+#   kubectl apply -n aidlc -f deploy/k8s/rbac.yaml
+#
+# (The CI deployer is bound to the built-in `edit` role, which cannot create Roles, so the Helm chart does
+# not manage this unless `rbac.create=true`.)
+#
+# What it grants the `aidlc` service account, in its own namespace only:
+#   jobs     create/get/list/delete   launch one Job per run, and remove it afterwards
+#   secrets  create/delete            write the run's single job Secret, and remove it — NOT get/list:
+#                                     the control plane cannot read Secrets through the API
+#   pods     get/list                 see why a run's pod did not start (image pull, unschedulable, OOM)
+# Until this is applied, a run cannot start a pod; it falls back to the process sandbox and says so.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aidlc-sandbox
+rules:
+  - { apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "delete"] }
+  - { apiGroups: [""], resources: ["secrets"], verbs: ["create", "delete"] }
+  - { apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aidlc-sandbox
+subjects: [{ kind: ServiceAccount, name: aidlc, namespace: aidlc }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidlc-sandbox }

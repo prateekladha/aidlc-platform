@@ -25,7 +25,7 @@ export class InMemoryMeter implements Meter {
 }
 
 // StripeMeter (prod stub): record() → Stripe usage records for managed-billing tenants; BYO-key tenants are
-// billed a platform/seat fee, not tokens. Wire when STRIPE_SECRET_KEY is set (PRE-PROVISIONING §5).
+// billed a platform/seat fee, not tokens. Wire when STRIPE_SECRET_KEY is set.
 export class StripeMeterStub implements Meter {
     async record(): Promise<void> { /* TODO: stripe.billing.meterEvents.create(...) */ }
     async summary(): Promise<{ runs: number; tokens: number }> { return { runs: 0, tokens: 0 }; }

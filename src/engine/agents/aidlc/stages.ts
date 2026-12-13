@@ -202,14 +202,22 @@ export const gtmAgent: AgentConfig = {
 
 // ── Multi-repo routing ───────────────────────────────────────────────────────
 // When a tenant connects more than one repository, triage picks the ONE repo a change belongs in and opens
-// the PR there against that repo's default branch. In a real deploy this catalog is populated from the
-// tenant's connected repos; the entries below are generic placeholders. Keep purposes tight so the
-// classifier routes correctly.
-export const REPO_CATALOG: Array<{ repo: string; purpose: string }> = [
+// the PR there against that repo's default branch. The isolated runner supplies the run's real
+// repository through AIDLC_REPO_CATALOG; the entries below are placeholders for when it does not.
+const PLACEHOLDER_CATALOG: Array<{ repo: string; purpose: string }> = [
     { repo: 'your-org/backend', purpose: 'Backend monorepo — server logic, REST APIs, database access, payments/business logic. Default for any backend/API/DB/business-logic change.' },
     { repo: 'your-org/web', purpose: 'Web frontend — the product UI (pages, components, dashboards). Frontend changes.' },
     { repo: 'your-org/mobile', purpose: 'Mobile app — native or cross-platform. Native mobile changes only.' },
 ];
+/** The run's real repositories, when the runner supplies them (AIDLC_REPO_CATALOG = JSON [{repo,purpose}]). */
+function catalogFromEnv(): Array<{ repo: string; purpose: string }> | null {
+    try {
+        const v = JSON.parse(process.env.AIDLC_REPO_CATALOG || 'null');
+        const ok = Array.isArray(v) && v.length > 0 && v.every((r) => r && typeof r.repo === 'string' && typeof r.purpose === 'string');
+        return ok ? v.map((r: any) => ({ repo: String(r.repo).slice(0, 200), purpose: String(r.purpose).slice(0, 400) })) : null;
+    } catch { return null; }
+}
+export const REPO_CATALOG: Array<{ repo: string; purpose: string }> = catalogFromEnv() || PLACEHOLDER_CATALOG;
 export const REPO_NAMES: ReadonlySet<string> = new Set(REPO_CATALOG.map((r) => r.repo));
 const REPO_CATALOG_TEXT = REPO_CATALOG.map((r) => `  - ${r.repo}: ${r.purpose}`).join('\n');
 

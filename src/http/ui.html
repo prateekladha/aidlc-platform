@@ -1134,22 +1134,60 @@ a{color:inherit;text-decoration:none}
 </style>
 <style>
 /* app-local tweaks on top of the design system */
-.trow{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--border);cursor:pointer}
+.trow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--border);cursor:pointer}
 .trow:last-child{border-bottom:0}.trow:hover{background:var(--surface-2)}
-.trow .tt b{font-size:13.5px}.trow .tt .sub{font-size:11.5px;color:var(--faint);margin-top:2px}
-.feed{display:flex;flex-direction:column;gap:11px;max-height:420px;overflow:auto;font-size:13px}
-.feed .ev{display:flex;gap:10px;align-items:flex-start}
-.feed .ev .gi{width:16px;flex:none;text-align:center;color:var(--faint);margin-top:1px}
-.feed .ev .et b{color:var(--fg)}
-.feed .ev.g .gi{color:var(--good)}.feed .ev.w .gi{color:var(--warn)}.feed .ev.r .gi{color:var(--crit)}
-.railitem .st{margin-left:auto;font-size:11px;font-family:var(--font-m)}
+.trow .tt{min-width:0}.trow .tt b{font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.trow .tt .sub{font-size:11.5px;color:var(--faint);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow .meta{font-family:var(--font-m);font-size:11.5px;color:var(--faint);display:flex;align-items:center;gap:10px;white-space:nowrap}
+.trow .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none;padding:3px 8px;border:1px solid var(--border);border-radius:7px;font-family:var(--font-b)}
+.trow .prlink:hover{border-color:var(--accent)}
+.feed{display:flex;flex-direction:column;gap:9px;max-height:460px;overflow:auto;font-size:13px;padding-right:4px}
+.feed .ev{display:grid;grid-template-columns:58px 16px minmax(0,1fr);gap:9px;align-items:start}
+.feed .ev .ts{font-family:var(--font-m);font-size:10.5px;color:var(--faint);padding-top:3px;font-variant-numeric:tabular-nums}
+.feed .ev .gi{text-align:center;color:var(--faint);margin-top:1px}
+.feed .ev .et{min-width:0;overflow-wrap:anywhere;color:var(--muted)}
+.feed .ev .et b{color:var(--fg);font-weight:600}
+.feed .ev .et .why{display:block;font-size:12px;color:var(--faint);margin-top:2px}
+.feed .ev.sub .et{font-size:12px;color:var(--faint)}.feed .ev.sub .gi{font-size:11px}
+.feed code{font-family:var(--font-m);font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.gatewhy{background:var(--warn-weak);border-radius:10px;padding:11px 13px;font-size:12.5px;color:var(--fg);margin-bottom:12px;overflow-wrap:anywhere}
+.gatewhy .gk{font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--warn);margin-bottom:5px}
+.gatewhy ul{margin:7px 0 0;padding-left:17px;color:var(--muted)}.gatewhy li{margin:2px 0}
+.ticker{font-family:var(--font-m);font-size:11.5px;color:var(--faint);margin-top:9px;overflow-wrap:anywhere}
+.feed .ev.g .gi{color:var(--good)}.feed .ev.w .gi{color:var(--warn)}.feed .ev.r .gi{color:var(--crit)}.feed .ev.r .et{color:var(--crit)}
+.feed .empty{color:var(--faint);font-size:13px;padding:18px 0;text-align:center}
+.railitem{cursor:default}
+.railitem .nm{font-size:13px;font-weight:500}
+.railitem .du{font-size:11px;color:var(--faint);font-family:var(--font-m);margin-top:1px}
+.railitem .st{margin-left:auto;font-size:13px;font-family:var(--font-m);flex:none}
+.railitem.off .nm{color:var(--faint)}
+.spin{display:inline-block;width:11px;height:11px;border:2px solid var(--warn);border-right-color:transparent;border-radius:50%;animation:aspin .8s linear infinite;vertical-align:-1px}
+@keyframes aspin{to{transform:rotate(360deg)}}
+.runhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.runhead h2{font-size:16px;min-width:0;flex:1 1 220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runhead .mono{font-size:11.5px;color:var(--faint)}
 .onbwrap{max-width:720px;margin:0 auto}
 .diffbox{background:#0d1017;border:1px solid var(--border);border-radius:9px;padding:11px 13px;font-family:var(--font-m);font-size:11.5px;line-height:1.7;color:#c6cdd8;overflow-x:auto;word-break:break-all}
+.hint{font-size:12px;color:var(--faint);margin-top:9px;line-height:1.5}
+.hint a,.altlink{color:var(--accent-ink);font-weight:600;cursor:pointer;text-decoration:none}
+.altlink{display:inline-block;font-size:12.5px;margin-top:14px}
+.ghbtn{display:inline-flex!important;align-items:center;gap:9px}
+.okline{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--good);font-weight:600;margin-bottom:12px}
+.errbox{color:var(--crit);font-size:12.5px;margin-top:12px;font-family:var(--font-m);overflow-wrap:anywhere}
+.exchips{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.exchips button{all:unset;cursor:pointer;font-size:12px;padding:5px 10px;border:1px solid var(--border);border-radius:999px;color:var(--muted)}
+.exchips button:hover{border-color:var(--accent);color:var(--fg)}
+select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--faint) 50%),linear-gradient(135deg,var(--faint) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px;background-repeat:no-repeat;padding-right:30px}
+textarea.inp{resize:vertical;line-height:1.5}
 /* responsive: off-canvas sidebar on narrow screens (desktop grid breaks below ~900px) */
 #appshell .sidefoot{flex-direction:column!important;align-items:stretch}  /* wireframe flips it to row on mobile */
 #appshell .sidefoot .wallet,#appshell .sidefoot .userprof{width:auto}
 .menubtn{display:none;align-items:center;justify-content:center;width:38px;height:38px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--fg);font-size:17px;cursor:pointer;flex:none}
 .scrim{display:none}
+.topbar .tt{min-width:0}.topbar .tt h1,.topbar .tt .crumb{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:1180px){
+  .work{grid-template-columns:210px minmax(0,1fr)!important}
+  .work>.panel.result{grid-column:1 / -1;order:-1}
+}
 @media(max-width:900px){
   #appshell{grid-template-columns:1fr}
   #appshell>.side{position:fixed;top:0;left:0;bottom:0;width:272px;max-width:84vw;height:100vh;height:100dvh;z-index:60;transform:translateX(-100%);transition:transform .22s ease;box-shadow:var(--shadow-lg)}
@@ -1158,9 +1196,27 @@ a{color:inherit;text-decoration:none}
   #appshell.navopen .scrim{opacity:1;pointer-events:auto}
   .menubtn{display:inline-flex}
   .content{padding-left:16px;padding-right:16px}
-  .work{grid-template-columns:1fr!important}
+  .work{display:flex!important;flex-direction:column;align-items:stretch!important;gap:12px}
+  .work>.panel.rail{order:1}.work>.panel.result{order:2}.work>.feedcol{order:3}
+  /* stages become a horizontally scrolling strip instead of a tall list */
+  #c-rail{display:flex;gap:7px;overflow-x:auto;padding:11px 12px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  #c-rail::-webkit-scrollbar{display:none}
+  #c-rail .railitem{flex:none;border:1px solid var(--border);border-radius:999px;padding:5px 11px;gap:7px}
+  #c-rail .railitem.sel{border-color:var(--accent)}
+  #c-rail .railitem .du{display:none}
+  #c-rail .railitem .st{margin-left:0}
+  .feed{max-height:52vh}
   .onbwrap .grid.g2{grid-template-columns:1fr}
-  .grid.g4{grid-template-columns:1fr 1fr}
+  #statRow{grid-template-columns:1fr 1fr!important;gap:10px}
+  #statRow .card{padding:12px 14px}
+  #statRow .stat .n{font-size:21px}
+}
+@media(max-width:560px){
+  .trow{grid-template-columns:minmax(0,1fr) auto;row-gap:6px}
+  .trow .meta{grid-column:1 / -1;justify-content:space-between}
+  .feed .ev{grid-template-columns:16px minmax(0,1fr)}
+  .feed .ev .ts{display:none}
+  .topbar{padding-left:14px!important;padding-right:14px!important}
 }
 </style>
 </head><body>
@@ -1179,8 +1235,7 @@ a{color:inherit;text-decoration:none}
       <button data-view="settings"><span class="ic">⚙</span> Settings</button>
     </nav>
     <div class="sidefoot">
-      <div class="wallet"><div class="top"><span>Credits</span><span>free tier</span></div><div class="bal mono">starter</div></div>
-      <div class="userprof" id="userprof"><div class="uavatar" id="uav" style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#8ea2ff);display:grid;place-items:center;color:#fff;font-weight:700;flex:none">·</div><div class="upmeta"><b id="uemail">…</b><span id="urole">owner</span></div></div>
+      <div class="userprof" id="userprof"><div class="uavatar" id="uav" style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#8ea2ff);display:grid;place-items:center;color:#fff;font-weight:700;flex:none">·</div><div class="upmeta" style="min-width:0"><b id="uemail" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">…</b><span id="urole">owner</span></div></div>
       <button class="btn block sm" id="signout">Sign out</button>
     </div>
   </aside>
@@ -1195,28 +1250,49 @@ a{color:inherit;text-decoration:none}
 
       <!-- ONBOARDING (shown when no repo is connected) -->
       <section class="screen onbwrap" id="v-onboard" hidden>
-        <div class="hintbar" style="margin-bottom:18px"><span>✦</span> Connect a repository and a model to run your first pipeline.</div>
+        <div class="hintbar" style="margin-bottom:18px"><span>✦</span> <span>Connect a repository and a model to run your first pipeline.</span></div>
         <div class="card" style="margin-bottom:16px">
           <div class="section-h"><h2>1 · Connect your code</h2></div>
-          <p class="lead" style="font-size:13px;margin-bottom:12px">AIDLC works on a repo you own. The token is stored encrypted, injected just-in-time into a run, and destroyed with it.</p>
-          <div class="grid g2">
-            <div><label class="tag">GitHub account / org</label><input class="inp" id="o-acct" style="margin-top:6px" value="prateekladha"></div>
-            <div><label class="tag">Repository (owner/name)</label><input class="inp" id="o-repo" style="margin-top:6px" value="prateekladha/rockstar-radar"></div>
+
+          <!-- GitHub App (preferred when this deployment has the app) -->
+          <div id="o-app" hidden>
+            <div id="o-app-none">
+              <p class="lead" style="font-size:13px;margin-bottom:14px">Install the AIDLC GitHub App and choose which repositories it may work on. Every run gets a short-lived token scoped to one repository — no long-lived credential is stored.</p>
+              <button class="btn pri ghbtn" id="o-install"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.48-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> Install the GitHub App</button>
+            </div>
+            <div id="o-app-have" hidden>
+              <div class="okline"><span>✓</span> <span>GitHub App installed</span></div>
+              <div class="grid g2">
+                <div><label class="tag">GitHub account</label><select class="inp" id="o-inst" style="margin-top:6px"></select></div>
+                <div><label class="tag">Repository</label><select class="inp" id="o-repo-sel" style="margin-top:6px"><option value="">Loading…</option></select></div>
+              </div>
+              <div class="hint">Don't see the repository? <a id="o-manage">Change which repositories the app can access</a></div>
+            </div>
+            <a class="altlink" id="o-use-token">Use a personal access token instead</a>
           </div>
-          <div class="grid g2" style="margin-top:12px">
-            <div><label class="tag">Default branch</label><input class="inp" id="o-branch" style="margin-top:6px" value="main"></div>
-            <div><label class="tag">GitHub token (fine-grained · contents + PRs: write)</label><input class="inp" id="o-tok" type="password" placeholder="github_pat_…" style="margin-top:6px"></div>
+
+          <!-- Personal access token (fallback, and the only option when the app isn't set up) -->
+          <div id="o-tokform" hidden>
+            <p class="lead" style="font-size:13px;margin-bottom:12px">AIDLC works on a repository you own. The token is stored encrypted, injected just-in-time into a run, and destroyed with it.</p>
+            <div class="grid g2">
+              <div><label class="tag">Repository (owner/name)</label><input class="inp" id="o-repo" style="margin-top:6px" placeholder="your-org/your-repo" autocomplete="off" spellcheck="false"></div>
+              <div><label class="tag">Default branch</label><input class="inp" id="o-branch" style="margin-top:6px" value="main" autocomplete="off" spellcheck="false"></div>
+            </div>
+            <div style="margin-top:12px"><label class="tag">GitHub token (fine-grained · contents + pull requests: write)</label><input class="inp" id="o-tok" type="password" placeholder="github_pat_…" style="margin-top:6px" autocomplete="off"></div>
+            <div class="hint" id="o-tok-hint" hidden>A token is already saved for this workspace — leave this blank to keep it.</div>
+            <a class="altlink" id="o-use-app" hidden>Use the GitHub App instead</a>
           </div>
         </div>
         <div class="card" style="margin-bottom:16px">
           <div class="section-h"><h2>2 · Pick your model</h2></div>
           <div class="grid g2">
             <div><label class="tag">Model</label><select class="inp" id="o-model" style="margin-top:6px"><option value="deepseek-flash">deepseek-flash (fast · cheap)</option><option value="deepseek-v4-pro">deepseek-v4-pro (strong coder)</option></select></div>
-            <div><label class="tag">DeepSeek API key</label><input class="inp" id="o-key" type="password" placeholder="sk-…" style="margin-top:6px"></div>
+            <div><label class="tag">DeepSeek API key</label><input class="inp" id="o-key" type="password" placeholder="sk-…" style="margin-top:6px" autocomplete="off"></div>
           </div>
+          <div class="hint" id="o-key-hint" hidden>A model key is already saved for this workspace — leave this blank to keep it.</div>
         </div>
         <button class="btn pri" id="o-go">Connect &amp; continue →</button>
-        <div id="o-err" style="color:var(--crit);font-size:12.5px;margin-top:12px;font-family:var(--font-m)"></div>
+        <div id="o-err" class="errbox"></div>
       </section>
 
       <!-- TASKS -->
@@ -1224,8 +1300,8 @@ a{color:inherit;text-decoration:none}
         <div class="grid g4" style="margin-bottom:18px" id="statRow">
           <div class="card stat"><div class="n mono" id="st-active">0</div><div class="l">Work items</div></div>
           <div class="card stat"><div class="n mono" style="color:var(--warn)" id="st-gate">0</div><div class="l">At a gate</div></div>
-          <div class="card stat"><div class="n mono" id="st-done">0</div><div class="l">Passed</div></div>
-          <div class="card stat"><div class="n mono" id="st-repo">—</div><div class="l">Repository</div></div>
+          <div class="card stat"><div class="n mono" id="st-run">0</div><div class="l">Running</div></div>
+          <div class="card stat" style="min-width:0"><div class="n mono" id="st-repo" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</div><div class="l">Repository</div></div>
         </div>
         <div class="tasktable" id="tasktable"><div style="padding:30px;text-align:center;color:var(--muted)">Loading…</div></div>
       </section>
@@ -1234,42 +1310,61 @@ a{color:inherit;text-decoration:none}
       <section class="screen onbwrap" id="v-new" hidden>
         <div class="card">
           <div class="section-h"><h2>What should we build?</h2></div>
-          <p class="lead" style="font-size:13px;margin-bottom:12px">Describe a change in plain language. A governed pipeline specifies it, builds it, tests it, and opens a PR for your review — held at your gate.</p>
-          <textarea class="inp" id="n-intent" style="min-height:120px;font-size:13.5px;font-family:var(--font-b)">Add a lightweight health-check endpoint GET /api/health to the FastAPI backend (under server/) that returns JSON {"status":"ok"} with HTTP 200 for uptime monitoring. No auth, minimal, follow the existing route style. Add a regression test.</textarea>
+          <p class="lead" style="font-size:13px;margin-bottom:12px">Describe a change in plain language. A governed pipeline specifies it, builds it, tests it, and opens a pull request for your review — held at your gate.</p>
+          <textarea class="inp" id="n-intent" style="min-height:130px;font-size:13.5px;font-family:var(--font-b)" placeholder="e.g. Add a GET /api/health endpoint that returns {&quot;status&quot;:&quot;ok&quot;} with HTTP 200, no auth, following the existing route style. Add a regression test."></textarea>
+          <div class="exchips" id="n-ex">
+            <button data-ex="Add a GET /api/health endpoint that returns {&quot;status&quot;:&quot;ok&quot;} with HTTP 200 for uptime monitoring. No auth, follow the existing route style. Add a regression test.">Health-check endpoint</button>
+            <button data-ex="Fix: the list endpoint returns HTTP 500 when the page query parameter is missing. Default it to page 1 and add a regression test.">Fix a 500 on a missing param</button>
+            <button data-ex="Add input validation to the create endpoint: reject an empty name with HTTP 400 and a clear error message. Add tests for the valid and invalid cases.">Add input validation</button>
+          </div>
           <div class="actions"><button class="btn pri" id="n-go">▶ Run the pipeline</button></div>
-          <div id="n-err" style="color:var(--crit);font-size:12.5px;margin-top:10px;font-family:var(--font-m)"></div>
+          <div id="n-err" class="errbox"></div>
         </div>
       </section>
 
       <!-- RUN CONSOLE -->
       <section class="screen" id="v-console" hidden>
-        <div class="banner" id="c-banner" style="display:none"></div>
-        <div class="work">
-          <div class="panel">
-            <div class="ph" style="display:flex;align-items:center;padding:14px 15px;border-bottom:1px solid var(--border)"><h3 style="font-size:14px">Stages</h3><span class="tag" style="margin-left:auto" id="c-runid">—</span></div>
-            <div id="c-rail"></div>
+        <div id="c-empty" class="card" style="text-align:center;padding:38px 20px">
+          <div style="font-size:15px;font-weight:600;margin-bottom:6px">No run selected</div>
+          <p class="lead" style="font-size:13px;margin:0 auto 14px">Open a task to replay its run, or start new work to watch one live.</p>
+          <button class="btn pri sm" onclick="document.getElementById('newWorkBtn').click()">+ New work</button>
+        </div>
+        <div id="c-live" hidden>
+          <div class="runhead">
+            <h2 id="c-title">Run</h2>
+            <span class="mono" id="c-runid">—</span>
+            <span class="mono" id="c-elapsed"></span>
+            <span class="chip mut" id="c-state">idle</span>
           </div>
-          <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
-            <div class="panel">
-              <div class="ph" style="padding:14px 15px;border-bottom:1px solid var(--border)"><h3 style="font-size:14px" id="c-title">Run</h3></div>
-              <div class="pb" style="padding:15px"><div class="feed" id="c-feed"></div></div>
+          <div class="work">
+            <div class="panel rail">
+              <div class="ph" style="display:flex;align-items:center;padding:13px 15px;border-bottom:1px solid var(--border)"><h3 style="font-size:14px">Stages</h3></div>
+              <div id="c-rail"></div>
             </div>
-          </div>
-          <div class="panel">
-            <div class="ph" style="display:flex;align-items:center;padding:14px 15px;border-bottom:1px solid var(--border)"><h3 style="font-size:14px">Result</h3><span class="chip mut" style="margin-left:auto" id="c-state">idle</span></div>
-            <div class="pb" style="padding:15px"><div id="c-result"><p class="lead" style="font-size:13px">Submit a change and the run appears here, held at your gate.</p></div></div>
+            <div class="feedcol" style="display:flex;flex-direction:column;gap:16px;min-width:0">
+              <div class="panel">
+                <div class="ph" style="display:flex;align-items:center;padding:13px 15px;border-bottom:1px solid var(--border)"><h3 style="font-size:14px">Activity</h3><span class="tag" style="margin:0 0 0 auto" id="c-count"></span></div>
+                <div class="pb" style="padding:15px"><div class="feed" id="c-feed"></div></div>
+              </div>
+            </div>
+            <div class="panel result">
+              <div class="ph" style="display:flex;align-items:center;padding:13px 15px;border-bottom:1px solid var(--border)"><h3 style="font-size:14px">Result</h3></div>
+              <div class="pb" style="padding:15px"><div id="c-result"></div></div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- SETTINGS (minimal) -->
+      <!-- SETTINGS -->
       <section class="screen onbwrap" id="v-settings" hidden>
         <div class="card"><div class="section-h"><h2>Workspace</h2></div>
           <div class="kv"><span class="k">Workspace</span><b id="s-ws">—</b></div>
-          <div class="kv"><span class="k">Owner</span><b id="s-owner">—</b></div>
-          <div class="kv"><span class="k">Repository</span><b id="s-repo">—</b></div>
+          <div class="kv"><span class="k">Signed in as</span><b id="s-owner" style="overflow-wrap:anywhere;text-align:right">—</b></div>
+          <div class="kv"><span class="k">Repository</span><b id="s-repo" style="overflow-wrap:anywhere;text-align:right">—</b></div>
+          <div class="kv"><span class="k">GitHub access</span><b id="s-gh">—</b></div>
           <div class="kv"><span class="k">Model</span><b id="s-model">—</b></div>
-          <div class="actions"><button class="btn" id="s-reconnect">Reconnect a different repo</button></div>
+          <div class="kv"><span class="k">Model key</span><b id="s-key">—</b></div>
+          <div class="actions"><button class="btn" id="s-reconnect">Change repository or model</button></div>
         </div>
       </section>
 
@@ -1279,13 +1374,14 @@ a{color:inherit;text-decoration:none}
 <script>
 var $=function(id){return document.getElementById(id)};
 var TOKEN_KEY='aidlc_token';
-var S={token:localStorage.getItem(TOKEN_KEY),tid:null,uid:null,repoId:null,ws:null,email:null,model:null,repo:null};
+var S={token:null,tid:null,uid:null,repoId:null,ws:null,email:null,model:null,repo:null,gh:null,secrets:[],mode:'token',items:{},instKind:null};
+try{S.token=localStorage.getItem(TOKEN_KEY);}catch(e){}
 if(!S.token) location.replace('/signin');
-function signOut(){localStorage.removeItem(TOKEN_KEY);location.replace('/signin');}
+function signOut(){try{localStorage.removeItem(TOKEN_KEY);}catch(e){} location.replace('/signin');}
 $('signout').onclick=signOut;
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 // mobile off-canvas sidebar
 var shell=$('appshell');
-function toggleNav(open){shell.classList.toggle('navopen', open===undefined?undefined:open);}
 $('menuBtn').onclick=function(){shell.classList.toggle('navopen');};
 $('scrim').onclick=function(){shell.classList.remove('navopen');};
 
@@ -1295,117 +1391,298 @@ async function api(path,body,method){
   if(r.status===401){signOut();throw new Error('session expired');}
   var j=await r.json().catch(function(){return{}}); if(!r.ok)throw new Error(j.error||('HTTP '+r.status)); return j;
 }
+var T='/v1/tenants/';
+var VIEW=null;
 function show(view){
+  VIEW=view;
   ['onboard','tasks','new','console','settings'].forEach(function(v){var el=$('v-'+v); if(el) el.hidden = (v!==view);});
   document.querySelectorAll('#nav button').forEach(function(b){b.classList.toggle('on', b.getAttribute('data-view')===view);});
   var titles={onboard:'Get started',tasks:'Tasks',new:'New work',console:'Run console',settings:'Settings'};
   $('ptitle').textContent=titles[view]||'';
+  window.scrollTo(0,0);
 }
-document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){shell.classList.remove('navopen');var v=b.getAttribute('data-view'); if(v==='console') show('console'); else go(v);};});
-$('newWorkBtn').onclick=function(){ if(!S.repoId){go('onboard');return;} show('new'); };
-
-function go(view){ if(view==='tasks') loadTasks(); show(view); }
+function go(view){
+  if(!S.repoId && view!=='settings'){ openOnboard(); return; }
+  if(view==='tasks') loadTasks();
+  if(view==='settings') loadSettings();
+  show(view);
+}
+document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){shell.classList.remove('navopen'); go(b.getAttribute('data-view'));};});
+$('newWorkBtn').onclick=function(){ if(!S.repoId){openOnboard();return;} show('new'); $('n-intent').focus(); };
 
 // ---- bootstrap ----
 (async function(){
   try{
     var me=await api('/v1/auth/me'); S.tid=me.tenant.id; S.uid=me.user.id; S.ws=me.tenant.name; S.email=me.user.email;
     $('crumb').textContent=me.tenant.name; $('uemail').textContent=me.user.email; $('uav').textContent=(me.user.email||'·')[0].toUpperCase(); $('urole').textContent=me.user.role;
-    $('s-ws').textContent=me.tenant.name; $('s-owner').textContent=me.user.email;
-    var rr=await api('/v1/tenants/'+S.tid+'/repos'); var cfg=await api('/v1/tenants/'+S.tid+'/config');
-    if(cfg.config&&cfg.config.model) S.model=cfg.config.model;
-    if(rr.repos&&rr.repos.length){ S.repoId=rr.repos[0].id; S.repo=rr.repos[0].fullName; $('s-repo').textContent=S.repo; $('s-model').textContent=S.model||'—'; $('st-repo').textContent=rr.repos[0].fullName.split('/').pop(); go('tasks'); }
-    else { show('onboard'); }
-  }catch(e){ /* api redirects on 401 */ }
+    await refreshWorkspace();
+    var q=new URLSearchParams(location.search), ghq=q.get('github'), msg=q.get('message');
+    if(ghq){ history.replaceState(null,'',location.pathname); }
+    if(ghq==='error'){ openOnboard(); $('o-err').textContent='✗ '+(msg||'Could not connect GitHub'); return; }
+    if(ghq==='connected'){ S.mode='app'; openOnboard(); return; }
+    if(S.repoId) go('tasks'); else openOnboard();
+  }catch(e){ if(e.message!=='session expired'){ show('tasks'); $('tasktable').innerHTML='<div style="padding:30px;text-align:center;color:var(--crit)">'+esc(e.message)+'</div>'; } }
 })();
+async function refreshWorkspace(){
+  var res=await Promise.all([api(T+S.tid+'/repos'),api(T+S.tid+'/config'),api(T+S.tid+'/github'),api(T+S.tid+'/secrets')]);
+  var rr=res[0],cfg=res[1]; S.gh=res[2]; S.secrets=res[3].names||[];
+  S.model=(cfg.config&&cfg.config.model)||null;
+  var r=(rr.repos||[])[0];   // newest first
+  if(r){ S.repoId=r.id; S.repo=r.fullName;
+    var inst=(S.gh.installations||[]).filter(function(i){return i.id===r.installationId})[0]; S.instKind=inst?inst.kind:null;
+    $('st-repo').textContent=r.fullName.split('/').pop(); $('st-repo').title=r.fullName; }
+}
+function loadSettings(){
+  $('s-ws').textContent=S.ws||'—'; $('s-owner').textContent=S.email||'—'; $('s-repo').textContent=S.repo||'not connected';
+  $('s-gh').textContent=!S.repo?'—':(S.instKind==='app'?'GitHub App (short-lived, repo-scoped tokens)':(S.instKind==='token'?'Personal access token':'disconnected — reconnect'));
+  $('s-model').textContent=S.model||'—'; $('s-key').textContent=S.secrets.indexOf('MODEL_API_KEY')>=0?'saved (encrypted)':'not set';
+}
+$('s-reconnect').onclick=function(){openOnboard();};
 
 // ---- onboarding ----
-$('o-go').onclick=async function(){ $('o-err').textContent=''; $('o-go').style.opacity='.6';
+function setMode(m){
+  S.mode=m; var app=m==='app';
+  $('o-app').hidden=!app; $('o-tokform').hidden=app;
+  $('o-use-app').hidden=!(S.gh&&S.gh.appConfigured);
+  $('o-err').textContent='';
+  if(app) renderApp();
+}
+function appInstalls(){ return ((S.gh&&S.gh.installations)||[]).filter(function(i){return i.kind==='app'}); }
+function renderApp(){
+  var insts=appInstalls();
+  $('o-app-none').hidden=insts.length>0; $('o-app-have').hidden=insts.length===0;
+  if(!insts.length) return;
+  $('o-inst').innerHTML=insts.map(function(i){return '<option value="'+esc(i.id)+'">'+esc(i.accountLogin)+'</option>'}).join('');
+  loadRepos();
+}
+async function loadRepos(){
+  var sel=$('o-repo-sel'); sel.innerHTML='<option value="">Loading…</option>';
   try{
-    var inst=await api('/v1/tenants/'+S.tid+'/installations',{installationId:424242,accountLogin:$('o-acct').value.trim()});
-    var repo=await api('/v1/tenants/'+S.tid+'/repos',{installationId:inst.id,fullName:$('o-repo').value.trim(),defaultBranch:$('o-branch').value.trim()});
-    S.repoId=repo.id; S.repo=repo.fullName;
-    if($('o-tok').value.trim()) await api('/v1/tenants/'+S.tid+'/secrets',{name:'GITHUB_TOKEN',value:$('o-tok').value.trim()});
-    S.model=$('o-model').value;
-    await api('/v1/tenants/'+S.tid+'/config',{overrides:{modelProvider:'deepseek',model:S.model,criticModel:'deepseek-flash',maxConcurrentRuns:1}});
-    if($('o-key').value.trim()) await api('/v1/tenants/'+S.tid+'/secrets',{name:'MODEL_API_KEY',value:$('o-key').value.trim()});
-    $('s-repo').textContent=S.repo; $('s-model').textContent=S.model; $('st-repo').textContent=S.repo.split('/').pop();
+    var d=await api(T+S.tid+'/github/repos?installationId='+encodeURIComponent($('o-inst').value));
+    var repos=d.repos||[];
+    sel.innerHTML=repos.length?repos.map(function(r){return '<option value="'+esc(r.fullName)+'"'+(r.fullName===S.repo?' selected':'')+'>'+esc(r.fullName)+(r.private?' · private':'')+'</option>'}).join(''):'<option value="">No repositories granted yet</option>';
+  }catch(e){ sel.innerHTML='<option value="">Could not load repositories</option>'; $('o-err').textContent='✗ '+e.message; }
+}
+$('o-inst').onchange=loadRepos;
+async function startInstall(btn){
+  $('o-err').textContent=''; if(btn)btn.style.opacity='.6';
+  try{ var d=await api(T+S.tid+'/github/install',{}); location.href=d.url; }
+  catch(e){ $('o-err').textContent='✗ '+e.message; if(btn)btn.style.opacity='1'; }
+}
+$('o-install').onclick=function(){startInstall($('o-install'));};
+$('o-manage').onclick=function(){startInstall(null);};
+$('o-use-token').onclick=function(){setMode('token');};
+$('o-use-app').onclick=function(){setMode('app');};
+function openOnboard(){
+  var hasApp=S.gh&&S.gh.appConfigured;
+  if(S.model) $('o-model').value=S.model;
+  $('o-key-hint').hidden=S.secrets.indexOf('MODEL_API_KEY')<0;
+  $('o-tok-hint').hidden=S.secrets.indexOf('GITHUB_TOKEN')<0;
+  if(S.repo && S.instKind==='token'){ $('o-repo').value=S.repo; }
+  setMode(hasApp && (S.mode==='app' || S.instKind!=='token') ? 'app' : 'token');
+  show('onboard');
+}
+$('o-go').onclick=async function(){ var btn=$('o-go'); $('o-err').textContent=''; btn.style.opacity='.6'; btn.style.pointerEvents='none';
+  try{
+    var repo;
+    if(S.mode==='app'){
+      if(!appInstalls().length) throw new Error('Install the GitHub App first');
+      var full=$('o-repo-sel').value; if(!full) throw new Error('Choose a repository');
+      repo=await api(T+S.tid+'/repos',{installationId:$('o-inst').value,fullName:full});
+    }else{
+      var name=$('o-repo').value.trim(), tok=$('o-tok').value.trim();
+      if(!/^[^\/\s]+\/[^\/\s]+$/.test(name)) throw new Error('Enter the repository as owner/name');
+      if(!tok && S.secrets.indexOf('GITHUB_TOKEN')<0) throw new Error('Paste a GitHub token with contents + pull requests write access');
+      var inst=await api(T+S.tid+'/installations',{accountLogin:name.split('/')[0]});
+      repo=await api(T+S.tid+'/repos',{installationId:inst.id,fullName:name,defaultBranch:$('o-branch').value.trim()||'main'});
+      if(tok) await api(T+S.tid+'/secrets',{name:'GITHUB_TOKEN',value:tok});
+    }
+    await api(T+S.tid+'/config',{overrides:{modelProvider:'deepseek',model:$('o-model').value,criticModel:'deepseek-flash',maxConcurrentRuns:1}});
+    if($('o-key').value.trim()) await api(T+S.tid+'/secrets',{name:'MODEL_API_KEY',value:$('o-key').value.trim()});
+    $('o-tok').value=''; $('o-key').value='';
+    await refreshWorkspace();
     go('tasks');
-  }catch(e){ $('o-err').textContent='✗ '+e.message; $('o-go').style.opacity='1'; }
+  }catch(e){ $('o-err').textContent='✗ '+e.message; }
+  btn.style.opacity='1'; btn.style.pointerEvents='';
 };
-$('s-reconnect').onclick=function(){show('onboard');};
 
 // ---- tasks ----
 function stateChip(run){
   if(!run) return '<span class="chip mut">queued</span>';
   var s=run.state;
   if(s==='awaiting_gate') return '<span class="chip warn"><span class="dot" style="background:var(--warn)"></span> at your gate</span>';
+  if(s==='awaiting_input') return '<span class="chip warn"><span class="dot" style="background:var(--warn)"></span> needs input</span>';
   if(s==='passed') return '<span class="chip good"><span class="dot" style="background:var(--good)"></span> passed</span>';
   if(s==='failed') return '<span class="chip crit"><span class="dot" style="background:var(--crit)"></span> failed</span>';
   if(s==='running'||s==='queued') return '<span class="chip acc"><span class="dot" style="background:var(--accent)"></span> running</span>';
-  return '<span class="chip mut">'+s+'</span>';
+  return '<span class="chip mut">'+esc(s)+'</span>';
 }
+function prOf(run){ var u=run&&run.prUrl; return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
+var tasksTimer=null;
 async function loadTasks(){
+  clearTimeout(tasksTimer);
   try{
-    var d=await api('/v1/tenants/'+S.tid+'/work-items'); var items=d.items||[];
+    var d=await api(T+S.tid+'/work-items'); var items=d.items||[]; S.items={};
+    items.forEach(function(w){S.items[w.id]=w;});
+    var active=items.filter(function(w){return w.run&&(w.run.state==='running'||w.run.state==='queued')}).length;
     $('st-active').textContent=items.length;
     $('st-gate').textContent=items.filter(function(w){return w.run&&w.run.state==='awaiting_gate'}).length;
-    $('st-done').textContent=items.filter(function(w){return w.run&&w.run.state==='passed'}).length;
-    if(!items.length){ $('tasktable').innerHTML='<div style="padding:34px;text-align:center;color:var(--muted)">No work items yet. <a style="color:var(--accent-ink);font-weight:600;cursor:pointer" onclick="document.getElementById(\'newWorkBtn\').click()">Start your first run →</a></div>'; return; }
+    $('st-run').textContent=active;
+    if(!items.length){ $('tasktable').innerHTML='<div style="padding:34px 20px;text-align:center;color:var(--muted)">No work items yet. <a style="color:var(--accent-ink);font-weight:600;cursor:pointer" onclick="document.getElementById(\'newWorkBtn\').click()">Start your first run →</a></div>'; return; }
     $('tasktable').innerHTML=items.map(function(w){
-      var pr=w.run&&w.run.prUrl&&/^https:/.test(w.run.prUrl)?w.run.prUrl:null;
-      return '<div class="trow" '+(pr?'onclick="window.open(\''+pr+'\',\'_blank\')"':'')+'>'
-        +'<div class="tt"><b>'+esc(w.title||w.rawRequest.slice(0,70))+'</b><div class="sub">'+esc(S.repo||'')+' · '+new Date(w.createdAt).toLocaleString()+'</div></div>'
+      var pr=prOf(w.run);
+      return '<div class="trow" data-wid="'+esc(w.id)+'">'
+        +'<div class="tt"><b>'+esc(w.title||w.rawRequest.slice(0,70))+'</b><div class="sub">'+esc(S.repo||'')+' · '+esc(new Date(w.createdAt).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}))+'</div></div>'
         +'<div>'+stateChip(w.run)+'</div>'
-        +'<div class="mono" style="font-size:11.5px;color:var(--faint)">'+((w.run&&w.run.costTokens)?w.run.costTokens.toLocaleString()+' tok':'')+(pr?' ↗':'')+'</div></div>';
+        +'<div class="meta"><span>'+((w.run&&w.run.costTokens)?w.run.costTokens.toLocaleString()+' tok':'')+'</span>'+(pr?'<a class="prlink" href="'+esc(pr)+'" target="_blank" rel="noopener">PR ↗</a>':'')+'</div></div>';
     }).join('');
+    document.querySelectorAll('#tasktable .trow').forEach(function(row){ row.onclick=function(ev){ if(ev.target.closest('a')) return; var w=S.items[row.getAttribute('data-wid')]; if(w&&w.run) openRun(w.run.id,w); }; });
+    if(active && VIEW==='tasks') tasksTimer=setTimeout(function(){ if(VIEW==='tasks') loadTasks(); },4000);
   }catch(e){ $('tasktable').innerHTML='<div style="padding:30px;text-align:center;color:var(--crit)">'+esc(e.message)+'</div>'; }
 }
-function esc(s){return (s||'').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+
+// ---- new work ----
+document.querySelectorAll('#n-ex button').forEach(function(b){b.onclick=function(){ $('n-intent').value=b.getAttribute('data-ex'); $('n-intent').focus(); };});
+$('n-go').onclick=async function(){ var btn=$('n-go'); $('n-err').textContent='';
+  var text=$('n-intent').value.trim();
+  if(text.length<10){ $('n-err').textContent='✗ Describe the change in a sentence or two'; return; }
+  btn.style.opacity='.6'; btn.style.pointerEvents='none';
+  try{
+    var sub=await api(T+S.tid+'/work-items',{repoId:S.repoId,title:text.split('\n')[0].slice(0,80),rawRequest:text});
+    var runId=null; for(var i=0;i<40&&!runId;i++){ var r=await api(T+S.tid+'/work-items/'+sub.workItemId+'/runs'); if(r.runs&&r.runs[0]){runId=r.runs[0].id;} else await new Promise(function(z){setTimeout(z,500)}); }
+    if(!runId) throw new Error('the run did not start — try again');
+    $('n-intent').value='';
+    openRun(runId,{id:sub.workItemId,title:text.split('\n')[0].slice(0,80),rawRequest:text});
+  }catch(e){ $('n-err').textContent='✗ '+e.message; }
+  btn.style.opacity='1'; btn.style.pointerEvents='';
+};
 
 // ---- run console ----
-var STAGES=['triage','prd','ux','fix','dev','testing','deploy'];
-function renderRail(active,done,fail){
-  $('c-rail').innerHTML=STAGES.map(function(s){
-    var st = fail===s?'<span class="st" style="color:var(--crit)">✕</span>' : done.indexOf(s)>=0?'<span class="st" style="color:var(--good)">✓</span>' : active===s?'<span class="st" style="color:var(--warn)">◐</span>':'<span class="st" style="color:var(--faint)">·</span>';
-    var sel = active===s?' sel':'';
-    return '<div class="railitem'+sel+'"><div><div class="nm" style="text-transform:capitalize">'+s+'</div></div>'+st+'</div>';
+var BASE_STAGES=['triage','prd','ux','dev','testing','deploy'];
+var STAGE_LABEL={triage:'Triage',prd:'PRD',ux:'UX',dev:'Dev',fix:'Fix',testing:'Testing',deploy:'Deploy',analytics:'Analytics',infra_apply:'Infra apply',gtm:'GTM'};
+function sl(s){ s=String(s||''); return STAGE_LABEL[s]||(s.charAt(0).toUpperCase()+s.slice(1).replace(/_/g,' ')); }
+var R=null;   // the run being shown
+function fmtDur(ms){ if(ms==null||ms<0) return ''; var s=Math.round(ms/1000); if(s<60) return s+'s'; var m=Math.floor(s/60); return m+'m '+('0'+(s%60)).slice(-2)+'s'; }
+function fmtClock(ts){ var d=new Date(ts); return isNaN(d)?'':d.toLocaleTimeString([], {hour12:false}); }
+function renderRail(){
+  var order=BASE_STAGES.slice();
+  R.seen.forEach(function(s){ if(order.indexOf(s)<0){ var at=s==='fix'?order.indexOf('dev'):order.length; order.splice(at<0?order.length:at,0,s); } });
+  if(R.seen.indexOf('fix')>=0 && R.seen.indexOf('dev')<0) order=order.filter(function(s){return s!=='dev'});
+  $('c-rail').innerHTML=order.map(function(s){
+    var st=R.stages[s]||{}, cls='', mark='<span class="st" style="color:var(--faint)">·</span>', du='';
+    if(st.state==='active'){ cls=' sel'; mark='<span class="st"><span class="spin"></span></span>'; du='running'; }
+    else if(st.state==='done'){ mark='<span class="st" style="color:var(--good)">✓</span>'; du=fmtDur(st.end-st.start); }
+    else if(st.state==='failed'){ mark='<span class="st" style="color:var(--crit)">✕</span>'; du='failed'; }
+    else if(st.state==='held'){ cls=' sel'; mark='<span class="st" style="color:var(--warn)">⏸</span>'; du='held at a gate'; }
+    else if(st.state==='skipped' || R.final){ cls=' off'; mark='<span class="st" style="color:var(--faint)">–</span>'; du=st.state==='skipped'?'skipped':(R.clean?'not needed':'not reached'); }
+    return '<div class="railitem'+cls+'"><div><div class="nm">'+esc(sl(s))+'</div><div class="du">'+esc(du)+'</div></div>'+mark+'</div>';
   }).join('');
 }
-function feedLine(cls,icon,html){ var d=document.createElement('div'); d.className='ev '+(cls||''); d.innerHTML='<span class="gi">'+icon+'</span><div class="et">'+html+'</div>'; $('c-feed').appendChild(d); var f=$('c-feed'); f.scrollTop=f.scrollHeight; }
-
-$('n-go').onclick=async function(){ $('n-err').textContent=''; $('n-go').style.opacity='.6';
-  try{
-    var sub=await api('/v1/tenants/'+S.tid+'/work-items',{repoId:S.repoId,title:$('n-intent').value.slice(0,60),rawRequest:$('n-intent').value,userId:S.uid});
-    show('console'); $('c-feed').innerHTML=''; $('c-result').innerHTML='<p class="lead" style="font-size:13px">Running…</p>'; $('c-state').className='chip acc'; $('c-state').textContent='running'; renderRail(null,[],null);
-    $('c-title').textContent=$('n-intent').value.slice(0,50); $('c-runid').textContent='dispatching…';
-    feedLine('g','↑','<b>Submitted</b> work item '+sub.workItemId);
-    var runId=null; for(var i=0;i<30&&!runId;i++){ var r=await api('/v1/tenants/'+S.tid+'/work-items/'+sub.workItemId+'/runs'); if(r.runs&&r.runs[0]){runId=r.runs[0].id;} else await new Promise(function(z){setTimeout(z,700)}); }
-    $('n-go').style.opacity='1';
-    if(!runId){ $('n-err').textContent='run did not start'; return; }
-    $('c-runid').textContent='run '+runId.slice(-6); feedLine('g','▸','Run <b>'+runId.slice(-6)+'</b> dispatched');
-    var done=[],active=null;
-    var es=new EventSource('/v1/tenants/'+S.tid+'/runs/'+runId+'/events?stream=1&token='+encodeURIComponent(S.token));
-    es.onmessage=function(ev){ var e; try{e=JSON.parse(ev.data);}catch(_){return;} var p=e.payload||{},t=e.type;
-      if(t==='stage_start'){active=p.stage;renderRail(active,done,null);feedLine('w','◐','<b>'+p.stage+'</b> started');}
-      else if(t==='stage_done'){if(active)done.push(active);feedLine('g','✓','<b>'+p.stage+'</b> done');active=null;renderRail(null,done,null);}
-      else if(t==='local.clone_ready'){feedLine('','⤓','Cloned <b>'+(p.repo||'')+'</b>');}
-      else if(t==='local.deploy_gate_approve'){feedLine('w','⏸','Opening PR, holding at your gate…');}
-      else if(t==='error'){feedLine('r','✕',esc((p.error||'').slice(0,160)));renderRail(active,done,active);}
-      else if(t==='run.finished'){ es.close();
-        var pr=p.prUrl||''; var held=e.payload.state==='awaiting_gate'; var isPr=/^https:/.test(pr);
-        $('c-state').className='chip '+(held?'warn':'good'); $('c-state').textContent=held?'at your gate':p.state;
-        feedLine('g','✓','Run finished · <b>'+p.state+'</b>');
-        $('c-result').innerHTML='<h3 style="font-size:15px;margin-bottom:10px">'+(isPr&&held?'✅ Pull request opened — held at your gate':(held?'◑ Held at a human gate':'Run finished'))+'</h3>'
-          +(isPr?'<div class="diffbox" style="margin-bottom:10px"><a href="'+pr+'" target="_blank" style="color:var(--accent-ink)">'+pr+'</a></div>':'<div class="chip mut" style="margin-bottom:10px">'+(pr||'no PR')+'</div>')
-          +'<div class="kv"><span class="k">State</span><b>'+p.state+'</b></div><div class="kv"><span class="k">Tokens</span><b class="mono">'+((p.costTokens||0).toLocaleString())+'</b></div>'
-          +(held?'<div class="banner" style="margin-top:12px"><span>⏸</span> Nothing was merged. Review the PR and merge when you\'re ready — the platform never force-pushes.</div>':'');
-        loadTasks();
-      }
-      else if(t==='run.error'){ es.close(); $('c-state').className='chip crit'; $('c-state').textContent='error'; feedLine('r','✕',esc((p.error||'run failed').slice(0,200))); }
-    };
-    es.onerror=function(){feedLine('','·','event stream closed');};
-  }catch(e){ $('n-err').textContent='✗ '+e.message; $('n-go').style.opacity='1'; }
-};
+function feedLine(cls,icon,html,ts){
+  var f=$('c-feed'); var stick=f.scrollHeight-f.scrollTop-f.clientHeight<40;
+  var d=document.createElement('div'); d.className='ev '+(cls||'');
+  d.innerHTML='<span class="ts">'+esc(fmtClock(ts))+'</span><span class="gi">'+icon+'</span><div class="et">'+html+'</div>';
+  f.appendChild(d); if(stick) f.scrollTop=f.scrollHeight;
+}
+function setState(cls,label){ $('c-state').className='chip '+cls; $('c-state').textContent=label; }
+function tickElapsed(){ if(!R) return; var end=R.endTs||Date.now(); $('c-elapsed').textContent=R.startTs?fmtDur(end-R.startTs):''; }
+function resultRunning(){
+  var a=Object.keys(R.stages).filter(function(s){return R.stages[s].state==='active'})[0];
+  $('c-result').innerHTML='<div style="display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:600"><span class="spin"></span><span>'+(a?'Working on '+esc(sl(a))+'…':'Starting…')+'</span></div>'
+    +(R.turns?'<div class="ticker">'+R.turns+' model turns · '+R.tools+' tool calls'+(R.tokens?' · '+R.tokens.toLocaleString()+' tokens':'')+(R.lastTool?' · now: '+esc(R.lastTool):'')+'</div>':'')
+    +'<p class="lead" style="font-size:12.5px;margin-top:10px">The run executes in its own isolated sandbox. When it is done, the pull request is held at your gate — nothing merges on its own.</p>';
+}
+var GATE_LABEL={merge_confirmation:'merge confirmation',coverage_review:'requirements coverage review',quality_review:'quality review',approval:'approval',money_review:'money-path review',migration_review:'migration review',security_review:'security review'};
+function gateLabel(k){ return GATE_LABEL[k]||String(k||'').replace(/_/g,' '); }
+function gateWhy(){
+  var g=R.gate; if(!g||!g.summary) return '';
+  var parts=g.summary.split(/\s*\|\s*/), head=parts[0], i=head.indexOf(': ');
+  var items=parts.length>1?[i>=0?head.slice(i+2):head].concat(parts.slice(1)):[];
+  var lead=parts.length>1&&i>=0?head.slice(0,i):head;
+  return '<div class="gatewhy"><div class="gk">'+esc(gateLabel(g.kind))+' · '+esc(sl(g.stage))+'</div><div>'+esc(lead.slice(0,400))+'</div>'
+    +(items.length?'<ul>'+items.slice(0,10).map(function(x){return '<li>'+esc(x.slice(0,200))+'</li>'}).join('')+'</ul>':'')+'</div>';
+}
+function resultFinal(p){
+  var pr=prOf({prUrl:p.prUrl}), held=p.state==='awaiting_gate', failed=p.state==='failed';
+  var head = pr&&held ? 'Pull request opened — held at your gate' : held ? 'Held at a human gate' : p.state==='awaiting_input' ? 'The pipeline needs your input' : failed ? 'The run failed' : 'Run finished';
+  var h='<h3 style="font-size:15px;margin-bottom:12px">'+esc(head)+'</h3>';
+  if(pr) h+='<a class="btn pri block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request ↗</a><div class="diffbox" style="margin-bottom:12px">'+esc(pr)+'</div>';
+  else if(p.prUrl) h+='<div class="errbox" style="margin:0 0 12px">'+esc(String(p.prUrl).slice(0,300))+'</div>';
+  if(held&&!pr) h+=gateWhy()+'<p class="lead" style="font-size:12.5px;margin:0 0 12px">The pipeline stopped itself rather than ship work it could not verify. Nothing was pushed. Tighten the request and run it again.</p>';
+  if(R.questions&&R.questions.length) h+='<ul style="margin:0 0 12px 18px;font-size:13px;color:var(--muted)">'+R.questions.map(function(q){return '<li>'+esc(q)+'</li>'}).join('')+'</ul>';
+  if(failed&&R.lastError) h+='<div class="errbox" style="margin:0 0 12px">'+esc(R.lastError.slice(0,400))+'</div>';
+  h+='<div class="kv"><span class="k">State</span><b>'+esc(String(p.state||'').replace(/_/g,' '))+'</b></div>'
+    +'<div class="kv"><span class="k">Duration</span><b class="mono">'+esc(fmtDur((R.endTs||Date.now())-R.startTs))+'</b></div>'
+    +'<div class="kv"><span class="k">Tokens</span><b class="mono">'+((p.costTokens||0).toLocaleString())+'</b></div>';
+  if(held&&pr) h+='<div class="banner" style="margin:12px 0 0"><span>⏸</span><span>Nothing was merged. Review the pull request and merge when you are ready.</span></div>';
+  if(failed||p.state==='awaiting_input'||(held&&!pr)) h+='<div class="actions"><button class="btn" id="c-again">Edit and run again</button></div>';
+  $('c-result').innerHTML=h;
+  var again=$('c-again'); if(again) again.onclick=function(){ show('new'); $('n-intent').value=(R.wi&&R.wi.rawRequest)||''; $('n-intent').focus(); };
+}
+function onRunEvent(e){
+  if(!R || e.seq<=R.lastSeq) return;   // EventSource replays from the start on reconnect — skip what we have
+  R.lastSeq=e.seq; R.count++;
+  var p=e.payload||{}, t=e.type, ts=e.ts;
+  if(!R.startTs) R.startTs=Date.parse(ts)||Date.now();
+  if(t.indexOf('obs.')===0){ onObs(t.slice(4),p,ts); $('c-count').textContent=R.count+' events'; return; }
+  var stg=p.stage;
+  if(t==='run.started'){ feedLine('g','▸','Run started on <b>'+esc(p.repo||S.repo||'')+'</b>',ts); }
+  else if(t==='sandbox.created'){ feedLine('g','▣','Isolated sandbox ready'+(p.kind?' <span class="why">'+(p.kind==='k8s-job'?'its own pod — separate filesystem, no platform secrets':p.kind==='process'?'separate process — scrubbed environment, private work dir':esc(p.kind))+'</span>':''),ts); }
+  else if(t==='sandbox.fallback'){ feedLine('w','!','Isolated pod was unavailable — running in the process sandbox instead<span class="why">'+esc(String(p.reason||'').slice(0,200))+'</span>',ts); }
+  else if(t==='local.clone_ready'){ feedLine('','⤓','Cloned <b>'+esc(p.repo||'')+'</b>',ts); }
+  else if(t==='stage_start'){ R.stages[stg]={state:'active',start:Date.parse(ts)}; if(R.seen.indexOf(stg)<0)R.seen.push(stg); feedLine('w','◐','<b>'+esc(sl(stg))+'</b> started',ts); if(!R.final)resultRunning(); }
+  else if(t==='stage_done'){ var s0=R.stages[stg]||{start:Date.parse(ts)}; R.stages[stg]={state:'done',start:s0.start,end:Date.parse(ts)}; if(R.seen.indexOf(stg)<0)R.seen.push(stg); feedLine('g','✓','<b>'+esc(sl(stg))+'</b> done <span style="color:var(--faint)">· '+esc(fmtDur(Date.parse(ts)-s0.start))+'</span>',ts); if(!R.final)resultRunning(); }
+  else if(t==='stage_skip'){ R.stages[stg]={state:'skipped'}; if(R.seen.indexOf(stg)<0)R.seen.push(stg); feedLine('','–','<b>'+esc(sl(stg))+'</b> skipped<span class="why">'+esc(String(p.reason||'').slice(0,200))+'</span>',ts); }
+  else if(t==='repair'){ feedLine('w','↻','Tests failed — repair attempt <b>'+esc(p.attempt)+'</b>',ts); }
+  else if(t==='needs_input'){ R.questions=(p.questions||[]).map(String); feedLine('w','?','The pipeline has questions for you',ts); }
+  else if(t==='gate_open'){ var g=p.gate||{}; R.gate={stage:stg,kind:String(g.kind||''),summary:String(g.summary||'')};
+    feedLine('w','⏸','Gate opened at <b>'+esc(sl(stg))+'</b>'+(g.kind?' · '+esc(gateLabel(g.kind)):'')+' — waiting for a human',ts); }
+  else if(t==='gate_decided'){ feedLine('g','✓','Gate at <b>'+esc(sl(stg))+'</b>: '+esc(p.decision||''),ts); }
+  else if(t==='local.deploy_gate_approve'){ feedLine('','↗','Opening the pull request…',ts); }
+  else if(t==='error'){ R.lastError=String(p.error||''); if(stg&&R.stages[stg]) R.stages[stg].state='failed'; feedLine('r','✕',esc(R.lastError.slice(0,300)),ts); }
+  else if(t==='sandbox.destroyed'){ feedLine('','▢','Sandbox destroyed — the run\'s credentials went with it',ts); }
+  else if(t==='run.finished'){ R.clean=!!prOf({prUrl:p.prUrl})||p.state==='passed'; finish(ts);
+    Object.keys(R.stages).forEach(function(k){ if(R.stages[k].state==='active') R.stages[k].state=(p.state==='failed'?'failed':'held'); });
+    var held=p.state==='awaiting_gate';
+    setState(held||p.state==='awaiting_input'?'warn':p.state==='failed'?'crit':'good', held?'at your gate':String(p.state||'').replace(/_/g,' '));
+    feedLine(p.state==='failed'?'r':'g',p.state==='failed'?'✕':'✓','Run finished · <b>'+esc(String(p.state||'').replace(/_/g,' '))+'</b>',ts);
+    resultFinal(p); }
+  else if(t==='run.error'){ finish(ts); var dup=R.lastError&&R.lastError===String(p.error||''); R.lastError=String(p.error||'run failed');
+    Object.keys(R.stages).forEach(function(s){ if(R.stages[s].state==='active') R.stages[s].state='failed'; });
+    setState('crit','failed'); feedLine('r','✕',dup?'Run failed':esc(R.lastError.slice(0,300)),ts); resultFinal({state:'failed',costTokens:0}); }
+  $('c-count').textContent=R.count+' events';
+  renderRail();
+}
+// The engine's own trace (obs.*): surface the parts a person cares about — files written, commands run,
+// quality checks — as quiet lines, and keep a live ticker so a long stage never looks stalled.
+function shortCmd(c){ c=String(c||'').replace(/^cd\s+\S+\s*&&\s*/,'').replace(/\s*2>&1.*$/,'').replace(/\s+/g,' ').trim(); return c.length>110?c.slice(0,110)+'…':c; }
+function onObs(kind,p,ts){
+  var d=(p&&p.payload)||{};
+  if(kind==='model.turn'){ R.turns++; }
+  else if(kind==='tool.called'){ R.tools++; R.lastTool=String(d.name||''); }
+  else if(kind==='cost.recorded'){ R.tokens+=Number(d.tokens)||0; }
+  else if(kind==='file.written'){ feedLine('sub','✎','Wrote <code>'+esc(d.path||'')+'</code>',ts); }
+  else if(kind==='sandbox.command'){ var c=shortCmd(d.cmd); if(c&&c!==R.lastCmd){ R.lastCmd=c; feedLine('sub','$','<code>'+esc(c)+'</code>',ts); } }
+  else if(kind==='quality.scored'){ feedLine('sub',d.pass?'✓':'·','Quality check '+esc(d.score)+' / '+esc(d.bar)+(d.pass?' — passed':' — below the bar'),ts); }
+  else if(kind==='quality.revising'){ feedLine('sub','↻','Revising its own work (revision '+esc(d.revision)+')',ts); }
+  else if(kind==='coverage.checked'){ var tot=Number(d.total)||0, un=(d.unmet||[]).length; feedLine('sub',d.pass?'✓':'·','Requirements covered: '+(tot-un)+' of '+tot,ts); }
+  if(!R.final) resultRunning();
+}
+function finish(ts){ R.final=true; R.endTs=Date.parse(ts)||Date.now(); if(R.es){R.es.close();R.es=null;} clearInterval(R.timer); tickElapsed(); if(VIEW==='tasks') loadTasks(); }
+function openRun(runId,wi){
+  if(R){ if(R.es)R.es.close(); clearInterval(R.timer); }
+  R={id:runId,wi:wi||null,gate:null,stages:{},seen:[],lastSeq:-1,count:0,startTs:null,endTs:null,final:false,es:null,timer:null,questions:[],lastError:'',turns:0,tools:0,tokens:0,lastTool:'',lastCmd:''};
+  show('console'); $('c-empty').hidden=true; $('c-live').hidden=false;
+  $('c-title').textContent=(wi&&(wi.title||wi.rawRequest))||'Run'; $('c-title').title=$('c-title').textContent;
+  $('c-runid').textContent='run '+runId.slice(-6); $('c-elapsed').textContent=''; $('c-count').textContent='';
+  $('c-feed').innerHTML=''; setState('acc','running'); renderRail(); resultRunning();
+  R.timer=setInterval(tickElapsed,1000);
+  var mine=R;
+  var es=new EventSource(T+S.tid+'/runs/'+encodeURIComponent(runId)+'/events?stream=1&token='+encodeURIComponent(S.token));
+  R.es=es;
+  es.onmessage=function(ev){ if(R!==mine) return; var e; try{e=JSON.parse(ev.data);}catch(_){return;} onRunEvent(e); };
+  // The browser reconnects on its own; the seq check above keeps a replay from duplicating lines.
+}
 </script>
+
 </body></html>

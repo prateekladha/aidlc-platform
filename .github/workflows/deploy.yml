@@ -4,6 +4,7 @@ name: Deploy
 #   OCIR_USER       bmsf4adv5ypr/dt-selfcare-ci
 #   OCIR_TOKEN      auth token for dt-selfcare-ci (manage repos)
 #   KUBECONFIG_B64  base64 of a kubeconfig scoped to a deploy ServiceAccount in the aidlc namespace
+# Variables (optional): AIDLC_ENABLE_GITHUB_APP, AIDLC_ENABLE_GOOGLE_SIGNIN = "true" to switch an integration on.
 on:
   push:
     branches: [main]
@@ -37,6 +38,11 @@ jobs:
           mkdir -p "$HOME/.kube"
           echo "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
           export KUBECONFIG="$HOME/.kube/config"
+          # Optional integrations are switched on with repo variables (Settings → Variables), AFTER their
+          # secrets are in the vault — see deploy/INTEGRATIONS.md.
           helm upgrade --install aidlc deploy/helm/aidlc -n aidlc --create-namespace \
-            --set image.tag="${{ github.sha }}" --wait --timeout 6m
+            --set image.tag="${{ github.sha }}" \
+            --set integrations.github=${{ vars.AIDLC_ENABLE_GITHUB_APP == 'true' }} \
+            --set integrations.google=${{ vars.AIDLC_ENABLE_GOOGLE_SIGNIN == 'true' }} \
+            --wait --timeout 6m
           kubectl -n aidlc rollout status deploy/aidlc --timeout=180s

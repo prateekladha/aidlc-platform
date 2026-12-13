@@ -15,6 +15,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Engine, EngineRunInput, EngineRunOutput } from './dispatch';
+import type { RunJob, JobEmit, JobOutput } from './job';
 import type { RunState } from '../types';
 import type { Model } from '../engine/types';
 import { Supervisor, type AidlcEvent } from '../engine/orchestrator/orchestrator';
@@ -136,72 +137,91 @@ function withTokenCounter(m: Model, add: (n: number) => void): Model {
 // Auto-approve every pre-deploy gate; HOLD at deploy (so we open the PR explicitly, then stop at merge-confirmation).
 const AUTO_APPROVE: Stage[] = ['prd', 'ux', 'dev', 'fix', 'testing', 'analytics', 'gtm'];
 
+/** Run ONE job on the real engine. Pure with respect to the platform: no DataStore, no TenantContext — only
+ *  the job (work item + repo + config + JIT secrets) and an emit callback. This is what the isolated runner
+ *  executes, and what the in-process adapter below wraps. */
+export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput> {
+    const { config } = job;
+    const apiKey = job.secrets.MODEL_API_KEY || job.secrets.ANTHROPIC_API_KEY || '';
+    if (!apiKey) throw new Error('no model API key for this workspace (add one in onboarding)');
+
+    // GitHub auth for clone/push/PR: the repo-scoped token the control plane resolved (a GitHub-App
+    // installation token, or the tenant's fine-grained PAT). Without one, fall back to local `gh`
+    // (operator dev mode only — a sandbox has no gh auth).
+    const ghToken = job.secrets.GITHUB_TOKEN || undefined;
+    const repoRoot = await ensureLocalClone(job.repo.fullName, ghToken);
+    await emit('local.clone_ready', { repo: job.repo.fullName, auth: ghToken ? 'token' : 'gh-cli' });
+
+    const provider = config.modelProvider || 'deepseek';
+    let costTokens = 0;
+    const add = (n: number) => { costTokens += n; };
+    const model = withTokenCounter(buildModel(provider, config.model, config.modelBaseURL, apiKey), add);
+    const criticModel = withTokenCounter(buildModel(provider, config.criticModel || config.model, config.modelBaseURL, apiKey), add);
+
+    const store = new InMemoryWorkItemStore();
+    const log = new InMemoryDecisionLog();
+    const pushDeploy = makePushDeployPort(job.repo.defaultBranch, job.repo.fullName, ghToken);
+    const portsFactory = (_repoFullName: string): AidlcServicePorts => {
+        const ports = makeLocalAidlcPorts(store, repoRoot);
+        return { ...ports, deploy: pushDeploy };   // swap in the real push/PR deploy port
+    };
+
+    const onEvent = (e: AidlcEvent): void => {
+        if (process.env.AIDLC_E2E_LOG) console.log(`   · ${e.type}${(e as any).stage ? ' [' + (e as any).stage + ']' : ''}`);
+        void emit(e.type, e as unknown as Record<string, unknown>);
+    };
+
+    const sup = new Supervisor({
+        store, portsFactory, dispatcher: new LocalDispatcher(), log, model, criticModel,
+        targetRepo: repoRoot, baseBranch: job.repo.defaultBranch,   // targetRepo = the local clone PATH (sandbox.create uses it as repoRoot)
+        config: { autoApproveStages: AUTO_APPROVE, maxConcurrentWorkItems: config.maxConcurrentRuns },
+        onEvent,
+        sinks: { bus: (e) => { void emit(`obs.${e.type}`, e as unknown as Record<string, unknown>); } },
+        qualityOn: true,
+    });
+
+    const wi = job.workItem;
+    const created = await sup.submit({ requester: wi.createdBy || 'platform', channel: 'api', rawRequest: wi.rawRequest }, wi.title || wi.rawRequest.slice(0, 60), repoRoot);
+    let done = await sup.advance(created.id);
+    let gate = await sup.openGate(created.id);
+
+    // At the deploy PR-approval gate: approve ONCE to open the PR, then hold at the merge-confirmation gate.
+    if (gate && (gate.stage === 'deploy' || gate.stage === 'infra_apply') && (gate as any).kind !== 'merge_confirmation') {
+        await emit('local.deploy_gate_approve', { note: 'open PR, then hold at merge-confirmation' });
+        done = await sup.decideGate(created.id, 'approve', 'open PR; hold at merge');
+        done = await sup.advance(created.id);
+        gate = await sup.openGate(created.id);
+    }
+
+    const st = String((done as any)?.status?.state || '');
+    const prUrl: string | undefined = (done as any)?.deploy?.prUrl;
+    let state: RunState;
+    if (st === 'awaiting_input') state = 'awaiting_input';
+    else if (gate) state = 'awaiting_gate';
+    else if (st === 'error' || st === 'failed') state = 'failed';
+    else if (prUrl || st === 'done' || st === 'complete' || st === 'passed') state = 'passed';
+    else state = 'running';
+
+    return { state, costTokens, prUrl, stage: String((done as any)?.status?.stage || gate?.stage || '') };
+}
+
+/** In-process adapter: builds the job from the tenant context and runs it in THIS process. Used by the
+ *  operator CLI / e2e slice. The HTTP control plane does not use it — it runs jobs in a sandbox instead
+ *  (see sandbox/process.ts and sandbox/k8s.ts). */
 export class LocalAidlcEngine implements Engine {
     async run(input: EngineRunInput): Promise<EngineRunOutput> {
-        const { ctx, run, config, emit } = input;
-        const apiKey = input.secrets.MODEL_API_KEY || input.secrets.ANTHROPIC_API_KEY || process.env.AIDLC_OPENAI_COMPAT_API_KEY || '';
-        if (!apiKey) throw new Error('AIDLC local engine: no model API key (tenant secret MODEL_API_KEY)');
-
+        const { ctx, run, config } = input;
         const wi = await ctx.getWorkItem(run.workItemId);
         if (!wi) throw new Error(`work item not found: ${run.workItemId}`);
         const repo = await ctx.getRepo(wi.repoId);
         if (!repo) throw new Error(`repo not found: ${wi.repoId}`);
-
-        // GitHub auth for clone/push/PR: a tenant-provided token (fine-grained PAT or a minted GitHub-App
-        // installation token), else a platform env token, else fall back to local `gh` (operator dev mode).
-        const ghToken = input.secrets.GITHUB_TOKEN || process.env.GITHUB_TOKEN || undefined;
-        const repoRoot = await ensureLocalClone(repo.fullName, ghToken);
-        await emit('local.clone_ready', { repoRoot, repo: repo.fullName, auth: ghToken ? 'token' : 'gh-cli' });
-
-        const provider = config.modelProvider || 'deepseek';
-        let costTokens = 0;
-        const add = (n: number) => { costTokens += n; };
-        const model = withTokenCounter(buildModel(provider, config.model, config.modelBaseURL, apiKey), add);
-        const criticModel = withTokenCounter(buildModel(provider, config.criticModel || config.model, config.modelBaseURL, apiKey), add);
-
-        const store = new InMemoryWorkItemStore();
-        const log = new InMemoryDecisionLog();
-        const pushDeploy = makePushDeployPort(repo.defaultBranch, repo.fullName, ghToken);
-        const portsFactory = (_repoFullName: string): AidlcServicePorts => {
-            const ports = makeLocalAidlcPorts(store, repoRoot);
-            return { ...ports, deploy: pushDeploy };   // swap in the real push/PR deploy port
-        };
-
-        const onEvent = (e: AidlcEvent): void => {
-            if (process.env.AIDLC_E2E_LOG) console.log(`   · ${e.type}${(e as any).stage ? ' [' + (e as any).stage + ']' : ''}`);
-            void emit(e.type, e as unknown as Record<string, unknown>);
-        };
-
-        const sup = new Supervisor({
-            store, portsFactory, dispatcher: new LocalDispatcher(), log, model, criticModel,
-            targetRepo: repoRoot, baseBranch: repo.defaultBranch,   // LOCAL mode: targetRepo = the local clone PATH (sandbox.create uses it as repoRoot)
-            config: { autoApproveStages: AUTO_APPROVE, maxConcurrentWorkItems: config.maxConcurrentRuns },
-            onEvent,
-            sinks: { bus: (e) => { void emit(`obs.${e.type}`, e as unknown as Record<string, unknown>); } },
-            qualityOn: true,
-        });
-
-        const created = await sup.submit({ requester: wi.createdBy || 'platform', channel: 'api', rawRequest: wi.rawRequest }, wi.title || wi.rawRequest.slice(0, 60), repoRoot);
-        let done = await sup.advance(created.id);
-        let gate = await sup.openGate(created.id);
-
-        // At the deploy PR-approval gate: approve ONCE to open the PR, then hold at the merge-confirmation gate.
-        if (gate && (gate.stage === 'deploy' || gate.stage === 'infra_apply') && (gate as any).kind !== 'merge_confirmation') {
-            await emit('local.deploy_gate_approve', { note: 'open PR, then hold at merge-confirmation' });
-            done = await sup.decideGate(created.id, 'approve', 'e2e: open PR; hold at merge');
-            done = await sup.advance(created.id);
-            gate = await sup.openGate(created.id);
-        }
-
-        const st = String((done as any)?.status?.state || '');
-        const prUrl: string | undefined = (done as any)?.deploy?.prUrl;
-        let state: RunState;
-        if (st === 'awaiting_input') state = 'awaiting_input';
-        else if (gate) state = 'awaiting_gate';
-        else if (st === 'error' || st === 'failed') state = 'failed';
-        else if (prUrl || st === 'done' || st === 'complete' || st === 'passed') state = 'passed';
-        else state = 'running';
-
-        return { state, costTokens, prUrl, stage: String((done as any)?.status?.stage || gate?.stage || '') };
+        const secrets: Record<string, string> = { ...input.secrets };
+        if (!secrets.MODEL_API_KEY && process.env.AIDLC_OPENAI_COMPAT_API_KEY) secrets.MODEL_API_KEY = process.env.AIDLC_OPENAI_COMPAT_API_KEY;
+        if (!secrets.GITHUB_TOKEN && process.env.GITHUB_TOKEN) secrets.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+        return runAidlcJob({
+            runId: run.id, tenantId: ctx.tenantId, engine: 'aidlc', config, secrets,
+            workItem: { title: wi.title, rawRequest: wi.rawRequest, createdBy: wi.createdBy },
+            repo: { fullName: repo.fullName, defaultBranch: repo.defaultBranch },
+        }, input.emit);
     }
 }

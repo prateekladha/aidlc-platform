@@ -6,7 +6,9 @@
   "type": "commonjs",
   "scripts": {
     "build": "tsc --noEmit",
-    "test": "tsx src/test/run.ts"
+    "test": "tsx src/test/run.ts",
+    "start": "tsx src/http/server.ts",
+    "demo": "tsx src/dev/demo.ts"
   },
   "license": "UNLICENSED",
   "devDependencies": {

@@ -178,6 +178,11 @@ it('sandbox(process): a failing run ends failed with the reason; a hung run is k
     assert.strictEqual(failed.run.state, 'failed');
     assert.match(failed.events.find((e) => e.type === 'run.error')!.payload.error, /scripted failure in dev/);
 
+    // The engine can also stop ITSELF at a gate without opening a PR — that is a held run, not a failure.
+    const held = await runToEnd(h, w, repo.id, 'do the thing but [hold:dev] at the coverage gate');
+    assert.strictEqual(held.run.state, 'awaiting_gate'); assert.strictEqual(held.run.prUrl, undefined);
+    assert.strictEqual(held.events.find((e) => e.type === 'gate_open')!.payload.gate.kind, 'coverage_review');
+
     // Deadline: drive the provider directly with a 1.2s limit and a 5s-per-stage engine.
     const prev = process.env.AIDLC_FAKE_STEP_MS; process.env.AIDLC_FAKE_STEP_MS = '5000';
     try {

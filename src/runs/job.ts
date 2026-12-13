@@ -28,12 +28,17 @@ async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput> {
     const wid = `wi_${job.runId}`;
     await emit('local.clone_ready', { repo: job.repo.fullName, auth: job.secrets.GITHUB_TOKEN ? 'token' : 'none' });
     const failAt = /\[fail:(\w+)\]/.exec(job.workItem.rawRequest)?.[1];
+    const holdAt = /\[hold:(\w+)\]/.exec(job.workItem.rawRequest)?.[1];   // stop at a coverage gate, no PR
     for (const stage of ['triage', 'prd', 'dev', 'testing', 'deploy']) {
         await emit('stage_start', { type: 'stage_start', stage, workItemId: wid });
         await sleep(step);
         if (failAt === stage) {
             await emit('error', { type: 'error', stage, workItemId: wid, error: `scripted failure in ${stage}` });
             throw new Error(`scripted failure in ${stage}`);
+        }
+        if (holdAt === stage) {
+            await emit('gate_open', { type: 'gate_open', stage, workItemId: wid, gate: { stage, kind: 'coverage_review', summary: `${stage.toUpperCase()} did not cover 2 required instruction(s): Add a regression test. | Follow the existing route style.` } });
+            return { state: 'awaiting_gate', costTokens: 21007, stage };
         }
         if (stage === 'deploy') await emit('local.deploy_gate_approve', { note: 'open PR, then hold at merge-confirmation' });
         await emit('stage_done', { type: 'stage_done', stage, workItemId: wid });

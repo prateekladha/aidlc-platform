@@ -52,7 +52,14 @@ function pickSandbox(hub: RunnerHub, callbackBaseUrl: () => string): { provider:
     const image = (process.env.AIDLC_RUNNER_IMAGE || '').trim();
     const k8sOk = K8sJobSandboxProvider.available() && !!image;
     if (want === 'process' || (want !== 'k8s-job' && !k8sOk)) return { provider: proc, kind: 'process' };
-    if (!k8sOk) throw new Error('AIDLC_SANDBOX=k8s-job needs an in-cluster service account and AIDLC_RUNNER_IMAGE');
+    if (!k8sOk) {
+        // Asked for per-run pods but this process cannot launch them (no service-account token, or no runner
+        // image). Refuse to start only when a fallback is explicitly forbidden; otherwise run degraded, loudly.
+        const msg = 'AIDLC_SANDBOX=k8s-job needs an in-cluster service account token and AIDLC_RUNNER_IMAGE';
+        if ((process.env.AIDLC_SANDBOX_FALLBACK || 'process').trim() === 'none') throw new Error(msg);
+        console.warn(`[aidlc] ${msg} — falling back to the process sandbox for every run`);
+        return { provider: proc, kind: 'process (k8s-job unavailable)' };
+    }
     const k8s = new K8sJobSandboxProvider({
         hub, image,
         callbackBaseUrl: (process.env.AIDLC_CALLBACK_URL || '').trim() || callbackBaseUrl,

@@ -1629,12 +1629,18 @@ html,body{background:#0b0f14}
   </footer>
 </section>
 <script>
+// A signed-in visitor sees "Open app" instead of "Sign in" (the server tells us; no flash, no guessing).
+if (window.__BOOT__ && window.__BOOT__.signedIn) {
+  document.querySelectorAll('[data-go="login"]').forEach(function(b){ if (b.textContent.trim() === 'Sign in') b.textContent = 'Open app'; });
+}
 // Nav: marketing CTAs route to the real product. onboard/login -> /signin; app surfaces -> /app (auth-gated).
 document.addEventListener('click', function(e){
   var g = e.target.closest('[data-go]');
   if (g) {
     var d = g.getAttribute('data-go');
-    if (d === 'login') location.href = '/signin';
+    var inn = window.__BOOT__ && window.__BOOT__.signedIn;   // set by the server from the session cookie
+    if (inn && (d === 'login' || d === 'onboard')) location.href = '/app';
+    else if (d === 'login') location.href = '/signin';
     else if (d === 'onboard') location.href = '/signin?mode=signup';
     else if (d === 'home') window.scrollTo({top:0, behavior:'smooth'});
     else location.href = '/app';

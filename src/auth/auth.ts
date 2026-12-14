@@ -35,12 +35,18 @@ export function authSecret(): string {
     return 'dev-insecure-auth-secret-change-me';
 }
 
-export interface Claims { sub: string; tid: string; role: string; email?: string; exp: number; }
+export interface Claims {
+    sub: string; tid: string; role: string; email?: string; exp: number;
+    iat?: number;   // issued at (seconds)
+    s0?: number;    // when this sign-in originally happened — the absolute session cap counts from here
+    ver?: number;   // the user's session version when issued; bumping it on the user revokes every session
+}
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
 
 export function signToken(claims: Omit<Claims, 'exp'>, ttlSeconds = 7 * 24 * 3600, secret = authSecret()): string {
-    const body: Claims = { ...claims, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const body: Claims = { iat: nowSec, ...claims, exp: nowSec + ttlSeconds };
     const payload = b64(body);
     const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
     return `${payload}.${sig}`;

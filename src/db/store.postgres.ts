@@ -67,6 +67,13 @@ export class PostgresDataStore implements DataStore {
     }
     async getTenant(id: string): Promise<Tenant | null> { return one<Tenant>(await this.q('SELECT data FROM tenants WHERE id=$1', [id])); }
     async getTenantBySlug(slug: string): Promise<Tenant | null> { return one<Tenant>(await this.q('SELECT data FROM tenants WHERE slug=$1', [slug])); }
+    async updateTenant(id: string, patch: Partial<Pick<Tenant, 'name'>>): Promise<Tenant> {
+        const cur = await this.getTenant(id);
+        if (!cur) throw new Error(`tenant not found: ${id}`);
+        const next = { ...cur, ...patch, id: cur.id, slug: cur.slug } as Tenant;
+        await this.q('UPDATE tenants SET data=$1 WHERE id=$2', [JSON.stringify(next), id]);
+        return next;
+    }
 
     // users
     async createUser(u: Omit<User, 'id' | 'createdAt'>): Promise<User> {
@@ -77,6 +84,13 @@ export class PostgresDataStore implements DataStore {
     async getUser(tenantId: string, id: string): Promise<User | null> { return one<User>(await this.q('SELECT data FROM users WHERE id=$1 AND tenant_id=$2', [id, tenantId])); }
     async getUserByEmail(email: string): Promise<User | null> { return one<User>(await this.q(`SELECT data FROM users WHERE lower(data->>'email')=lower($1) LIMIT 1`, [email.trim()])); }
     async listUsers(tenantId: string): Promise<User[]> { return rows<User>(await this.q('SELECT data FROM users WHERE tenant_id=$1', [tenantId])); }
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User> {
+        const cur = await this.getUser(tenantId, id);
+        if (!cur) throw new Error(`user not found in tenant: ${id}`);
+        const next = { ...cur, ...patch, id: cur.id, tenantId: cur.tenantId, email: cur.email } as User;
+        await this.q('UPDATE users SET data=$1 WHERE id=$2 AND tenant_id=$3', [JSON.stringify(next), id, tenantId]);
+        return next;
+    }
 
     // installations
     async createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation> {

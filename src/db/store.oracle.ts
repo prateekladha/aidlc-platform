@@ -61,6 +61,13 @@ export class OracleDataStore implements DataStore {
     }
     async getTenant(id: string): Promise<Tenant | null> { return first<Tenant>(await this.q('SELECT data FROM tenants WHERE id=:id', { id })); }
     async getTenantBySlug(slug: string): Promise<Tenant | null> { return first<Tenant>(await this.q('SELECT data FROM tenants WHERE slug=:slug', { slug })); }
+    async updateTenant(id: string, patch: Partial<Pick<Tenant, 'name'>>): Promise<Tenant> {
+        const cur = await this.getTenant(id);
+        if (!cur) throw new Error(`tenant not found: ${id}`);
+        const next = { ...cur, ...patch, id: cur.id, slug: cur.slug } as Tenant;
+        await this.q('UPDATE tenants SET data=:data WHERE id=:id', { data: J(next), id });
+        return next;
+    }
 
     // users
     async createUser(u: Omit<User, 'id' | 'createdAt'>): Promise<User> {
@@ -71,6 +78,13 @@ export class OracleDataStore implements DataStore {
     async getUser(tenantId: string, id: string): Promise<User | null> { return first<User>(await this.q('SELECT data FROM users WHERE id=:id AND tenant_id=:t', { id, t: tenantId })); }
     async getUserByEmail(email: string): Promise<User | null> { return first<User>(await this.q(`SELECT data FROM users WHERE LOWER(JSON_VALUE(data, '$.email'))=LOWER(:em) FETCH FIRST 1 ROW ONLY`, { em: email.trim() })); }
     async listUsers(tenantId: string): Promise<User[]> { return rowsData<User>(await this.q('SELECT data FROM users WHERE tenant_id=:t', { t: tenantId })); }
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User> {
+        const cur = await this.getUser(tenantId, id);
+        if (!cur) throw new Error(`user not found in tenant: ${id}`);
+        const next = { ...cur, ...patch, id: cur.id, tenantId: cur.tenantId, email: cur.email } as User;
+        await this.q('UPDATE users SET data=:data WHERE id=:id AND tenant_id=:t', { data: J(next), id, t: tenantId });
+        return next;
+    }
 
     // installations
     async createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation> {

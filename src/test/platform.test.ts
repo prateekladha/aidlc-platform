@@ -58,7 +58,7 @@ function harness(): Promise<Harness> {
     return shared;
 }
 
-interface Resp { status: number; json: any; text: string; headers: Headers; cookies: Record<string, string> }
+interface Resp { status: number; json: any; text: string; headers: Headers; cookies: Record<string, string>; setCookie: string[] }
 async function call(base: string, method: string, p: string, o: { token?: string; body?: unknown; cookie?: string; headers?: Record<string, string>; raw?: string } = {}): Promise<Resp> {
     const r = await fetch(base + p, {
         method, redirect: 'manual',
@@ -68,12 +68,13 @@ async function call(base: string, method: string, p: string, o: { token?: string
     const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* html */ }
     const cookies: Record<string, string> = {};
     for (const c of r.headers.getSetCookie?.() || []) { const [kv] = c.split(';'); const i = kv.indexOf('='); cookies[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); }
-    return { status: r.status, json, text, headers: r.headers, cookies };
+    return { status: r.status, json, text, headers: r.headers, cookies, setCookie: r.headers.getSetCookie?.() || [] };
 }
 let n = 0;
 async function newWorkspace(h: Harness, name = 'Acme'): Promise<{ token: string; tid: string; uid: string; email: string }> {
     const email = `owner${++n}@ws${n}.test`;
-    const r = await call(h.base, 'POST', '/v1/auth/signup', { body: { email, password: 'correct-horse-1', workspaceName: name } });
+    // An API client asks for the token itself; a browser would only get the HttpOnly cookie.
+    const r = await call(h.base, 'POST', '/v1/auth/signup', { body: { email, password: 'correct-horse-1', workspaceName: name }, headers: { 'X-Auth-Mode': 'token' } });
     assert.strictEqual(r.status, 201, r.text);
     return { token: r.json.token, tid: r.json.tenant.id, uid: r.json.user.id, email };
 }
@@ -222,6 +223,135 @@ it('boot: runs left "running" by a previous process are marked failed (they no l
     assert.strictEqual((await runToEnd(h, w, repo.id)).run.state, 'awaiting_gate', 'the tenant can run again');
 });
 
+// ── browser sessions ────────────────────────────────────────────────────────────────────────────────────
+const XHR = { 'X-Requested-With': 'aidlc' };
+async function browserLogin(h: Harness, email: string, password = 'correct-horse-1'): Promise<{ resp: Resp; cookie: string }> {
+    const resp = await call(h.base, 'POST', '/v1/auth/login', { body: { email, password } });
+    assert.strictEqual(resp.status, 200, resp.text);
+    return { resp, cookie: `aidlc_session=${encodeURIComponent(resp.cookies.aidlc_session)}` };
+}
+
+it('session: sign-in sets an HttpOnly SameSite cookie and never hands the token to page JavaScript', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    const { resp, cookie } = await browserLogin(h, w.email);
+    const raw = resp.setCookie.find((c) => c.startsWith('aidlc_session='))!;
+    assert.match(raw, /; HttpOnly/); assert.match(raw, /; SameSite=Lax/); assert.match(raw, /; Path=\//); assert.match(raw, /; Max-Age=604800/);
+    assert.ok(!/; Secure/.test(raw), 'not marked Secure on plain http (it is on https)');
+    assert.strictEqual(resp.json.token, undefined, 'no token in the response body for a browser');
+    const me = await call(h.base, 'GET', '/v1/auth/me', { cookie });
+    assert.strictEqual(me.json.user.email, w.email); assert.strictEqual(me.json.user.hasPassword, true);
+    const now = Math.floor(Date.now() / 1000);
+    assert.ok(Math.abs(me.json.session.expiresAt - (now + 7 * 86400)) < 60, 'expires 7 days out');
+    assert.ok(Math.abs(me.json.session.absoluteExpiresAt - (now + 30 * 86400)) < 60, 'hard cap 30 days after sign-in');
+    assert.ok(!me.text.includes('sessionVersion') && !me.text.includes('passwordHash'));
+});
+
+it('session: a cookie-authenticated request that changes state needs the CSRF header; reads do not', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const { cookie } = await browserLogin(h, w.email);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/repos`, { cookie })).status, 200);
+    const forged = await call(h.base, 'POST', `/v1/tenants/${w.tid}/workspace`, { cookie, body: { name: 'Renamed by another site' } });
+    assert.strictEqual(forged.status, 403, 'a cross-site form post carries the cookie but cannot set the header');
+    assert.strictEqual((await h.store.getTenant(w.tid))!.name, 'Acme', 'nothing changed');
+    const ok = await call(h.base, 'POST', `/v1/tenants/${w.tid}/workspace`, { cookie, headers: XHR, body: { name: 'Acme Robotics' } });
+    assert.strictEqual(ok.status, 200); assert.strictEqual(ok.json.tenant.name, 'Acme Robotics');
+    // An API client using a bearer token is not a browser and needs no CSRF header.
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/workspace`, { token: w.token, body: { name: 'Acme' } })).status, 200);
+});
+
+it('session: refreshes itself while in use, and ends for good 30 days after sign-in', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    const now = Math.floor(Date.now() / 1000);
+    const mint = (iat: number, s0: number) => `aidlc_session=${encodeURIComponent(signToken({ sub: w.uid, tid: w.tid, role: 'owner', email: w.email, iat, s0, ver: 0 }))}`;
+    const fresh = await call(h.base, 'GET', '/v1/auth/me', { cookie: mint(now - 3600, now - 3600) });
+    assert.strictEqual(fresh.status, 200); assert.strictEqual(fresh.setCookie.length, 0, 'an hour-old session is left alone');
+    const stale = await call(h.base, 'GET', '/v1/auth/me', { cookie: mint(now - 2 * 86400, now - 2 * 86400) });
+    assert.strictEqual(stale.status, 200);
+    const renewed = stale.cookies.aidlc_session; assert.ok(renewed, 'a two-day-old session is renewed on use');
+    const me = await call(h.base, 'GET', '/v1/auth/me', { cookie: `aidlc_session=${encodeURIComponent(renewed)}` });
+    assert.ok(Math.abs(me.json.session.expiresAt - (now + 7 * 86400)) < 60, 'renewed for another 7 days');
+    assert.ok(Math.abs(me.json.session.absoluteExpiresAt - (now + 28 * 86400)) < 60, 'but the 30-day cap still counts from the ORIGINAL sign-in');
+    const nearCap = await call(h.base, 'GET', '/v1/auth/me', { cookie: mint(now - 2 * 86400, now - 29 * 86400) });
+    const capped = await call(h.base, 'GET', '/v1/auth/me', { cookie: `aidlc_session=${encodeURIComponent(nearCap.cookies.aidlc_session)}` });
+    assert.ok(capped.json.session.expiresAt - now <= 86400 + 60, 'a renewal never extends past the cap');
+    const maxAge = Number(/Max-Age=(\d+)/.exec(nearCap.setCookie[0])![1]);
+    assert.ok(maxAge > 86000 && maxAge <= 86400, 'and the cookie itself expires at the cap');
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: mint(now - 3600, now - 31 * 86400) })).status, 401, 'past the cap → sign in again');
+});
+
+it('session: sign out, sign out everywhere, and a password change all end the right sessions', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    const laptop = (await browserLogin(h, w.email)).cookie; const phone = (await browserLogin(h, w.email)).cookie;
+    // Sign out (this browser): the cookie is cleared.
+    const out = await call(h.base, 'POST', '/v1/auth/logout', { cookie: laptop, headers: XHR });
+    assert.match(out.setCookie[0], /^aidlc_session=; .*Max-Age=0/);
+    // Sign out everywhere: every existing session — cookie or bearer — stops working.
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/logout-all', { cookie: phone })).status, 403, 'needs the CSRF header');
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/logout-all', { cookie: phone, headers: XHR })).status, 200);
+    for (const o of [{ cookie: laptop }, { cookie: phone }, { token: w.token }]) assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', o)).status, 401);
+    // Password change: wrong current is refused; success keeps THIS session (new cookie) and ends the others.
+    const a = (await browserLogin(h, w.email)).cookie; const b = (await browserLogin(h, w.email)).cookie;
+    const bad = await call(h.base, 'POST', '/v1/auth/password', { cookie: a, headers: XHR, body: { current: 'not-it', next: 'a-brand-new-pass' } });
+    assert.strictEqual(bad.status, 400); assert.match(bad.json.error, /current password is not correct/);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/password', { cookie: a, headers: XHR, body: { current: 'correct-horse-1', next: 'short' } })).status, 400);
+    const changed = await call(h.base, 'POST', '/v1/auth/password', { cookie: a, headers: XHR, body: { current: 'correct-horse-1', next: 'a-brand-new-pass' } });
+    assert.strictEqual(changed.status, 200);
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: b })).status, 401, 'the other device is signed out');
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: a })).status, 401, 'the old cookie itself is dead too');
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: `aidlc_session=${encodeURIComponent(changed.cookies.aidlc_session)}` })).status, 200, 'this browser continues on its new cookie');
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: w.email, password: 'correct-horse-1' } })).status, 400, 'the old password no longer works');
+    await browserLogin(h, w.email, 'a-brand-new-pass');
+});
+
+it('pages: the server decides who sees what — no client-side auth check', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const { cookie } = await browserLogin(h, w.email);
+    // Signed out: the app is never served; you are sent to sign in and brought back to where you were going.
+    for (const [path, next] of [['/app', '/app'], ['/app/settings', '/app/settings'], ['/app/runs/run_abc_1', '/app/runs/run_abc_1']]) {
+        const r = await call(h.base, 'GET', path);
+        assert.strictEqual(r.status, 302); assert.strictEqual(r.headers.get('location'), `/signin?next=${encodeURIComponent(next)}`);
+    }
+    assert.strictEqual((await call(h.base, 'GET', '/signin')).status, 200);
+    // Signed in: the sign-in page sends you on; `next` can only ever be a path inside the app.
+    assert.strictEqual((await call(h.base, 'GET', '/signin', { cookie })).headers.get('location'), '/app');
+    assert.strictEqual((await call(h.base, 'GET', '/signin?next=/app/settings', { cookie })).headers.get('location'), '/app/settings');
+    for (const evil of ['//evil.test', 'https://evil.test/app', '/app/../../x', '/appx', '/app?x=//evil.test']) {
+        assert.strictEqual((await call(h.base, 'GET', `/signin?next=${encodeURIComponent(evil)}`, { cookie })).headers.get('location'), '/app', `next=${evil} is ignored`);
+    }
+    // Every app URL serves the app, with the user's workspace already in the page.
+    for (const path of ['/app', '/app/tasks', '/app/settings', '/app/runs/run_abc_1']) {
+        const page = await call(h.base, 'GET', path, { cookie });
+        assert.strictEqual(page.status, 200, path);
+        const boot = JSON.parse(/window\.__BOOT__=(\{.*?\})<\/script>/.exec(page.text)![1]);
+        assert.strictEqual(boot.user.email, w.email); assert.strictEqual(boot.tenant.id, w.tid); assert.deepStrictEqual(boot.repos, []); assert.ok(boot.session.expiresAt);
+        assert.ok(!page.text.includes('passwordHash') && !page.text.includes('scrypt$') && !page.text.includes(decodeURIComponent(cookie.split('=')[1])), 'no credential in the page');
+    }
+    assert.match((await call(h.base, 'GET', '/', { cookie })).text, /window\.__BOOT__=\{"signedIn":true\}/);
+    assert.match((await call(h.base, 'GET', '/')).text, /window\.__BOOT__=\{"signedIn":false\}/);
+});
+
+it('settings: rename the workspace, list members, usage from run records; members cannot change workspace settings', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    await runToEnd(h, w, repo.id);
+    const usage = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/usage`, { token: w.token })).json;
+    assert.deepStrictEqual(usage.last30Days, { runs: 1, tokens: 48213, pullRequests: 1, failed: 0 }); assert.deepStrictEqual(usage.allTime, { runs: 1, tokens: 48213 });
+    const member = await h.store.createUser({ tenantId: w.tid, email: 'dev@ws.test', role: 'member' });
+    const memberTok = signToken({ sub: member.id, tid: w.tid, role: 'member', ver: 0 });
+    const users = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/users`, { token: memberTok })).json.users;
+    assert.deepStrictEqual(users.map((u: any) => [u.email, u.role]).sort(), [['dev@ws.test', 'member'], [w.email, 'owner']].sort());
+    assert.ok(!JSON.stringify(users).includes('passwordHash'));
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/workspace`, { token: memberTok, body: { name: 'Hijacked' } })).status, 403);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/workspace`, { token: w.token, body: { name: 'x' } })).status, 400);
+    // A role in the token is not trusted: the user row decides (a demoted owner loses admin immediately).
+    const forgedAdmin = signToken({ sub: member.id, tid: w.tid, role: 'owner', ver: 0 });
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/workspace`, { token: forgedAdmin, body: { name: 'Hijacked' } })).status, 403);
+    // An account created through Google has no password; it can set one without a current password.
+    h.idp.google = { email: 'sso-only@example.test', verified: true };
+    const sso = sessionOf(await googleRoundTrip(h));
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: sso })).json.user.hasPassword, false);
+    const set = await call(h.base, 'POST', '/v1/auth/password', { cookie: sso, headers: XHR, body: { next: 'now-i-have-one' } });
+    assert.strictEqual(set.status, 200); await browserLogin(h, 'sso-only@example.test', 'now-i-have-one');
+    h.idp.google = { email: 'ada@example.test', verified: true };
+});
+
 // ── single sign-on ──────────────────────────────────────────────────────────────────────────────────────
 async function googleRoundTrip(h: Harness, o: { cookieNonce?: string } = {}) {
     const start = await call(h.base, 'GET', '/auth/google/start');
@@ -233,7 +363,8 @@ async function googleRoundTrip(h: Harness, o: { cookieNonce?: string } = {}) {
     const nonce = o.cookieNonce ?? start.cookies.aidlc_oauth;
     return call(h.base, 'GET', `/auth/google/callback?code=abc&state=${encodeURIComponent(to.searchParams.get('state')!)}`, { cookie: `aidlc_oauth=${nonce}` });
 }
-const tokenFromPage = (html: string): string => JSON.parse(/localStorage\.setItem\('aidlc_token',("[^"]+")\)/.exec(html)![1]);
+/** A provider sign-in ends with a redirect into the app and a session cookie. */
+const sessionOf = (r: Resp): string => { assert.strictEqual(r.status, 302, r.text); assert.strictEqual(r.headers.get('location'), '/app'); return `aidlc_session=${encodeURIComponent(r.cookies.aidlc_session)}`; };
 
 it('sso: /v1/auth/providers reports only configured providers', async () => {
     const h = await harness();
@@ -249,10 +380,10 @@ it('sso: /v1/auth/providers reports only configured providers', async () => {
 it('sso(google): first sign-in creates a workspace; the next one returns to it', async () => {
     const h = await harness(); h.idp.google = { email: 'grace@example.test', verified: true };
     const first = await googleRoundTrip(h);
-    assert.strictEqual(first.status, 200, first.headers.get('location') || '');
-    const me = await call(h.base, 'GET', '/v1/auth/me', { token: tokenFromPage(first.text) });
+    const me = await call(h.base, 'GET', '/v1/auth/me', { cookie: sessionOf(first) });
+    assert.ok(!first.text.includes('aidlc_session') && !/token/i.test(first.text), 'the session never appears in a page or URL');
     assert.strictEqual(me.json.user.email, 'grace@example.test'); assert.strictEqual(me.json.user.role, 'owner'); assert.strictEqual(me.json.user.authProvider, 'google');
-    const again = await call(h.base, 'GET', '/v1/auth/me', { token: tokenFromPage((await googleRoundTrip(h)).text) });
+    const again = await call(h.base, 'GET', '/v1/auth/me', { cookie: sessionOf(await googleRoundTrip(h)) });
     assert.strictEqual(again.json.tenant.id, me.json.tenant.id, 'same workspace on return');
     // An SSO-only account has no password to guess.
     assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: 'grace@example.test', password: '' } })).status, 400);
@@ -282,8 +413,7 @@ it('sso(github): signs in with the verified primary email; refuses when none is 
     };
     h.idp.github.emails = [{ email: 'old@example.test', primary: false, verified: true }, { email: 'Linus@Example.test', primary: true, verified: true }];
     const ok = await go();
-    assert.strictEqual(ok.status, 200, ok.headers.get('location') || '');
-    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { token: tokenFromPage(ok.text) })).json.user.email, 'linus@example.test');
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: sessionOf(ok) })).json.user.email, 'linus@example.test');
     h.idp.github.emails = [{ email: 'unverified@example.test', primary: true, verified: false }];
     assert.match(decodeURIComponent((await go()).headers.get('location') || ''), /no verified email/);
     h.idp.github.emails = [{ email: 'ada@example.test', primary: true, verified: true }];
@@ -323,7 +453,7 @@ it('github app: install → verified callback → pick a granted repo → run wi
     const { state, cookie } = await startInstall(h, w);
     // GitHub redirects the user's browser back; state may be dropped, so the cookie alone must also work.
     const cb = await call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=4242&setup_action=install', { cookie });
-    assert.strictEqual(cb.headers.get('location'), '/app?github=connected');
+    assert.strictEqual(cb.headers.get('location'), '/app/connect?github=connected');
     assert.ok(state.length > 20);
     const gh = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/github`, { token: w.token })).json;
     assert.deepStrictEqual(gh.installations.map((i: any) => [i.accountLogin, i.kind]), [['acme', 'app']]);

@@ -1168,6 +1168,18 @@ a{color:inherit;text-decoration:none}
 .onbwrap{max-width:720px;margin:0 auto}
 .diffbox{background:#0d1017;border:1px solid var(--border);border-radius:9px;padding:11px 13px;font-family:var(--font-m);font-size:11.5px;line-height:1.7;color:#c6cdd8;overflow-x:auto;word-break:break-all}
 .hint{font-size:12px;color:var(--faint);margin-top:9px;line-height:1.5}
+.setcard{margin-bottom:16px}
+.setrow{display:flex;gap:8px;align-items:center;margin-top:6px}.setrow .inp{flex:1;min-width:0}.setrow .btn{flex:none}
+.seth{font-size:13.5px;margin:18px 0 10px;padding-top:14px;border-top:1px solid var(--border)}
+.setmsg{font-size:12.5px;margin-top:9px;min-height:0;font-family:var(--font-m);overflow-wrap:anywhere}
+.setmsg.ok{color:var(--good)}.setmsg.err{color:var(--crit)}
+.setcard .kv:last-of-type{border-bottom:0}
+.member{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px dashed var(--border);font-size:13px}
+.member:last-child{border-bottom:0}.member .me{min-width:0;flex:1}.member .me b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.member .me span{font-size:11.5px;color:var(--faint)}
+.inp:disabled,.btn:disabled{opacity:.5;cursor:not-allowed}
+#s-usage .stat .n{font-size:20px}
+@media(max-width:560px){ .setrow{flex-direction:column;align-items:stretch} #s-usage{grid-template-columns:1fr 1fr!important;gap:12px} }
 .hint a,.altlink{color:var(--accent-ink);font-weight:600;cursor:pointer;text-decoration:none}
 .altlink{display:inline-block;font-size:12.5px;margin-top:14px}
 .ghbtn{display:inline-flex!important;align-items:center;gap:9px}
@@ -1223,7 +1235,7 @@ textarea.inp{resize:vertical;line-height:1.5}
 <div class="app" id="appshell">
   <div class="scrim" id="scrim"></div>
   <aside class="side">
-    <div class="brand" style="display:flex;align-items:center;gap:10px;padding:16px 15px;border-bottom:1px solid var(--border);cursor:pointer" onclick="location.href='/'">
+    <div class="brand" id="brandHome" title="Tasks" style="display:flex;align-items:center;gap:10px;padding:16px 15px;border-bottom:1px solid var(--border);cursor:pointer">
       <div class="logo">A</div>
       <div class="bmeta"><b style="font-family:var(--font-d)">AIDLC</b><div class="sub" style="font-size:11px;color:var(--muted)">autonomous delivery</div></div>
     </div>
@@ -1357,15 +1369,72 @@ textarea.inp{resize:vertical;line-height:1.5}
 
       <!-- SETTINGS -->
       <section class="screen onbwrap" id="v-settings" hidden>
-        <div class="card"><div class="section-h"><h2>Workspace</h2></div>
-          <div class="kv"><span class="k">Workspace</span><b id="s-ws">—</b></div>
-          <div class="kv"><span class="k">Signed in as</span><b id="s-owner" style="overflow-wrap:anywhere;text-align:right">—</b></div>
-          <div class="kv"><span class="k">Repository</span><b id="s-repo" style="overflow-wrap:anywhere;text-align:right">—</b></div>
-          <div class="kv"><span class="k">GitHub access</span><b id="s-gh">—</b></div>
-          <div class="kv"><span class="k">Model</span><b id="s-model">—</b></div>
-          <div class="kv"><span class="k">Model key</span><b id="s-key">—</b></div>
-          <div class="actions"><button class="btn" id="s-reconnect">Change repository or model</button></div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Workspace</h2></div>
+          <label class="tag" for="s-wsname">Workspace name</label>
+          <div class="setrow"><input class="inp" id="s-wsname" maxlength="80" autocomplete="off"><button class="btn" id="s-wssave">Save</button></div>
+          <div class="setmsg" id="s-wsmsg"></div>
+          <div class="kv"><span class="k">Workspace ID</span><b class="mono" id="s-wsid">—</b></div>
+          <div class="kv"><span class="k">Plan</span><b id="s-plan">—</b></div>
+          <div class="kv"><span class="k">Created</span><b id="s-created">—</b></div>
         </div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Your account</h2></div>
+          <div class="kv"><span class="k">Email</span><b id="s-email" style="overflow-wrap:anywhere;text-align:right">—</b></div>
+          <div class="kv"><span class="k">Role</span><b id="s-role">—</b></div>
+          <div class="kv"><span class="k">Signed up with</span><b id="s-method">—</b></div>
+          <h3 class="seth" id="s-pwtitle">Change password</h3>
+          <div id="s-pwcurwrap"><label class="tag" for="s-pwcur">Current password</label><input class="inp" id="s-pwcur" type="password" autocomplete="current-password"></div>
+          <label class="tag" for="s-pwnew" style="margin-top:10px">New password</label>
+          <div class="setrow"><input class="inp" id="s-pwnew" type="password" autocomplete="new-password" placeholder="At least 8 characters"><button class="btn" id="s-pwsave">Update</button></div>
+          <div class="hint">Changing your password signs you out on every other device.</div>
+          <div class="setmsg" id="s-pwmsg"></div>
+        </div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Sessions</h2></div>
+          <p class="lead" style="font-size:13px">You stay signed in for 7 days after your last visit, and for at most 30 days before signing in again. The session is kept in a secure, HttpOnly cookie.</p>
+          <div class="kv"><span class="k">This session renews until</span><b id="s-sessabs">—</b></div>
+          <div class="actions"><button class="btn" id="s-signout">Sign out</button><button class="btn" id="s-signoutall">Sign out of all devices</button></div>
+          <div class="setmsg" id="s-sessmsg"></div>
+        </div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Code</h2></div>
+          <div class="kv"><span class="k">Repository</span><b id="s-repo" style="overflow-wrap:anywhere;text-align:right">—</b></div>
+          <div class="kv"><span class="k">GitHub access</span><b id="s-gh" style="text-align:right">—</b></div>
+          <div class="actions"><button class="btn" id="s-reconnect">Change repository</button></div>
+        </div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Model</h2></div>
+          <label class="tag" for="s-modelsel">Model</label>
+          <div class="setrow"><select class="inp" id="s-modelsel"><option value="deepseek-flash">deepseek-flash (fast · cheap)</option><option value="deepseek-v4-pro">deepseek-v4-pro (strong coder)</option></select><button class="btn" id="s-modelsave">Save</button></div>
+          <div class="kv" style="margin-top:8px"><span class="k">API key</span><b id="s-key">—</b></div>
+          <label class="tag" for="s-keynew" style="margin-top:10px">Replace the API key</label>
+          <div class="setrow"><input class="inp" id="s-keynew" type="password" placeholder="sk-…" autocomplete="off"><button class="btn" id="s-keysave">Save key</button></div>
+          <div class="hint">Stored encrypted. It is decrypted only into a run's own sandbox and is never shown again.</div>
+          <div class="setmsg" id="s-modelmsg"></div>
+        </div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Members</h2></div>
+          <div id="s-members"><div class="hint">Loading…</div></div>
+        </div>
+
+        <div class="card setcard">
+          <div class="section-h"><h2>Usage</h2><span class="tag" style="margin:0 0 0 auto">last 30 days</span></div>
+          <div class="grid g4" id="s-usage">
+            <div class="stat"><div class="n mono" id="u-runs">—</div><div class="l">Runs</div></div>
+            <div class="stat"><div class="n mono" id="u-prs">—</div><div class="l">Pull requests</div></div>
+            <div class="stat"><div class="n mono" id="u-failed">—</div><div class="l">Failed</div></div>
+            <div class="stat"><div class="n mono" id="u-tokens">—</div><div class="l">Tokens</div></div>
+          </div>
+          <div class="kv" style="margin-top:10px"><span class="k">All time</span><b class="mono" id="u-all">—</b></div>
+        </div>
+
       </section>
 
     </main>
@@ -1373,11 +1442,14 @@ textarea.inp{resize:vertical;line-height:1.5}
 </div>
 <script>
 var $=function(id){return document.getElementById(id)};
-var TOKEN_KEY='aidlc_token';
-var S={token:null,tid:null,uid:null,repoId:null,ws:null,email:null,model:null,repo:null,gh:null,secrets:[],mode:'token',items:{},instKind:null};
-try{S.token=localStorage.getItem(TOKEN_KEY);}catch(e){}
-if(!S.token) location.replace('/signin');
-function signOut(){try{localStorage.removeItem(TOKEN_KEY);}catch(e){} location.replace('/signin');}
+// The server only serves this page to a signed-in user, and puts their workspace state in window.__BOOT__.
+// The session itself is an HttpOnly cookie — this script never sees or stores a token.
+var BOOT=window.__BOOT__||null;
+var S={tid:null,uid:null,role:null,repoId:null,ws:null,email:null,model:null,repo:null,gh:null,secrets:[],mode:'token',items:{},instKind:null,user:null,tenant:null,session:null};
+var R=null;   // the run shown in the console
+try{localStorage.removeItem('aidlc_token');}catch(e){}   // left behind by older builds
+function toSignIn(){ location.replace('/signin?next='+encodeURIComponent(location.pathname)); }
+async function signOut(){ try{ await fetch('/v1/auth/logout',{method:'POST',credentials:'same-origin',headers:{'X-Requested-With':'aidlc'}}); }catch(e){} location.replace('/signin'); }
 $('signout').onclick=signOut;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 // mobile off-canvas sidebar
@@ -1386,58 +1458,146 @@ $('menuBtn').onclick=function(){shell.classList.toggle('navopen');};
 $('scrim').onclick=function(){shell.classList.remove('navopen');};
 
 async function api(path,body,method){
-  var h={'Authorization':'Bearer '+S.token}; if(body)h['Content-Type']='application/json';
-  var r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined});
-  if(r.status===401){signOut();throw new Error('session expired');}
+  var h={'X-Requested-With':'aidlc'}; if(body)h['Content-Type']='application/json';
+  var r=await fetch(path,{method:method||(body?'POST':'GET'),credentials:'same-origin',headers:h,body:body?JSON.stringify(body):undefined});
+  if(r.status===401){toSignIn();throw new Error('session expired');}
   var j=await r.json().catch(function(){return{}}); if(!r.ok)throw new Error(j.error||('HTTP '+r.status)); return j;
 }
 var T='/v1/tenants/';
+
+// ---- routing: every view has its own URL, so refresh, back/forward and shared links all work ----
+var PATHS={tasks:'/app/tasks',new:'/app/new',console:'/app/runs',settings:'/app/settings',onboard:'/app/connect'};
+var TITLES={onboard:'Get started',tasks:'Tasks',new:'New work',console:'Run console',settings:'Settings'};
 var VIEW=null;
-function show(view){
-  VIEW=view;
+function setUrl(path,replace){ if(location.pathname!==path) history[replace?'replaceState':'pushState'](null,'',path); }
+function show(view,o){
+  o=o||{}; VIEW=view;
   ['onboard','tasks','new','console','settings'].forEach(function(v){var el=$('v-'+v); if(el) el.hidden = (v!==view);});
   document.querySelectorAll('#nav button').forEach(function(b){b.classList.toggle('on', b.getAttribute('data-view')===view);});
-  var titles={onboard:'Get started',tasks:'Tasks',new:'New work',console:'Run console',settings:'Settings'};
-  $('ptitle').textContent=titles[view]||'';
+  $('ptitle').textContent=TITLES[view]||'';
+  document.title=(o.title||TITLES[view]||'Workspace')+' · AIDLC';
+  setUrl(o.path||PATHS[view],o.replace);
+  shell.classList.remove('navopen');
   window.scrollTo(0,0);
 }
-function go(view){
-  if(!S.repoId && view!=='settings'){ openOnboard(); return; }
+function go(view,o){
+  if(!S.repoId && view!=='settings'){ openOnboard(o); return; }
+  if(view==='onboard'){ openOnboard(o); return; }
   if(view==='tasks') loadTasks();
   if(view==='settings') loadSettings();
-  show(view);
+  if(view==='console'){
+    if(R){ $('c-empty').hidden=true; $('c-live').hidden=false; show('console',{path:'/app/runs/'+R.id,title:$('c-title').textContent,replace:o&&o.replace}); return; }
+    $('c-empty').hidden=false; $('c-live').hidden=true;
+  }
+  show(view,o);
+  if(view==='new') $('n-intent').focus();
 }
-document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){shell.classList.remove('navopen'); go(b.getAttribute('data-view'));};});
-$('newWorkBtn').onclick=function(){ if(!S.repoId){openOnboard();return;} show('new'); $('n-intent').focus(); };
+/** Render whatever the address bar says. Used on first load and on back/forward. */
+function route(){
+  var p=location.pathname.replace(/\/+$/,'')||'/app', m;
+  var o={replace:true};
+  if(p==='/app/settings') return go('settings',o);
+  if(p==='/app/connect') return openOnboard(o);
+  if(!S.repoId) return openOnboard(o);
+  if(p==='/app'||p==='/app/tasks') return go('tasks',o);
+  if(p==='/app/new') return go('new',o);
+  if((m=/^\/app\/runs\/([A-Za-z0-9_]+)$/.exec(p))) return openRunById(m[1]);
+  if(p==='/app/runs') return go('console',o);
+  go('tasks',o);   // unknown path → the task list
+}
+window.addEventListener('popstate',route);
+document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){ go(b.getAttribute('data-view')); };});
+$('newWorkBtn').onclick=function(){ go('new'); };
+$('brandHome').onclick=function(){ go('tasks'); };
 
 // ---- bootstrap ----
-(async function(){
-  try{
-    var me=await api('/v1/auth/me'); S.tid=me.tenant.id; S.uid=me.user.id; S.ws=me.tenant.name; S.email=me.user.email;
-    $('crumb').textContent=me.tenant.name; $('uemail').textContent=me.user.email; $('uav').textContent=(me.user.email||'·')[0].toUpperCase(); $('urole').textContent=me.user.role;
-    await refreshWorkspace();
-    var q=new URLSearchParams(location.search), ghq=q.get('github'), msg=q.get('message');
-    if(ghq){ history.replaceState(null,'',location.pathname); }
-    if(ghq==='error'){ openOnboard(); $('o-err').textContent='✗ '+(msg||'Could not connect GitHub'); return; }
-    if(ghq==='connected'){ S.mode='app'; openOnboard(); return; }
-    if(S.repoId) go('tasks'); else openOnboard();
-  }catch(e){ if(e.message!=='session expired'){ show('tasks'); $('tasktable').innerHTML='<div style="padding:30px;text-align:center;color:var(--crit)">'+esc(e.message)+'</div>'; } }
-})();
-async function refreshWorkspace(){
-  var res=await Promise.all([api(T+S.tid+'/repos'),api(T+S.tid+'/config'),api(T+S.tid+'/github'),api(T+S.tid+'/secrets')]);
-  var rr=res[0],cfg=res[1]; S.gh=res[2]; S.secrets=res[3].names||[];
-  S.model=(cfg.config&&cfg.config.model)||null;
-  var r=(rr.repos||[])[0];   // newest first
-  if(r){ S.repoId=r.id; S.repo=r.fullName;
-    var inst=(S.gh.installations||[]).filter(function(i){return i.id===r.installationId})[0]; S.instKind=inst?inst.kind:null;
+function applyIdentity(me){
+  S.tenant=me.tenant; S.user=me.user; S.session=me.session||null;
+  S.tid=me.tenant.id; S.uid=me.user.id; S.role=me.user.role; S.ws=me.tenant.name; S.email=me.user.email;
+  $('crumb').textContent=me.tenant.name; $('uemail').textContent=me.user.email; $('uemail').title=me.user.email;
+  $('uav').textContent=(me.user.email||'·')[0].toUpperCase(); $('urole').textContent=me.user.role;
+}
+function applyWorkspace(w){
+  S.gh=w.github; S.secrets=w.secrets||[]; S.model=(w.config&&w.config.model)||null;
+  var r=(w.repos||[])[0];   // newest first
+  S.repoId=r?r.id:null; S.repo=r?r.fullName:null; S.instKind=null;
+  if(r){ var inst=((S.gh&&S.gh.installations)||[]).filter(function(i){return i.id===r.installationId})[0]; S.instKind=inst?inst.kind:null;
     $('st-repo').textContent=r.fullName.split('/').pop(); $('st-repo').title=r.fullName; }
 }
-function loadSettings(){
-  $('s-ws').textContent=S.ws||'—'; $('s-owner').textContent=S.email||'—'; $('s-repo').textContent=S.repo||'not connected';
-  $('s-gh').textContent=!S.repo?'—':(S.instKind==='app'?'GitHub App (short-lived, repo-scoped tokens)':(S.instKind==='token'?'Personal access token':'disconnected — reconnect'));
-  $('s-model').textContent=S.model||'—'; $('s-key').textContent=S.secrets.indexOf('MODEL_API_KEY')>=0?'saved (encrypted)':'not set';
+async function refreshWorkspace(){
+  var res=await Promise.all([api(T+S.tid+'/repos'),api(T+S.tid+'/config'),api(T+S.tid+'/github'),api(T+S.tid+'/secrets')]);
+  applyWorkspace({repos:res[0].repos,config:res[1].config,github:res[2],secrets:res[3].names});
 }
-$('s-reconnect').onclick=function(){openOnboard();};
+(async function(){
+  try{
+    await Promise.resolve();   // let the rest of this script define itself before the first view renders
+    if(BOOT&&BOOT.user){ applyIdentity(BOOT); applyWorkspace(BOOT); }
+    else { applyIdentity(await api('/v1/auth/me')); await refreshWorkspace(); }
+    var q=new URLSearchParams(location.search), ghq=q.get('github'), msg=q.get('message');
+    if(ghq){ history.replaceState(null,'','/app/connect'); }
+    if(ghq==='error'){ openOnboard({replace:true}); $('o-err').textContent='✗ '+(msg||'Could not connect GitHub'); return; }
+    if(ghq==='connected'){ S.mode='app'; openOnboard({replace:true}); return; }
+    route();
+  }catch(e){ if(e.message!=='session expired'){ show('tasks',{replace:true}); $('tasktable').innerHTML='<div style="padding:30px;text-align:center;color:var(--crit)">'+esc(e.message)+'</div>'; } }
+})();
+
+// ---- settings ----
+var METHOD={password:'Email and password',google:'Google',github:'GitHub'};
+function setMsg(id,text,ok){ var el=$(id); el.textContent=text?(ok?'✓ ':'✗ ')+text:''; el.className='setmsg '+(text?(ok?'ok':'err'):''); }
+function fmtDate(v){ var d=new Date(v); return isNaN(d)?'—':d.toLocaleDateString([], {dateStyle:'medium'}); }
+async function act(btn,msgId,fn,okText){
+  setMsg(msgId,''); btn.disabled=true;
+  try{ await fn(); setMsg(msgId,okText,true); }catch(e){ if(e.message!=='session expired') setMsg(msgId,e.message,false); }
+  btn.disabled=false;
+}
+function loadSettings(){
+  var admin=S.role==='owner'||S.role==='admin', u=S.user||{}, t=S.tenant||{};
+  $('s-wsname').value=t.name||''; $('s-wsid').textContent=t.id||'—'; $('s-plan').textContent=t.plan||'—'; $('s-created').textContent=fmtDate(t.createdAt);
+  $('s-email').textContent=u.email||'—'; $('s-role').textContent=u.role||'—'; $('s-method').textContent=METHOD[u.authProvider]||METHOD.password;
+  $('s-pwtitle').textContent=u.hasPassword?'Change password':'Set a password'; $('s-pwcurwrap').hidden=!u.hasPassword; $('s-pwsave').textContent=u.hasPassword?'Update':'Set password';
+  $('s-sessabs').textContent=S.session?fmtDate(S.session.absoluteExpiresAt*1000):'—';
+  $('s-repo').textContent=S.repo||'not connected';
+  $('s-gh').textContent=!S.repo?'—':(S.instKind==='app'?'GitHub App — short-lived, repo-scoped tokens':(S.instKind==='token'?'Personal access token':'disconnected — reconnect'));
+  if(S.model) $('s-modelsel').value=S.model;
+  $('s-key').textContent=S.secrets.indexOf('MODEL_API_KEY')>=0?'saved (encrypted)':'not set';
+  ['s-wsname','s-wssave','s-modelsel','s-modelsave','s-keynew','s-keysave','s-reconnect'].forEach(function(id){ $(id).disabled=!admin; });
+  ['s-wsmsg','s-pwmsg','s-sessmsg','s-modelmsg'].forEach(function(id){ setMsg(id,''); });
+  if(!admin) setMsg('s-wsmsg','Only an owner or admin can change workspace settings',false);
+  api(T+S.tid+'/users').then(function(d){
+    $('s-members').innerHTML=(d.users||[]).map(function(m){
+      return '<div class="member"><div class="uavatar" style="width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#8ea2ff);display:grid;place-items:center;color:#fff;font-weight:700;flex:none;font-size:12px">'+esc((m.email||'·')[0].toUpperCase())+'</div>'
+        +'<div class="me"><b>'+esc(m.email)+(m.id===S.uid?' <span style="font-weight:400">(you)</span>':'')+'</b><span>'+esc(METHOD[m.authProvider]||'')+' · joined '+esc(fmtDate(m.createdAt))+'</span></div>'
+        +'<span class="chip mut">'+esc(m.role)+'</span></div>';
+    }).join('')||'<div class="hint">No members.</div>';
+  }).catch(function(e){ if(e.message!=='session expired') $('s-members').innerHTML='<div class="setmsg err">'+esc(e.message)+'</div>'; });
+  api(T+S.tid+'/usage').then(function(d){
+    var m=d.last30Days||{}, a=d.allTime||{};
+    $('u-runs').textContent=(m.runs||0).toLocaleString(); $('u-prs').textContent=(m.pullRequests||0).toLocaleString();
+    $('u-failed').textContent=(m.failed||0).toLocaleString(); $('u-tokens').textContent=(m.tokens||0).toLocaleString();
+    $('u-all').textContent=(a.runs||0).toLocaleString()+' runs · '+(a.tokens||0).toLocaleString()+' tokens';
+  }).catch(function(){});
+}
+$('s-wssave').onclick=function(){ act($('s-wssave'),'s-wsmsg',async function(){
+  var d=await api(T+S.tid+'/workspace',{name:$('s-wsname').value.trim()});
+  S.tenant=d.tenant; S.ws=d.tenant.name; $('crumb').textContent=d.tenant.name;
+},'Workspace renamed'); };
+$('s-pwsave').onclick=function(){ act($('s-pwsave'),'s-pwmsg',async function(){
+  await api('/v1/auth/password',{current:$('s-pwcur').value,next:$('s-pwnew').value});
+  $('s-pwcur').value=''; $('s-pwnew').value=''; S.user.hasPassword=true;
+  $('s-pwtitle').textContent='Change password'; $('s-pwcurwrap').hidden=false; $('s-pwsave').textContent='Update';
+},'Password updated — other devices were signed out'); };
+$('s-signout').onclick=signOut;
+$('s-signoutall').onclick=async function(){ var b=$('s-signoutall'); b.disabled=true;
+  try{ await api('/v1/auth/logout-all',{}); location.replace('/signin'); }catch(e){ b.disabled=false; if(e.message!=='session expired') setMsg('s-sessmsg',e.message,false); } };
+$('s-modelsave').onclick=function(){ act($('s-modelsave'),'s-modelmsg',async function(){
+  await api(T+S.tid+'/config',{overrides:{modelProvider:'deepseek',model:$('s-modelsel').value,criticModel:'deepseek-flash'}}); S.model=$('s-modelsel').value;
+},'Model saved — it applies to the next run'); };
+$('s-keysave').onclick=function(){ act($('s-keysave'),'s-modelmsg',async function(){
+  var v=$('s-keynew').value.trim(); if(!v) throw new Error('Paste the new API key first');
+  await api(T+S.tid+'/secrets',{name:'MODEL_API_KEY',value:v}); $('s-keynew').value='';
+  if(S.secrets.indexOf('MODEL_API_KEY')<0) S.secrets.push('MODEL_API_KEY'); $('s-key').textContent='saved (encrypted)';
+},'API key saved'); };
+$('s-reconnect').onclick=function(){ openOnboard(); };
 
 // ---- onboarding ----
 function setMode(m){
@@ -1473,14 +1633,14 @@ $('o-install').onclick=function(){startInstall($('o-install'));};
 $('o-manage').onclick=function(){startInstall(null);};
 $('o-use-token').onclick=function(){setMode('token');};
 $('o-use-app').onclick=function(){setMode('app');};
-function openOnboard(){
+function openOnboard(o){
   var hasApp=S.gh&&S.gh.appConfigured;
   if(S.model) $('o-model').value=S.model;
   $('o-key-hint').hidden=S.secrets.indexOf('MODEL_API_KEY')<0;
   $('o-tok-hint').hidden=S.secrets.indexOf('GITHUB_TOKEN')<0;
   if(S.repo && S.instKind==='token'){ $('o-repo').value=S.repo; }
   setMode(hasApp && (S.mode==='app' || S.instKind!=='token') ? 'app' : 'token');
-  show('onboard');
+  show('onboard',o);
 }
 $('o-go').onclick=async function(){ var btn=$('o-go'); $('o-err').textContent=''; btn.style.opacity='.6'; btn.style.pointerEvents='none';
   try{
@@ -1561,7 +1721,6 @@ $('n-go').onclick=async function(){ var btn=$('n-go'); $('n-err').textContent=''
 var BASE_STAGES=['triage','prd','ux','dev','testing','deploy'];
 var STAGE_LABEL={triage:'Triage',prd:'PRD',ux:'UX',dev:'Dev',fix:'Fix',testing:'Testing',deploy:'Deploy',analytics:'Analytics',infra_apply:'Infra apply',gtm:'GTM'};
 function sl(s){ s=String(s||''); return STAGE_LABEL[s]||(s.charAt(0).toUpperCase()+s.slice(1).replace(/_/g,' ')); }
-var R=null;   // the run being shown
 function fmtDur(ms){ if(ms==null||ms<0) return ''; var s=Math.round(ms/1000); if(s<60) return s+'s'; var m=Math.floor(s/60); return m+'m '+('0'+(s%60)).slice(-2)+'s'; }
 function fmtClock(ts){ var d=new Date(ts); return isNaN(d)?'':d.toLocaleTimeString([], {hour12:false}); }
 function renderRail(){
@@ -1617,7 +1776,7 @@ function resultFinal(p){
   if(held&&pr) h+='<div class="banner" style="margin:12px 0 0"><span>⏸</span><span>Nothing was merged. Review the pull request and merge when you are ready.</span></div>';
   if(failed||p.state==='awaiting_input'||(held&&!pr)) h+='<div class="actions"><button class="btn" id="c-again">Edit and run again</button></div>';
   $('c-result').innerHTML=h;
-  var again=$('c-again'); if(again) again.onclick=function(){ show('new'); $('n-intent').value=(R.wi&&R.wi.rawRequest)||''; $('n-intent').focus(); };
+  var again=$('c-again'); if(again) again.onclick=function(){ var txt=(R.wi&&R.wi.rawRequest)||''; go('new'); $('n-intent').value=txt; };
 }
 function onRunEvent(e){
   if(!R || e.seq<=R.lastSeq) return;   // EventSource replays from the start on reconnect — skip what we have
@@ -1669,16 +1828,32 @@ function onObs(kind,p,ts){
   if(!R.final) resultRunning();
 }
 function finish(ts){ R.final=true; R.endTs=Date.parse(ts)||Date.now(); if(R.es){R.es.close();R.es=null;} clearInterval(R.timer); tickElapsed(); if(VIEW==='tasks') loadTasks(); }
-function openRun(runId,wi){
+/** Open a run from its URL (/app/runs/<id>): a refresh, a shared link, or back/forward. */
+async function openRunById(runId){
+  if(R&&R.id===runId){ $('c-empty').hidden=true; $('c-live').hidden=false; show('console',{path:'/app/runs/'+runId,title:$('c-title').textContent,replace:true}); return; }
+  try{
+    var run=await api(T+S.tid+'/runs/'+encodeURIComponent(runId));
+    var wi=S.items[run.workItemId];
+    if(!wi){ var d=await api(T+S.tid+'/work-items'); (d.items||[]).forEach(function(w){S.items[w.id]=w;}); wi=S.items[run.workItemId]; }
+    openRun(runId,wi||null,{replace:true});
+  }catch(e){
+    if(e.message==='session expired') return;
+    R=null; $('c-live').hidden=true; $('c-empty').hidden=false;
+    show('console',{path:'/app/runs',replace:true});
+    $('c-empty').querySelector('.lead').textContent='That run was not found in this workspace.';
+  }
+}
+function openRun(runId,wi,o){
   if(R){ if(R.es)R.es.close(); clearInterval(R.timer); }
   R={id:runId,wi:wi||null,gate:null,stages:{},seen:[],lastSeq:-1,count:0,startTs:null,endTs:null,final:false,es:null,timer:null,questions:[],lastError:'',turns:0,tools:0,tokens:0,lastTool:'',lastCmd:''};
-  show('console'); $('c-empty').hidden=true; $('c-live').hidden=false;
+  $('c-empty').hidden=true; $('c-live').hidden=false;
   $('c-title').textContent=(wi&&(wi.title||wi.rawRequest))||'Run'; $('c-title').title=$('c-title').textContent;
+  show('console',{path:'/app/runs/'+runId,title:$('c-title').textContent,replace:o&&o.replace});
   $('c-runid').textContent='run '+runId.slice(-6); $('c-elapsed').textContent=''; $('c-count').textContent='';
   $('c-feed').innerHTML=''; setState('acc','running'); renderRail(); resultRunning();
   R.timer=setInterval(tickElapsed,1000);
   var mine=R;
-  var es=new EventSource(T+S.tid+'/runs/'+encodeURIComponent(runId)+'/events?stream=1&token='+encodeURIComponent(S.token));
+  var es=new EventSource(T+S.tid+'/runs/'+encodeURIComponent(runId)+'/events?stream=1');   // same-origin: the session cookie authenticates it
   R.es=es;
   es.onmessage=function(ev){ if(R!==mine) return; var e; try{e=JSON.parse(ev.data);}catch(_){return;} onRunEvent(e); };
   // The browser reconnects on its own; the seq check above keeps a replay from duplicating lines.

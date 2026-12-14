@@ -8,7 +8,8 @@ import type { SecretProvider } from './secrets/provider';
 import type { Meter } from './billing/meter';
 import { dispatchRun, type DispatchDeps } from './runs/dispatch';
 import type { Tenant, User, ModelBilling, Plan } from './types';
-import { hashPassword, verifyPassword, signToken, slugify } from './auth/auth';
+import { hashPassword, verifyPassword, slugify } from './auth/auth';
+import { issueSession } from './auth/session';
 
 /** A caller mistake with a message that is safe to show them (the HTTP layer maps it to a 400). */
 export class UserError extends Error {}
@@ -30,8 +31,7 @@ export async function signup(
     const tenant = await store.createTenant({ slug: slugify(input.workspaceName), name: input.workspaceName.trim(), plan: 'free', modelBilling: 'byo_key' });
     const ctx = new TenantContext(store, tenant.id);
     const user = await ctx.createUser({ email, role: 'owner', passwordHash, name: input.name, authProvider: 'password' });
-    const token = signToken({ sub: user.id, tid: tenant.id, role: user.role, email });
-    return { tenant, user, token };
+    return { tenant, user, token: issueSession(user).token };
 }
 
 /** Sign in with email + password. Generic error (never reveal which half failed). */
@@ -40,8 +40,7 @@ export async function login(store: DataStore, input: { email: string; password: 
     if (!user || !verifyPassword(input.password || '', user.passwordHash)) throw new UserError('invalid email or password');
     const tenant = await store.getTenant(user.tenantId);
     if (!tenant) throw new Error('workspace not found');
-    const token = signToken({ sub: user.id, tid: tenant.id, role: user.role, email: user.email });
-    return { tenant, user, token };
+    return { tenant, user, token: issueSession(user).token };
 }
 
 /** Single sign-on: the identity provider has VERIFIED this email. Sign the matching user in, or — first
@@ -56,14 +55,32 @@ export async function ssoSignIn(
     if (existing) {
         const tenant = await store.getTenant(existing.tenantId);
         if (!tenant) throw new Error('workspace not found');
-        return { tenant, user: existing, token: signToken({ sub: existing.id, tid: tenant.id, role: existing.role, email }), created: false };
+        return { tenant, user: existing, token: issueSession(existing).token, created: false };
     }
     const who = (profile.name || email.split('@')[0]).trim().slice(0, 40) || 'My';
     const wsName = `${who}'s workspace`;
     const tenant = await store.createTenant({ slug: slugify(who), name: wsName, plan: 'free', modelBilling: 'byo_key' });
     const ctx = new TenantContext(store, tenant.id);
     const user = await ctx.createUser({ email, role: 'owner', name: profile.name, authProvider: profile.provider });
-    return { tenant, user, token: signToken({ sub: user.id, tid: tenant.id, role: user.role, email }), created: true };
+    return { tenant, user, token: issueSession(user).token, created: true };
+}
+
+/** Change (or, for an account created through Google/GitHub, set) the password. Bumps the user's session
+ *  version, which signs every OTHER session out; the caller re-issues the current one. */
+export async function changePassword(store: DataStore, tenantId: string, userId: string, input: { current?: string; next: string }): Promise<User> {
+    const user = await store.getUser(tenantId, userId);
+    if (!user) throw new UserError('account not found');
+    if (user.passwordHash && !verifyPassword(input.current || '', user.passwordHash)) throw new UserError('your current password is not correct');
+    if (!input.next || input.next.length < 8) throw new UserError('password must be at least 8 characters');
+    if (input.next.length > 200) throw new UserError('password is too long');
+    return store.updateUser(tenantId, userId, { passwordHash: hashPassword(input.next), sessionVersion: (user.sessionVersion || 0) + 1 });
+}
+
+/** Sign the user out everywhere: every session issued before this stops working. */
+export async function revokeSessions(store: DataStore, tenantId: string, userId: string): Promise<User> {
+    const user = await store.getUser(tenantId, userId);
+    if (!user) throw new UserError('account not found');
+    return store.updateUser(tenantId, userId, { sessionVersion: (user.sessionVersion || 0) + 1 });
 }
 
 export async function onboardTenant(

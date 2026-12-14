@@ -25,6 +25,7 @@ export interface User {
     role: Role;
     passwordHash?: string;   // scrypt hash (sign-in). Absent for invited/SSO users until they set one.
     authProvider?: 'password' | 'google' | 'github';   // how the account was created
+    sessionVersion?: number; // bumped to sign the user out everywhere (and on a password change)
     name?: string;
     createdAt: string;
 }

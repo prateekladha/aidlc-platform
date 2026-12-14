@@ -17,11 +17,13 @@ export interface DataStore {
     createTenant(t: Omit<Tenant, 'id' | 'createdAt'>): Promise<Tenant>;
     getTenant(id: string): Promise<Tenant | null>;
     getTenantBySlug(slug: string): Promise<Tenant | null>;
+    updateTenant(id: string, patch: Partial<Pick<Tenant, 'name'>>): Promise<Tenant>;
     // users
     createUser(u: Omit<User, 'id' | 'createdAt'>): Promise<User>;
     getUser(tenantId: string, id: string): Promise<User | null>;
     getUserByEmail(email: string): Promise<User | null>;   // global (sign-in): email is unique across tenants
     listUsers(tenantId: string): Promise<User[]>;
+    updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User>;
     // installations
     createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation>;
     getInstallationByGh(installationId: number): Promise<Installation | null>; // global — webhook resolves → tenant
@@ -73,9 +75,22 @@ export class InMemoryDataStore implements DataStore {
         return clone([...this.tenants.values()].find((t) => t.slug === slug) ?? null);
     }
 
+    async updateTenant(id: string, patch: Partial<Pick<Tenant, 'name'>>): Promise<Tenant> {
+        const t = this.tenants.get(id);
+        if (!t) throw new Error(`tenant not found: ${id}`);
+        const next: Tenant = { ...t, ...patch, id: t.id, slug: t.slug };
+        this.tenants.set(id, next); return clone(next);
+    }
+
     async createUser(u: Omit<User, 'id' | 'createdAt'>): Promise<User> {
         const full: User = { ...u, id: newId('usr'), createdAt: now() };
         this.users.set(full.id, full); return clone(full);
+    }
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User> {
+        const u = this.users.get(id);
+        if (!u || u.tenantId !== tenantId) throw new Error(`user not found in tenant: ${id}`);
+        const next: User = { ...u, ...patch, id: u.id, tenantId: u.tenantId, email: u.email };
+        this.users.set(id, next); return clone(next);
     }
     async getUser(tenantId: string, id: string): Promise<User | null> {
         const u = this.users.get(id); return u && u.tenantId === tenantId ? clone(u) : null;

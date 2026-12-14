@@ -14,9 +14,13 @@ import { InMemoryMeter } from '../billing/meter';
 import { dispatchRun, type DispatchDeps } from '../runs/dispatch';
 import { SandboxedEngine } from '../runs/engine.sandboxed';
 import { TenantContext } from '../tenancy/context';
-import { connectInstallation, whitelistRepo, storeSecret, costSummary, signup, login, ssoSignIn, UserError } from '../service';
+import { connectInstallation, whitelistRepo, storeSecret, costSummary, signup, login, ssoSignIn, changePassword, revokeSessions, UserError } from '../service';
 import { RazorpayBilling, InMemoryCreditsLedger, CreditsMeter } from '../billing/razorpay';
-import { bearer, verifyUserToken, type Claims } from '../auth/auth';
+import type { Claims } from '../auth/auth';
+import {
+    SESSION_COOKIE, SESSION_ABSOLUTE_S, CSRF_HEADER, CSRF_VALUE, issueSession, readSession, shouldRefresh, cookieHeader, clearCookieHeader,
+} from '../auth/session';
+import type { User } from '../types';
 import {
     enabledProviders, newState, checkState, googleAuthorizeUrl, googleExchange,
     githubAuthorizeUrl, githubUserToken, githubProfile, githubUserHasInstallation, type SsoProvider,
@@ -166,7 +170,47 @@ export function createApp(opts: AppOptions): App {
         return ++h.n > max;
     }
 
-    function serveHtml(res: http.ServerResponse, name: string) {
+    // ── sessions ────────────────────────────────────────────────────────────────────────────────────────
+    const isSecure = (req: http.IncomingMessage): boolean => publicBase(req).startsWith('https://');
+    /** The Set-Cookie header that starts (or refreshes) a browser session for this user. */
+    function sessionCookieFor(req: http.IncomingMessage, user: User, s0?: number): string {
+        const s = issueSession(user, s0);
+        return cookieHeader(s.token, Math.max(60, s.expiresAt - Math.floor(Date.now() / 1000)), isSecure(req));
+    }
+    // The user row is needed on every request (revocation + current role); cache it briefly.
+    const userCache = new Map<string, { at: number; user: User | null }>();
+    async function loadUser(tid: string, uid: string): Promise<User | null> {
+        const hit = userCache.get(uid);
+        if (hit && Date.now() - hit.at < 10_000) return hit.user && hit.user.tenantId === tid ? hit.user : null;
+        const user = await store.getUser(tid, uid);
+        userCache.set(uid, { at: Date.now(), user });
+        if (userCache.size > 2000) for (const [k, v] of userCache) if (Date.now() - v.at > 10_000) userCache.delete(k);
+        return user;
+    }
+    interface Auth { claims: Claims; user: User; via: 'cookie' | 'bearer' }
+    /** Who is calling? The session cookie (browsers) or an Authorization: Bearer token (API clients).
+     *  Returns 'csrf' when a cookie-authenticated request tries to change state without the CSRF header. */
+    async function authenticate(req: http.IncomingMessage, res: http.ServerResponse): Promise<Auth | 'csrf' | null> {
+        const bearerTok = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || '').trim())?.[1];
+        const via: Auth['via'] = bearerTok ? 'bearer' : 'cookie';
+        const c = readSession(bearerTok || cookies(req)[SESSION_COOKIE]);
+        if (!c) return null;
+        const user = await loadUser(c.tid, c.sub);
+        if (!user || (c.ver ?? 0) !== (user.sessionVersion || 0)) return null;   // deleted, or signed out everywhere
+        if (via === 'cookie') {
+            const method = req.method || 'GET';
+            if (method !== 'GET' && method !== 'HEAD' && req.headers[CSRF_HEADER] !== CSRF_VALUE) return 'csrf';
+            // Sliding refresh: an active user's cookie is renewed about once a day, up to the absolute cap.
+            if (shouldRefresh(c) && !res.headersSent) res.setHeader('Set-Cookie', sessionCookieFor(req, user, c.s0 ?? c.iat));
+        }
+        return { claims: { ...c, role: user.role }, user, via };
+    }
+    const sessionInfo = (c: Claims) => ({ expiresAt: c.exp, absoluteExpiresAt: (c.s0 ?? c.iat ?? c.exp) + SESSION_ABSOLUTE_S });
+    /** Only ever send someone back into the app — never to an arbitrary URL. */
+    const safeNext = (n: string | null): string => (n && /^\/app(\/[A-Za-z0-9_\-/]*)?$/.test(n) ? n : '/app');
+    const inlineJson = (o: unknown): string => JSON.stringify(o).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+
+    function serveHtml(res: http.ServerResponse, name: string, boot?: unknown) {
         let html = fs.readFileSync(path.join(htmlDir, PAGES[name]), 'utf8');
         // Version watcher: when a new build is deployed, an open tab shows an "Update" toast (focus/interval poll).
         const watcher = `<script>(function(){var B=${JSON.stringify(UI_BUILD)};console.info('AIDLC UI build',B);var shown=false;`
@@ -183,6 +227,8 @@ export function createApp(opts: AppOptions): App {
         // Global CTA fix: `.btn{all:unset}` resets box-sizing to content-box, so `.btn.block` (width:100%)
         // + padding overflowed its container. Restore border-box for all buttons.
         const globalFix = `<style>.btn,.authbtn,.btn.block,button.btn{box-sizing:border-box!important}</style>`;
+        // Server-provided state: the page renders the right thing immediately (no client-side auth round trip).
+        if (boot !== undefined) html = html.replace('<body>', () => `<body><script>window.__BOOT__=${inlineJson(boot)}</script>`);
         html = html
             .replace('</head>', `${globalFix}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
             .replace('</body>', `${watcher}</body>`);
@@ -196,12 +242,9 @@ export function createApp(opts: AppOptions): App {
         res.end(html);
     }
 
-    /** Finish a browser sign-in: hand the session to the SPA (which keeps it in localStorage) and go to the app.
-     *  The token is written by an inline script on a no-store page — it never appears in a URL. */
-    function finishSignIn(res: http.ServerResponse, token: string, clear: string[], to = '/app') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Set-Cookie': clear });
-        res.end(`<!doctype html><meta charset="utf-8"><title>Signing in…</title><body style="background:#0b0f16;color:#9aa6b6;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0">Signing you in…`
-            + `<script>try{localStorage.setItem('aidlc_token',${JSON.stringify(token).replace(/</g, '\\u003c')});}catch(e){}location.replace(${JSON.stringify(to)});</script></body>`);
+    /** Finish a browser sign-in through a provider: start the session (cookie) and go to the app. */
+    function finishSignIn(req: http.IncomingMessage, res: http.ServerResponse, user: User, clear: string[], to = '/app') {
+        redirect(res, to, [...clear, sessionCookieFor(req, user)]);
     }
 
     // ── routes ──────────────────────────────────────────────────────────────────────────────────────────
@@ -228,10 +271,26 @@ export function createApp(opts: AppOptions): App {
             res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' });
             return void res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#7CF29B"/><text x="16" y="23" font-family="system-ui,sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#06321d">A</text></svg>');
         }
-        // Pages: public homepage, auth page, and the app (the app itself redirects to /signin if unauthenticated).
-        if (m === 'GET' && (p === '/' || p === '/index.html')) return serveHtml(res, 'home');
-        if (m === 'GET' && p === '/signin') return serveHtml(res, 'signin');
-        if (m === 'GET' && p === '/app') return serveHtml(res, 'app');
+        // Pages. The SERVER decides who sees what: the app is only served to a signed-in user (with their
+        // workspace state already in the page), and a signed-in user never sees the sign-in form.
+        if (m === 'GET' && (p === '/' || p === '/index.html' || p === '/signin' || p === '/app' || p.startsWith('/app/'))) {
+            const a = await authenticate(req, res);
+            const who = a && a !== 'csrf' ? a : null;
+            if (p === '/' || p === '/index.html') return serveHtml(res, 'home', { signedIn: !!who });
+            if (p === '/signin') return who ? redirect(res, safeNext(u.searchParams.get('next'))) : serveHtml(res, 'signin');
+            if (!who) return redirect(res, `/signin?next=${encodeURIComponent(safeNext(p))}`);
+            const tenant = await store.getTenant(who.claims.tid);
+            if (!tenant) return redirect(res, '/signin', clearCookieHeader(isSecure(req)));
+            const ctx = ctxFor(tenant.id);
+            const [repos, cfg, insts, secs] = await Promise.all([ctx.listRepos(), store.getConfigRow(tenant.id), ctx.listInstallations(), ctx.listSecrets()]);
+            return serveHtml(res, 'app', {
+                tenant, user: publicUser(who.user), session: sessionInfo(who.claims),
+                repos: repos.sort((x, y) => (x.createdAt < y.createdAt ? 1 : -1)),
+                config: cfg?.overrides || null,
+                github: { appConfigured: !!ghApp(), installations: insts.map((i) => ({ id: i.id, accountLogin: i.accountLogin, kind: i.kind || 'token' })) },
+                secrets: secs.map((x) => x.name),
+            });
+        }
 
         // ── runner callbacks (run-scoped token; see sandbox/hub.ts) ─────────────────────────────────────
         if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && (seg[3] === 'events' || seg[3] === 'result')) {
@@ -250,20 +309,41 @@ export function createApp(opts: AppOptions): App {
             if (limited(req, 'signup', 10, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
             const b = await readJson(req);
             const r = await signup(store, { email: str(b.email, 254), password: typeof b.password === 'string' ? b.password : '', workspaceName: str(b.workspaceName, 80), name: str(b.name, 80) || undefined });
-            return send(res, 201, { tenant: r.tenant, user: publicUser(r.user), token: r.token });
+            return send(res, 201, { tenant: r.tenant, user: publicUser(r.user), ...tokenIfAsked(req, r.token) }, { 'Set-Cookie': sessionCookieFor(req, r.user) });
         }
         if (m === 'POST' && p === '/v1/auth/login') {
             if (limited(req, 'login', 20, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
             const b = await readJson(req);
             const r = await login(store, { email: str(b.email, 254), password: typeof b.password === 'string' ? b.password : '' });
-            return send(res, 200, { tenant: r.tenant, user: publicUser(r.user), token: r.token });
+            return send(res, 200, { tenant: r.tenant, user: publicUser(r.user), ...tokenIfAsked(req, r.token) }, { 'Set-Cookie': sessionCookieFor(req, r.user) });
         }
         if (m === 'GET' && p === '/v1/auth/me') {
-            const c = bearer(req.headers.authorization);
-            if (!c) return send(res, 401, { error: 'not authenticated' });
-            const tenant = await store.getTenant(c.tid); const user = await store.getUser(c.tid, c.sub);
-            if (!tenant || !user) return send(res, 401, { error: 'session no longer valid' });
-            return send(res, 200, { tenant, user: publicUser(user) });
+            const a = await authenticate(req, res);
+            if (!a || a === 'csrf') return send(res, 401, { error: 'not authenticated' });
+            const tenant = await store.getTenant(a.claims.tid);
+            if (!tenant) return send(res, 401, { error: 'session no longer valid' });
+            return send(res, 200, { tenant, user: publicUser(a.user), session: sessionInfo(a.claims) });
+        }
+        // Sign out of THIS browser.
+        if (m === 'POST' && p === '/v1/auth/logout') return send(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(isSecure(req)) });
+        // Sign out everywhere: every session issued before now stops working, on every device.
+        if (m === 'POST' && p === '/v1/auth/logout-all') {
+            const a = await authenticate(req, res);
+            if (a === 'csrf') return send(res, 403, { error: 'missing request header' });
+            if (!a) return send(res, 401, { error: 'not authenticated' });
+            await revokeSessions(store, a.claims.tid, a.user.id); userCache.delete(a.user.id);
+            return send(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(isSecure(req)) });
+        }
+        // Change (or set) the password. Signs every OTHER session out; this one continues on a fresh cookie.
+        if (m === 'POST' && p === '/v1/auth/password') {
+            const a = await authenticate(req, res);
+            if (a === 'csrf') return send(res, 403, { error: 'missing request header' });
+            if (!a) return send(res, 401, { error: 'not authenticated' });
+            if (limited(req, 'password', 10, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
+            const b = await readJson(req);
+            const user = await changePassword(store, a.claims.tid, a.user.id, { current: typeof b.current === 'string' ? b.current : '', next: typeof b.next === 'string' ? b.next : '' });
+            userCache.delete(user.id);
+            return send(res, 200, { ok: true, ...tokenIfAsked(req, issueSession(user).token) }, { 'Set-Cookie': sessionCookieFor(req, user) });
         }
 
         // Single sign-on: /auth/<provider>/start → provider → /auth/<provider>/callback
@@ -285,7 +365,7 @@ export function createApp(opts: AppOptions): App {
             try {
                 const profile = await googleExchange(code, `${publicBase(req)}/auth/google/callback`, nonce!);
                 const r = await ssoSignIn(store, profile);
-                return finishSignIn(res, r.token, clear);
+                return finishSignIn(req, res, r.user, clear);
             } catch (e: any) { return signinError(res, String(e?.message || 'Google sign-in failed'), clear); }
         }
         // GitHub sends BOTH sign-ins and App installs back here (an App with "request user authorization
@@ -299,7 +379,7 @@ export function createApp(opts: AppOptions): App {
 
             if (installationId || setupAction) {
                 // ── App installation ──
-                const back = (msg: string, ok = false) => redirect(res, `/app?github=${ok ? 'connected' : 'error'}${ok ? '' : `&message=${encodeURIComponent(msg)}`}`, clear);
+                const back = (msg: string, ok = false) => redirect(res, `/app/connect?github=${ok ? 'connected' : 'error'}${ok ? '' : `&message=${encodeURIComponent(msg)}`}`, clear);
                 if (setupAction === 'request') return back('Your organization owner needs to approve the installation. Come back here once it is approved.');
                 // The flow must have been started from THIS browser by a signed-in workspace member: the
                 // signed state (from the query, or the cookie we set when it started) names the workspace.
@@ -332,7 +412,7 @@ export function createApp(opts: AppOptions): App {
             try {
                 const profile = await githubProfile(await githubUserToken(code, `${publicBase(req)}/auth/github/callback`));
                 const r = await ssoSignIn(store, profile);
-                return finishSignIn(res, r.token, clear);
+                return finishSignIn(req, res, r.user, clear);
             } catch (e: any) { return signinError(res, String(e?.message || 'GitHub sign-in failed'), clear); }
         }
 
@@ -352,14 +432,39 @@ export function createApp(opts: AppOptions): App {
         // ── /v1/tenants/:tid/... — the session's workspace must match the path ──────────────────────────
         if (seg[0] === 'v1' && seg[1] === 'tenants' && seg[2]) {
             const tid = seg[2];
-            // EventSource (SSE) can't set an Authorization header, so the stream route also accepts ?token=.
-            const claims: Claims | null = bearer(req.headers.authorization) || verifyUserToken(u.searchParams.get('token') || undefined);
-            if (!claims) return send(res, 401, { error: 'not authenticated' });
+            // The session cookie rides along on every same-origin request, including EventSource (SSE) — so
+            // no token ever needs to appear in a URL.
+            const auth = await authenticate(req, res);
+            if (auth === 'csrf') return send(res, 403, { error: 'missing request header' });
+            if (!auth) return send(res, 401, { error: 'not authenticated' });
+            const claims = auth.claims;
             if (claims.tid !== tid) return send(res, 403, { error: 'forbidden: this session does not have access to that workspace' });
             const ctx = ctxFor(tid);
             const sub = seg[3];
             const canAdmin = claims.role === 'owner' || claims.role === 'admin';
             const adminOnly = () => { if (!canAdmin) { send(res, 403, { error: 'only a workspace owner or admin can change this' }); return true; } return false; };
+
+            // Workspace ---------------------------------------------------------------------------------
+            if (m === 'POST' && sub === 'workspace') {
+                if (adminOnly()) return;
+                const name = str((await readJson(req)).name, 80);
+                if (name.length < 2) throw new BadRequest('workspace name is required');
+                return send(res, 200, { tenant: await store.updateTenant(tid, { name }) });
+            }
+            if (m === 'GET' && sub === 'users') {
+                return send(res, 200, { users: (await ctx.listUsers()).map((x) => ({ id: x.id, email: x.email, name: x.name, role: x.role, authProvider: x.authProvider || 'password', createdAt: x.createdAt })) });
+            }
+            // Usage, computed from the durable run records (not an in-memory meter).
+            if (m === 'GET' && sub === 'usage') {
+                const runs = await ctx.listRuns();
+                const since = Date.now() - 30 * 24 * 3600 * 1000;
+                const recent = runs.filter((r) => Date.parse(r.createdAt) >= since);
+                const sum = (rs: typeof runs) => rs.reduce((n, r) => n + (r.costTokens || 0), 0);
+                return send(res, 200, {
+                    allTime: { runs: runs.length, tokens: sum(runs) },
+                    last30Days: { runs: recent.length, tokens: sum(recent), pullRequests: recent.filter((r) => /^https:/.test(r.prUrl || '')).length, failed: recent.filter((r) => r.state === 'failed').length },
+                });
+            }
 
             if (m === 'POST' && sub === 'config') {
                 if (adminOnly()) return;
@@ -526,8 +631,15 @@ export function createApp(opts: AppOptions): App {
     return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns };
 }
 
+/** Browsers get the session as an HttpOnly cookie and never see the token. An API client that wants the
+ *  token itself (to send as Authorization: Bearer) asks for it with `X-Auth-Mode: token`. */
+function tokenIfAsked(req: http.IncomingMessage, token: string): { token?: string } {
+    return String(req.headers['x-auth-mode'] || '').toLowerCase() === 'token' ? { token } : {};
+}
+
 /** Never send a password hash to a browser. */
-function publicUser<T extends { passwordHash?: string }>(u: T): Omit<T, 'passwordHash'> {
-    const { passwordHash: _omit, ...rest } = u;
-    return rest;
+function publicUser<T extends { passwordHash?: string }>(u: T): Omit<T, 'passwordHash'> & { hasPassword: boolean } {
+    const { passwordHash, ...rest } = u;
+    delete (rest as any).sessionVersion;
+    return { ...rest, hasPassword: !!passwordHash };   // the UI needs to know whether to ask for the current one
 }

@@ -8,10 +8,11 @@ export const readBody = async (req: http.IncomingMessage): Promise<string> => { 
 
 export interface FakeIdp {
     port: number; close(): void;
-    google: { email: string; verified: boolean; aud?: string; nonce?: string };
-    github: { login: string; emails: Array<{ email: string; primary: boolean; verified: boolean }>; installations: number[] };
+    google: { email: string; verified: boolean; aud?: string; nonce?: string; given?: string; family?: string; name?: string };
+    github: { name?: string | null; login: string; emails: Array<{ email: string; primary: boolean; verified: boolean }>; installations: number[]; readOnlyRepos?: string[]; orgRole?: 'admin' | 'member' | null; membersCanCreate?: boolean };
     app: { installations: Record<number, { account: string; repos: Array<{ full_name: string; default_branch: string }> }> };
     tokenRequests: Array<{ installationId: number; body: any }>;
+    createdRepos: any[]; denyRepoCreate: boolean;
     lastGoogleNonce?: string;
     appCallback?: string;      // where the fake 'install the app' page sends the browser back to
 }
@@ -21,7 +22,7 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         google: { email: 'ada@example.test', verified: true },
         github: { login: 'ada', emails: [{ email: 'ada@example.test', primary: true, verified: true }], installations: [4242] },
         app: { installations: { 4242: { account: 'acme', repos: [{ full_name: 'acme/app', default_branch: 'trunk' }, { full_name: 'acme/site', default_branch: 'main' }] } } },
-        tokenRequests: [],
+        tokenRequests: [], createdRepos: [], denyRepoCreate: false,
     };
     const json = (res: http.ServerResponse, code: number, o: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     const srv = http.createServer(async (req, res) => {
@@ -32,13 +33,23 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         if (p === '/login/oauth/authorize') return bounce(u.searchParams.get('redirect_uri')!, { code: 'ok', state: u.searchParams.get('state') || '' });
         if (/^\/apps\/[^/]+\/installations\/new$/.test(p) && st.appCallback) return bounce(st.appCallback, { code: 'ok', installation_id: String(st.github.installations[0]), setup_action: 'install', state: u.searchParams.get('state') || '' });
         if (p === '/google/token') {
-            const claims = { iss: 'https://accounts.google.com', aud: st.google.aud || 'google-client', exp: Math.floor(Date.now() / 1000) + 300, email: st.google.email, email_verified: st.google.verified, name: 'Ada L', nonce: st.google.nonce ?? st.lastGoogleNonce };
+            const claims = { iss: 'https://accounts.google.com', aud: st.google.aud || 'google-client', exp: Math.floor(Date.now() / 1000) + 300, email: st.google.email, email_verified: st.google.verified, name: st.google.name || 'Ada L', ...(st.google.given ? { given_name: st.google.given, family_name: st.google.family } : {}), nonce: st.google.nonce ?? st.lastGoogleNonce };
             return json(res, 200, { id_token: `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.y` });
         }
         if (p === '/login/oauth/access_token') return json(res, 200, JSON.parse(raw).code === 'bad' ? { error: 'bad_verification_code' } : { access_token: 'ghu_usertoken' });
-        if (p === '/user') return json(res, 200, { login: st.github.login, name: 'Ada L', id: 1 });
+        if (p === '/user') return json(res, 200, { login: st.github.login, name: st.github.name === undefined ? 'Ada L' : st.github.name, id: 1 });
         if (p === '/user/emails') return json(res, 200, st.github.emails);
+        const mem = /^\/user\/memberships\/orgs\/([^/]+)$/.exec(p);
+        if (mem) { const role = st.github.orgRole === undefined ? 'admin' : st.github.orgRole; return role && mem[1] !== st.github.login ? json(res, 200, { state: 'active', role, organization: { login: mem[1] } }) : json(res, 404, { message: 'Not Found' }); }
+        const og = /^\/orgs\/([^/]+)$/.exec(p);
+        if (og && req.method === 'GET') return json(res, 200, { login: og[1], type: 'Organization', ...(st.github.membersCanCreate === undefined ? {} : { members_can_create_repositories: st.github.membersCanCreate, members_can_create_private_repositories: st.github.membersCanCreate, members_can_create_public_repositories: false }) });
         if (p === '/user/installations') return json(res, 200, { installations: st.github.installations.map((id) => ({ id })) });
+        const ur = /^\/user\/installations\/(\d+)\/repositories$/.exec(p);
+        if (ur) {   // what the signed-in GitHub user can do on each repository of that installation
+            if (!st.github.installations.includes(Number(ur[1]))) return json(res, 404, {});
+            const ro = new Set(st.github.readOnlyRepos || []);
+            return json(res, 200, { repositories: (st.app.installations[Number(ur[1])]?.repos || []).map((r: any) => ({ full_name: r.full_name, permissions: { pull: true, push: !ro.has(r.full_name), admin: false } })) });
+        }
         const inst = /^\/app\/installations\/(\d+)$/.exec(p);
         if (inst) { const i = st.app.installations[Number(inst[1])]; return i ? json(res, 200, { id: Number(inst[1]), account: { login: i.account } }) : json(res, 404, {}); }
         const tok = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(p);
@@ -46,6 +57,14 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         if (p === '/installation/repositories') {
             const id = Number(/ghs_installation_(\d+)_/.exec(String(req.headers.authorization))?.[1]);
             return json(res, 200, { repositories: st.app.installations[id]?.repos || [] });
+        }
+        const mk = /^\/orgs\/([^/]+)\/repos$/.exec(p) || (p === '/user/repos' ? ['', st.github.login] : null);
+        if (mk && req.method === 'POST') {
+            const b = JSON.parse(raw || '{}');
+            if (st.denyRepoCreate) return json(res, 403, { message: 'Resource not accessible by integration' });
+            if (!/^[A-Za-z0-9._-]+$/.test(b.name || '')) return json(res, 422, { message: 'Repository creation failed.', errors: [{ message: 'name is invalid' }] });
+            st.createdRepos.push({ owner: mk[1], ...b });
+            return json(res, 201, { full_name: `${mk[1]}/${b.name}`, default_branch: 'main', private: !!b.private, html_url: `https://github.com/${mk[1]}/${b.name}` });
         }
         json(res, 404, { error: `fake idp: no route ${p}` });
     });

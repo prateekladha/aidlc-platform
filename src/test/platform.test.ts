@@ -21,6 +21,16 @@ import { K8sJobSandboxProvider, FallbackSandboxProvider, SandboxStartError, k8sN
 import type { SandboxSpec } from '../sandbox/provider';
 import { PLATFORM_DEFAULTS } from '../tenancy/config';
 import { setting, clearSettingsCache } from '../config/secrets';
+import { execSync, execFile } from 'node:child_process';
+import { withPreviewServer } from '../engine/tools/aidlc/contracts';
+import { setArtifactSink } from '../engine/orchestrator/artifacts';
+import { makeLocalAidlcPorts } from '../engine/orchestrator/ports.local';
+import { InMemoryWorkItemStore } from '../engine/orchestrator/workItemStore.memory';
+import { sandboxWriteFile, sandboxRun } from '../engine/tools/aidlc/contracts';
+import { commitAndPushBranch, restoreWorktree, prepareStartBranch, referenceFrom } from '../runs/engine.aidlc.local';
+import { syncVectors, semanticPaths, CONTEXT_VEC_DOC } from '../context/embed';
+import { retrieve } from '../context/spine';
+import { RazorpayBilling } from '../billing/razorpay';
 import { startFakeIdp, listen, readBody as body, type FakeIdp } from './fakes';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -45,6 +55,7 @@ function harness(): Promise<Harness> {
             AIDLC_GITHUB_WEBHOOK_SECRET: 'whsec-test',
             GITHUB_WEB_URL: `http://127.0.0.1:${idp.port}`, GITHUB_API_URL: `http://127.0.0.1:${idp.port}`,
             AIDLC_FAKE_STEP_MS: '40',
+            AIDLC_INDEX_ON_CONNECT: '0',   // tests ask for an index explicitly instead of one sandbox per connected repository
             AIDLC_SANDBOX_BASE: fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-test-sbx-')),
             // A platform secret that must NEVER reach a run:
             ORACLE_PASSWORD: 'platform-db-password-DO-NOT-LEAK',
@@ -84,7 +95,16 @@ async function connectTokenRepo(h: Harness, w: { token: string; tid: string }, f
     assert.strictEqual(repo.status, 201, repo.text);
     return repo.json as { id: string };
 }
+/** Wait until no step is running for the work item, then return its console view. */
+async function settled(h: Harness, w: { token: string; tid: string }, wid: string): Promise<any> {
+    return until(async () => {
+        const r = await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: w.token });
+        return r.status === 200 && r.json.status !== 'running' && r.json.status !== 'queued' && r.json.runs.length ? r.json : null;
+    }, 30_000, 'the step to finish');
+}
+/** One unattended step: PRD and PR gates are auto-approved, so the run goes straight to the opened PR. */
 async function runToEnd(h: Harness, w: { token: string; tid: string }, repoId: string, rawRequest = 'Add a health-check endpoint with a regression test') {
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { autoApproveStages: ['prd', 'deploy'] } });
     const sub = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items`, { token: w.token, body: { repoId, rawRequest } });
     assert.strictEqual(sub.status, 202, sub.text);
     const run = await until(async () => {
@@ -167,6 +187,19 @@ it('sandbox(process): a run executes in a separate process and reports back in o
     assert.deepStrictEqual(fs.readdirSync(process.env.AIDLC_SANDBOX_BASE!), [], 'the run\'s work dir is wiped');
 });
 
+it('events: the stream can resume after a known event, so a page never has to replay a run', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const { run, events } = await runToEnd(h, w, repo.id);
+    const last = events[events.length - 1].seq;
+    const read = async (q: string): Promise<number[]> => {
+        const r = await fetch(`${h.base}/v1/tenants/${w.tid}/runs/${run.id}/events?stream=1${q}`, { headers: { Authorization: `Bearer ${w.token}` } });
+        const text = await r.text();   // the server closes the stream once the run's final event is sent
+        return [...text.matchAll(/^data: (.*)$/gm)].map((m) => JSON.parse(m[1]).seq);
+    };
+    assert.deepStrictEqual(await read(''), events.map((e) => e.seq), 'no cursor → the whole trail');
+    assert.deepStrictEqual(await read(`&after=${last - 2}`), [last - 1, last], 'with a cursor → only what is newer');
+});
+
 it('sandbox(process): the run\'s environment carries no platform secrets', async () => {
     const env = scrubbedEnv('/tmp/x', '/tmp/x/job.json', { PATH: '/bin', MASTER_KEK: 'k', ORACLE_PASSWORD: 'p', RAZORPAY_KEY_SECRET: 'r', AIDLC_GITHUB_APP_KEY: 'pem', AIDLC_OPENAI_COMPAT_API_KEY: 'sk', GITHUB_TOKEN: 't', AIDLC_MODEL_MAX_TOKENS: '9' });
     for (const k of ['MASTER_KEK', 'ORACLE_PASSWORD', 'RAZORPAY_KEY_SECRET', 'AIDLC_GITHUB_APP_KEY', 'AIDLC_OPENAI_COMPAT_API_KEY', 'GITHUB_TOKEN']) assert.ok(!(k in env), `${k} is dropped`);
@@ -191,7 +224,7 @@ it('sandbox(process): a failing run ends failed with the reason; a hung run is k
         const spec: SandboxSpec = { tenantId: w.tid, runId: 'run_deadline', repoFullName: 'acme/app', branch: 'main', cloneToken: '', secrets: {}, egressAllowlist: [], timeoutMs: 1200 };
         const sbx = await prov.create(spec);
         const t0 = Date.now();
-        await assert.rejects(sbx.runJob!({ runId: 'run_deadline', tenantId: w.tid, engine: 'fake', config: PLATFORM_DEFAULTS, secrets: {}, workItem: { title: 't', rawRequest: 'r', createdBy: 'u' }, repo: { fullName: 'acme/app', defaultBranch: 'main' } }, () => undefined), /limit and was stopped/);
+        await assert.rejects(sbx.runJob!({ runId: 'run_deadline', tenantId: w.tid, engine: 'fake', action: { type: 'start' }, autoApproveStages: ['prd', 'deploy'], config: PLATFORM_DEFAULTS, secrets: {}, workItem: { title: 't', rawRequest: 'r', createdBy: 'u' }, repo: { fullName: 'acme/app', defaultBranch: 'main' } }, () => undefined), /limit and was stopped/);
         assert.ok(Date.now() - t0 < 4000, 'stopped at the deadline, not at the end of the work');
         await sbx.destroy();
     } finally { process.env.AIDLC_FAKE_STEP_MS = prev; }
@@ -494,9 +527,39 @@ it('github app: a forged installation_id cannot attach someone else\'s installat
     for (const w of [attacker, other]) assert.deepStrictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/github`, { token: w.token })).json.installations, []);
 });
 
+it('github app: seeing an installation is not enough — a workspace can only connect repositories its connecting user can push to', async () => {
+    const h = await harness();
+    h.idp.app.installations[9191] = { account: 'bigorg', repos: [{ full_name: 'bigorg/payments', default_branch: 'main' }, { full_name: 'bigorg/docs', default_branch: 'main' }] };
+    h.idp.github.installations.push(9191);
+    const attach = async (w: { token: string; tid: string }) => { const { cookie } = await startInstall(h, w); return call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=9191&setup_action=install', { cookie }); };
+    try {
+        // A contractor with read access to both repositories: they can SEE the installation, and nothing more.
+        h.idp.github.readOnlyRepos = ['bigorg/payments', 'bigorg/docs'];
+        const outsider = await newWorkspace(h, 'Contractor');
+        const refused = await attach(outsider);
+        assert.match(decodeURIComponent(refused.headers.get('location') || ''), /cannot push to any repository in that installation/);
+        assert.deepStrictEqual((await call(h.base, 'GET', `/v1/tenants/${outsider.tid}/github`, { token: outsider.token })).json.installations, [], 'nothing was attached');
+        // Someone who can push to docs but only read payments: docs is theirs to connect, payments is not.
+        h.idp.github.readOnlyRepos = ['bigorg/payments'];
+        const w = await newWorkspace(h, 'DocsTeam');
+        assert.match((await attach(w)).headers.get('location') || '', /github=connected/);
+        const inst = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/github`, { token: w.token })).json.installations[0];
+        const offered = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/github/repos?installationId=${inst.id}`, { token: w.token })).json.repos.map((r: any) => r.fullName);
+        assert.deepStrictEqual(offered, ['bigorg/docs'], 'only what they can push to is offered');
+        const add = (fullName: string) => call(h.base, 'POST', `/v1/tenants/${w.tid}/repos`, { token: w.token, body: { installationId: inst.id, fullName } });
+        const denied = await add('bigorg/payments');
+        assert.strictEqual(denied.status, 400); assert.match(denied.json.error, /cannot push to that repository/);
+        assert.strictEqual((await add('bigorg/docs')).status, 201);
+        // When their access on GitHub grows, reconnecting picks it up.
+        h.idp.github.readOnlyRepos = [];
+        await attach(w);
+        assert.strictEqual((await add('bigorg/payments')).status, 201);
+    } finally { h.idp.github.readOnlyRepos = []; h.idp.github.installations = h.idp.github.installations.filter((x) => x !== 9191); }
+});
+
 it('github app: webhook requires a valid signature; an uninstall removes the connection', async () => {
     const h = await harness(); const w = await newWorkspace(h);
-    h.idp.app.installations[5151] = { account: 'gone-org', repos: [] }; h.idp.github.installations.push(5151);
+    h.idp.app.installations[5151] = { account: 'gone-org', repos: [{ full_name: 'gone-org/app', default_branch: 'main' }] }; h.idp.github.installations.push(5151);
     const { cookie } = await startInstall(h, w);
     await call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=5151&setup_action=install', { cookie });
     assert.strictEqual((await h.store.listInstallations(w.tid)).length, 1);
@@ -508,6 +571,1217 @@ it('github app: webhook requires a valid signature; an uninstall removes the con
     assert.strictEqual((await h.store.listInstallations(w.tid)).length, 1, 'an unsigned webhook changed nothing');
     assert.strictEqual((await call(h.base, 'POST', '/webhooks/github', { raw: payload, headers: { ...hdr, 'X-Hub-Signature-256': sig } })).status, 200);
     assert.strictEqual((await h.store.listInstallations(w.tid)).length, 0);
+});
+
+// ── human gates, conversation, revise, deferral — across fresh sandboxes ────────────────────────────────
+async function submit(h: Harness, w: { token: string; tid: string }, repoId: string, rawRequest: string): Promise<string> {
+    const r = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items`, { token: w.token, body: { repoId, rawRequest } });
+    assert.strictEqual(r.status, 202, r.text); return r.json.workItemId;
+}
+async function act(h: Harness, w: { token: string; tid: string }, wid: string, verb: string, body: unknown): Promise<any> {
+    const r = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/${verb}`, { token: w.token, body });
+    assert.strictEqual(r.status, 202, `${verb}: ${r.text}`);
+    await sleep(150);
+    return settled(h, w, wid);
+}
+
+it('gates: the pipeline HOLDS at each human gate and resumes in a fresh sandbox when someone decides', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    // Step 1 stops at the PRD gate — Dev has NOT run.
+    let v = await settled(h, w, wid);
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'prd_approval'); assert.strictEqual(v.stage, 'prd');
+    assert.ok(v.engine.prd.acceptanceCriteria.length >= 2, 'the PRD is there to review'); assert.strictEqual(v.engine.dev, undefined, 'nothing was built before approval');
+    assert.deepStrictEqual(v.path, ['triage', 'prd', 'dev', 'testing', 'deploy']); assert.strictEqual(v.runs.length, 1); assert.strictEqual(v.canDecide, true);
+    assert.deepStrictEqual(fs.readdirSync(process.env.AIDLC_SANDBOX_BASE!), [], 'the step\'s sandbox is gone while the gate waits');
+    // Approve → a NEW step picks the saved work item up and runs Dev → Testing → the PR gate.
+    v = await act(h, w, wid, 'gate', { decision: 'approve', note: 'scope is right' });
+    assert.strictEqual(v.gate.kind, 'pr_approval'); assert.strictEqual(v.engine.prd.approvedBy, w.email); assert.strictEqual(v.runs.length, 2);
+    assert.match(v.engine.dev.diff, /\+def health\(\) -> dict:/); assert.strictEqual(v.engine.tests.verdict, 'green'); assert.match(v.prUrl, /\/pull\/1$/, 'a draft PR is open for review at the PR gate, as in the real engine');
+    // Approve the PR gate → the PR opens and the pipeline holds for the human MERGE.
+    v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'merge_confirmation'); assert.strictEqual(v.prUrl, 'https://github.com/acme/app/pull/1'); assert.strictEqual(v.status, 'awaiting_gate');
+    v = await act(h, w, wid, 'gate', { decision: 'reject' });   // "not merged yet" — it must keep holding, not fail
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'merge_confirmation');
+    v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.status, 'done'); assert.strictEqual(v.gate, null); assert.strictEqual(v.engine.deploy.mergedBy, w.email);
+    assert.strictEqual(v.costTokens, 48213, 'cost adds up across the steps');
+    // One trail across all five steps, with a single gapless cursor; and it can be read from any point.
+    const ev = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}/events`, { token: w.token })).json;
+    assert.deepStrictEqual(ev.events.map((e: any) => e.n), ev.events.map((_: any, i: number) => i)); assert.strictEqual(ev.active, false);
+    assert.strictEqual(ev.events.filter((e: any) => e.type === 'run.started').length, 5);
+    assert.ok(!ev.events.some((e: any) => e.type === 'engine.checkpoint'), 'state checkpoints are not part of the history');
+    const tail = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}/events?after=${ev.last - 3}`, { token: w.token })).json.events;
+    assert.deepStrictEqual(tail.map((e: any) => e.n), [ev.last - 2, ev.last - 1, ev.last]);
+    // Nothing more to decide.
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: w.token, body: { decision: 'approve' } })).status, 400);
+    // Every human decision is on the append-only audit trail, newest first.
+    const audit = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: w.token })).json.entries.filter((e: any) => e.target === wid);
+    assert.deepStrictEqual(audit.map((e: any) => e.action).reverse(), ['workitem.submitted', 'workitem.gate', 'workitem.gate', 'workitem.gate', 'workitem.gate']);
+    assert.deepStrictEqual(audit.map((e: any) => e.detail.gate).reverse().slice(1), ['prd_approval', 'pr_approval', 'merge_confirmation', 'merge_confirmation']);
+    assert.ok(audit.every((e: any) => e.actor === w.email));
+});
+
+it('gates: rejecting a PRD stops the work item; a message re-opens the stage with the new instruction', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    await settled(h, w, wid);
+    let v = await act(h, w, wid, 'gate', { decision: 'reject', note: 'wrong scope' });
+    assert.strictEqual(v.status, 'failed'); assert.strictEqual(v.engine.dev, undefined);
+    v = await act(h, w, wid, 'message', { text: 'Also return the build version in the response.' });
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'prd_approval');
+    assert.strictEqual(v.engine.conversation[0].text, 'Also return the build version in the response.'); assert.strictEqual(v.engine.conversation[0].stage, 'prd');
+    assert.ok(v.engine.requirements.some((r: any) => r.source === 'conversation' && /build version/.test(r.text)), 'the message became a tracked requirement');
+    assert.ok(v.engine.prd.acceptanceCriteria.some((c: string) => /build version/.test(c)), 'and the PRD was redrafted with it');
+});
+
+it('questions: the pipeline can ask, wait for the answer, and carry on', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a health endpoint [ask:prd] with a regression test');
+    let v = await settled(h, w, wid);
+    assert.strictEqual(v.status, 'awaiting_input'); assert.strictEqual(v.engine.questions[0].questions.length, 2); assert.strictEqual(v.engine.prd, undefined);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: w.token, body: { decision: 'approve' } })).status, 400, 'there is no gate to approve while it is asking');
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/answer`, { token: w.token, body: { answers: [] } })).status, 400);
+    v = await act(h, w, wid, 'answer', { answers: ['Keep it public.', 'No, there is none.'] });
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'prd_approval');
+    assert.deepStrictEqual(v.engine.questions[0].answers, ['Keep it public.', 'No, there is none.']); assert.strictEqual(v.engine.questions[0].answeredBy, w.email);
+});
+
+it('coverage gate: unmet requirements hold the run until they are covered or a human defers them (audited)', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a health endpoint [hold:dev] with a regression test');
+    await settled(h, w, wid);
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'coverage_review'); assert.strictEqual(v.stage, 'dev'); assert.deepStrictEqual(v.engine.coverage.dev.unmet, ['R2', 'R3']);
+    assert.strictEqual(v.engine.tests, undefined, 'testing does not start on work that did not cover its requirements');
+    // A member cannot waive a must-have requirement.
+    const member = await h.store.createUser({ tenantId: w.tid, email: `dev${Date.now()}@ws.test`, role: 'member' });
+    const memberTok = signToken({ sub: member.id, tid: w.tid, role: 'member', ver: 0 });
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: memberTok, body: { reqId: 'R2', reason: 'not needed for this release' } })).status, 403);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: w.token, body: { reqId: 'R9', reason: 'not needed for this release' } })).status, 400);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: w.token, body: { reqId: 'R2', reason: '' } })).status, 400, 'a deferral needs a reason');
+    v = await act(h, w, wid, 'defer', { reqId: 'R2', reason: 'route style is being reworked separately' });
+    assert.strictEqual(v.gate.kind, 'coverage_review', 'one deferral is not enough while R3 is still unmet'); assert.deepStrictEqual(v.engine.coverage.dev.unmet, ['R3']);
+    v = await act(h, w, wid, 'defer', { reqId: 'R3', reason: 'test will follow in the next change' });
+    assert.strictEqual(v.gate.kind, 'pr_approval', 'with every unmet must-have deferred, the pipeline moves on'); assert.strictEqual(v.engine.tests.verdict, 'green');
+    assert.strictEqual(v.engine.requirements.find((r: any) => r.id === 'R3').deferral.approvedBy, w.email);
+});
+
+it('revise: an earlier stage can be changed and everything downstream re-runs', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    await settled(h, w, wid);
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'pr_approval');
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/revise`, { token: w.token, body: { stage: 'analytics', text: 'x' } })).status, 400, 'a stage that never ran cannot be revised');
+    v = await act(h, w, wid, 'revise', { stage: 'prd', text: 'Require an API key on the endpoint.' });
+    assert.strictEqual(v.gate.kind, 'prd_approval', 'the PRD is re-drafted and gated again');
+    assert.ok(v.engine.prd.acceptanceCriteria.some((c: string) => /API key/.test(c)));
+    assert.strictEqual(v.engine.conversation.at(-1).stage, 'prd');
+    v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'pr_approval', 'Dev and Testing ran again on the revised PRD'); assert.strictEqual(v.runs.length, 4);
+});
+
+it('gates: role checks, one step at a time, and no reaching into another workspace', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const member = await h.store.createUser({ tenantId: w.tid, email: `pm${Date.now()}@ws.test`, role: 'member' });
+    const m = { token: signToken({ sub: member.id, tid: w.tid, role: 'member', ver: 0 }), tid: w.tid };
+    const prev = process.env.AIDLC_FAKE_STEP_MS; process.env.AIDLC_FAKE_STEP_MS = '400';
+    try {
+        const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+        // While the first step is still running, nobody can act on it.
+        assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: w.token })).json.status, 'running');
+        await until(async () => (await h.store.docGet(w.tid, 'engine', wid)) as any, 10_000, 'the first checkpoint');
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/message`, { token: w.token, body: { text: 'hello there' } })).status, 409);
+        await settled(h, w, wid);
+        // A member (say, the PM) may approve the PRD…
+        let v = await act(h, m, wid, 'gate', { decision: 'approve' });
+        assert.strictEqual(v.gate.kind, 'pr_approval'); assert.strictEqual(v.canDecide, false, 'the member is told they cannot decide this one');
+        // …but opening the pull request needs an owner or admin by default.
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: m.token, body: { decision: 'approve' } })).status, 403);
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: w.token, body: { decision: 'maybe' } })).status, 400);
+        // Self-approval is blocked: the owner submitted this, and there IS someone else to ask now.
+        const self = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: w.token, body: { decision: 'approve' } });
+        assert.strictEqual(self.status, 403); assert.match(self.json.error, /someone else must approve/);
+        const lead = await h.store.createUser({ tenantId: w.tid, email: `lead${Date.now()}@ws.test`, role: 'admin' });
+        const l = { token: signToken({ sub: lead.id, tid: w.tid, role: 'admin', ver: 0 }), tid: w.tid };
+        v = await act(h, l, wid, 'gate', { decision: 'approve' });
+        assert.strictEqual(v.gate.kind, 'merge_confirmation'); assert.strictEqual(v.engine.deploy.approvedBy, lead.email);
+        // Another workspace cannot see or act on it, even knowing the id.
+        const other = await newWorkspace(h, 'Other');
+        assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${other.tid}/work-items/${wid}`, { token: other.token })).status, 404);
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${other.tid}/work-items/${wid}/gate`, { token: other.token, body: { decision: 'approve' } })).status, 404);
+        assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: other.token })).status, 403);
+        // Governance is an owner/admin setting, and it is audited.
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: m.token, body: { autoApproveStages: ['prd'] } })).status, 403);
+        const g = await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { autoApproveStages: ['prd', 'nonsense'], adminOnlyGates: ['pr_approval'] } });
+        assert.deepStrictEqual(g.json.governance, { autoApproveStages: ['prd'], adminOnlyGates: ['pr_approval'], gateGroups: {}, lifecyclePackage: 'full', blockSelfApproval: true, approvalsRequired: 1, autoFixCi: false });
+        assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: m.token })).status, 403);
+    } finally { process.env.AIDLC_FAKE_STEP_MS = prev; }
+});
+
+it('approvals: a deploy gate can require two different approvers before anything happens', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const mk = async (role: 'admin' | 'member') => { const u = await h.store.createUser({ tenantId: w.tid, email: `${role}${Date.now()}${Math.random().toString(36).slice(2, 5)}@ws.test`, role }); return { u, token: signToken({ sub: u.id, tid: w.tid, role, ver: 0 }), tid: w.tid }; };
+    const a1 = await mk('admin'), a2 = await mk('admin');
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { approvalsRequired: 2 } });
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    await settled(h, w, wid);
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });   // PRD gate: not restricted, one approval, the author may approve
+    assert.strictEqual(v.gate.kind, 'pr_approval'); assert.deepStrictEqual(v.approvals, { need: 2, have: [] });
+    const first = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: a1.token, body: { decision: 'approve' } });
+    assert.strictEqual(first.status, 200); assert.strictEqual(first.json.pending, 1);
+    v = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: w.token })).json;
+    assert.strictEqual(v.gate.kind, 'pr_approval', 'one approval is not enough — nothing ran'); assert.strictEqual(v.runs.length, 2); assert.deepStrictEqual(v.approvals.have, [a1.u.email]);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: a1.token, body: { decision: 'approve' } })).status, 400, 'the same person cannot count twice');
+    v = await act(h, a2, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'merge_confirmation', 'the second approver releases it');
+    const trail = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: w.token })).json.entries.filter((e: any) => e.target === wid && e.detail.gate === 'pr_approval');
+    assert.deepStrictEqual(trail.map((e: any) => e.actor).reverse(), [a1.u.email, a2.u.email]);
+});
+
+it('rules: a rule saved once is applied to every later run; removing it stops that', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const add = await call(h.base, 'POST', `/v1/tenants/${w.tid}/rules`, { token: w.token, body: { text: 'Every new endpoint must have a rate limit.' } });
+    assert.strictEqual(add.status, 201);
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/rules`, { token: w.token, body: { text: 'Never log request bodies.' } });
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/rules`, { token: w.token, body: { text: 'x' } })).status, 400);
+    let v = await settled(h, w, await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test'));
+    assert.deepStrictEqual(v.engine.rulesApplied, ['Every new endpoint must have a rate limit.', 'Never log request bodies.'], 'both rules reached the run, oldest first');
+    assert.ok(v.engine.prd.acceptanceCriteria.some((c: string) => /rate limit/.test(c)));
+    await call(h.base, 'DELETE', `/v1/tenants/${w.tid}/rules/${encodeURIComponent(add.json.rule.id)}`, { token: w.token });
+    assert.deepStrictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/rules`, { token: w.token })).json.rules.map((r: any) => r.text), ['Never log request bodies.']);
+    await act(h, w, v.workItem.id, 'gate', { decision: 'reject' });
+    v = await settled(h, w, await submit(h, w, repo.id, 'Add a GET /api/version endpoint with a regression test'));
+    assert.deepStrictEqual(v.engine.rulesApplied, ['Never log request bodies.']);
+    // Another workspace's rules never leak in.
+    const other = await newWorkspace(h, 'Other'); const orepo = await connectTokenRepo(h, other);
+    assert.deepStrictEqual((await settled(h, other, await submit(h, other, orepo.id, 'Add a GET /api/health endpoint with a regression test'))).engine.rulesApplied, []);
+});
+
+it('api keys: start and follow a run from CI with a workspace key; the key is hashed, scoped and revocable', async () => {
+    const h = await harness(); const w = await newWorkspace(h); await connectTokenRepo(h, w, 'acme/checkout');
+    const made = await call(h.base, 'POST', `/v1/tenants/${w.tid}/api-keys`, { token: w.token, body: { name: 'github-actions' } });
+    assert.strictEqual(made.status, 201); const key: string = made.json.token;
+    assert.match(key, /^ak\./); assert.strictEqual(made.json.key.hash, undefined);
+    const stored: any = await h.store.docGet(w.tid, 'apikeys', made.json.key.id);
+    assert.ok(!JSON.stringify(stored).includes(key.split('.')[3]), 'only a hash of the secret is stored');
+    assert.deepStrictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/api-keys`, { token: w.token })).json.keys.map((k: any) => [k.name, k.last4]), [['github-actions', key.slice(-4)]]);
+    // Start a run with the key (no session, no CSRF header).
+    assert.strictEqual((await call(h.base, 'POST', '/v1/runs', { body: { intent: 'Fix the failing refresh-token test in CI' } })).status, 401);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/runs', { token: key, body: { intent: 'short' } })).status, 400);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/runs', { token: key, body: { intent: 'Fix the failing refresh-token test in CI', repo: 'acme/not-connected' } })).status, 400);
+    const run = await call(h.base, 'POST', '/v1/runs', { token: key, body: { intent: 'Fix the failing refresh-token test in CI', repo: 'checkout', source: 'ci' } });
+    assert.strictEqual(run.status, 201); assert.strictEqual(run.json.repo, 'acme/checkout'); assert.match(run.json.url, /\/app\/work\/wi_/);
+    const got = await until(async () => { const r = await call(h.base, 'GET', `/v1/runs/${run.json.id}`, { token: key }); return r.json.status === 'awaiting_gate' ? r.json : null; }, 20_000, 'the run to reach its gate');
+    assert.strictEqual(got.gate.kind, 'prd_approval');
+    // A key is a member: it can approve an unrestricted gate, not a restricted one, and cannot touch settings.
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: key, body: { autoApproveStages: ['deploy'] } })).status, 403);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/api-keys`, { token: key })).status, 403);
+    // It works only for its own workspace, a tampered secret fails, and revoking it is immediate.
+    const other = await newWorkspace(h, 'Other');
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${other.tid}/repos`, { token: key })).status, 403);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/runs/${run.json.id}`, { token: key.slice(0, -2) + 'zz' })).status, 401);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/runs/${run.json.id}`, { token: key.replace(w.tid, other.tid) })).status, 401);
+    await call(h.base, 'DELETE', `/v1/tenants/${w.tid}/api-keys/${made.json.key.id}`, { token: w.token });
+    assert.strictEqual((await call(h.base, 'GET', `/v1/runs/${run.json.id}`, { token: key })).status, 401);
+});
+
+// ── everything that starts work from somewhere other than the console ────────────────────────────────────
+async function apiKey(h: Harness, w: { token: string; tid: string }, name = 'ci'): Promise<string> {
+    return (await call(h.base, 'POST', `/v1/tenants/${w.tid}/api-keys`, { token: w.token, body: { name } })).json.token;
+}
+async function items(h: Harness, w: { token: string; tid: string }): Promise<any[]> { return (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items`, { token: w.token })).json.items; }
+
+it('attachments: a reference file travels with the work item into every step, and cannot be served as a page', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const up = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/attachments`, { token: w.token, body });
+    assert.strictEqual((await up({ name: 'x.exe', mimeType: 'application/x-msdownload', dataBase64: 'AAAA' })).status, 400);
+    assert.strictEqual((await up({ name: 'big.txt', mimeType: 'text/plain', dataBase64: Buffer.alloc(2 * 1024 * 1024 + 10, 97).toString('base64') })).status, 400);
+    const spec = await up({ name: 'spec.md', mimeType: 'text/markdown', dataBase64: Buffer.from('# Health\nReturn {"status":"ok"}').toString('base64') });
+    assert.strictEqual(spec.status, 201); assert.ok(!('dataBase64' in spec.json));
+    const html = await up({ name: 'evil.html', mimeType: 'text/html', dataBase64: Buffer.from('<script>alert(1)</script>').toString('base64') });
+    const got = await call(h.base, 'GET', `/v1/tenants/${w.tid}/attachments/${html.json.id}`, { token: w.token });
+    assert.strictEqual(got.headers.get('content-type'), 'application/octet-stream'); assert.match(got.headers.get('content-disposition') || '', /^attachment/); assert.match(got.headers.get('content-security-policy') || '', /sandbox/);
+    const other = await newWorkspace(h, 'Other');
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${other.tid}/attachments/${spec.json.id}`, { token: other.token })).status, 404, 'another workspace cannot read it');
+    const r = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items`, { token: w.token, body: { repoId: repo.id, rawRequest: 'Add a GET /api/health endpoint with a regression test', attachmentIds: [spec.json.id, 'att_not_real_1'] } });
+    let v = await settled(h, w, r.json.workItemId);
+    assert.deepStrictEqual(v.engine.attachmentsSeen, ['spec.md'], 'the run received the file');
+    assert.deepStrictEqual(v.meta.attachments.map((a: any) => a.name), ['spec.md']); assert.strictEqual(v.meta.source, 'web');
+    const mock = await up({ name: 'mock.png', mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' });
+    await act(h, w, r.json.workItemId, 'message', { text: 'Match this mock.', attachmentIds: [mock.json.id] });
+    v = await settled(h, w, r.json.workItemId);
+    assert.deepStrictEqual(v.meta.attachments.map((a: any) => a.name), ['spec.md', 'mock.png'], 'a file added in conversation joins the work item');
+});
+
+it('start anywhere: bring your own PRD (no PRD gate) or your own code on a branch — and a member cannot use that to skip a restricted gate', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w, 'acme/entry');
+    const post = (body: Record<string, unknown>, token = w.token) => call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items`, { token, body: { repoId: repo.id, ...body } });
+    const gov = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/governance`, { token: w.token })).json;
+    assert.deepStrictEqual(gov.itemPackages.map((p: any) => p.id), ['design_to_production', 'code_to_production']);
+    assert.ok(!gov.packages.some((p: any) => p.id === 'code_to_production'), 'entry packages are per work item, never the workspace default');
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { lifecyclePackage: 'code_to_production' } });
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/governance`, { token: w.token })).json.governance.lifecyclePackage, 'full');
+    assert.strictEqual((await post({ rawRequest: 'Ship my branch please', lifecyclePackage: 'code_to_production' })).status, 400, 'needs a branch');
+    assert.strictEqual((await post({ rawRequest: 'Ship my branch please', lifecyclePackage: 'code_to_production', startBranch: 'feature/../../etc' })).status, 400);
+    assert.strictEqual((await post({ rawRequest: 'Build my PRD', lifecyclePackage: 'design_to_production' })).status, 400, 'needs the PRD itself');
+    assert.strictEqual((await post({ rawRequest: 'Add a health endpoint', startBranch: 'feature/x' })).status, 400, 'a branch needs the code package');
+    // Bring your code.
+    const code = await post({ rawRequest: 'Verify and ship the rate limiter', lifecyclePackage: 'code_to_production', startBranch: 'feature/rate-limit' });
+    assert.strictEqual(code.status, 202, code.text);
+    let v = await settled(h, w, code.json.workItemId);
+    assert.strictEqual(v.engine.startBranch, 'feature/rate-limit', 'the run was told which branch to build on');
+    assert.strictEqual(v.gate.kind, 'pr_approval', 'no PRD gate: it went straight through to the pull-request gate');
+    assert.strictEqual(v.workItem.rawRequest, 'Verify and ship the rate limiter', 'the request stays exactly what the human wrote');
+    assert.ok(v.engine.rulesApplied.some((r: string) => /^THE CHANGE IS ALREADY WRITTEN/.test(r)), 'the package instruction rides as guidance, not as requirements');
+    // Bring your PRD.
+    const prd = await post({ rawRequest: 'PRD: weekly P&L email. ' + 'WHEN the scheduler fires Monday 07:00, THE SYSTEM SHALL email each household its prior-week P&L. '.repeat(3), lifecyclePackage: 'design_to_production' });
+    v = await settled(h, w, prd.json.workItemId);
+    assert.strictEqual(v.gate.kind, 'pr_approval'); assert.strictEqual(v.engine.startBranch, null);
+    // An ordinary item in the same workspace still stops at its PRD gate.
+    v = await settled(h, w, (await post({ rawRequest: 'Add a GET /api/health endpoint with a regression test' })).json.workItemId);
+    assert.strictEqual(v.gate.kind, 'prd_approval');
+    // A member cannot skip a gate they are not allowed to approve.
+    const inv = await call(h.base, 'POST', `/v1/tenants/${w.tid}/users/invites`, { token: w.token, body: { email: `m${Date.now()}@entry.test` } });
+    const member = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-3' }, headers: { 'X-Auth-Mode': 'token' } })).json.token;
+    assert.strictEqual((await post({ rawRequest: 'Verify and ship the feature', lifecyclePackage: 'code_to_production', startBranch: 'feature/y' }, member)).status, 202, 'fine while the PRD gate is open to members');
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { adminOnlyGates: ['prd_approval', 'pr_approval', 'merge_confirmation'] } });
+    assert.strictEqual((await post({ rawRequest: 'Verify and ship it again', lifecyclePackage: 'code_to_production', startBranch: 'feature/z' }, member)).status, 403);
+});
+
+it('bring your code (real git): the run builds on the named branch; a missing branch is a clear error; attachments reach the brief', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-start-'));
+    const run = (cwd: string, c: string) => execSync(c, { cwd, stdio: 'pipe' }).toString().trim();
+    try {
+        const remote = path.join(root, 'remote.git'); fs.mkdirSync(remote); run(remote, 'git init -q --bare -b main');
+        const seed = path.join(root, 'seed'); run(root, `git clone -q "${remote}" seed`);
+        const commit = (msg: string) => run(seed, `git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m "${msg}"`);
+        fs.writeFileSync(path.join(seed, 'app.py'), 'v1\n'); commit('base'); run(seed, 'git push -q origin HEAD:main');
+        run(seed, 'git checkout -q -b feature/limiter'); fs.writeFileSync(path.join(seed, 'limiter.py'), 'def allow(): return True\n'); commit('limiter'); run(seed, 'git push -q origin feature/limiter');
+        // A run's sandbox: a clone that only has main checked out.
+        const repo = path.join(root, 'sandbox', 'repo'); fs.mkdirSync(path.dirname(repo)); run(root, `git clone -q --single-branch --branch main "${remote}" "${repo}"`);
+        assert.ok(!fs.existsSync(path.join(repo, 'limiter.py')));
+        const ref = await prepareStartBranch(repo, 'feature/limiter');
+        assert.strictEqual(ref, 'origin/feature/limiter');
+        run(repo, `git worktree add -q -b aidlc/sbx_1 "${path.join(root, 'wt')}" ${ref}`);   // exactly what the engine's sandbox does with its base
+        assert.ok(fs.existsSync(path.join(root, 'wt', 'limiter.py')), 'the work branch starts from the human\'s code');
+        assert.strictEqual(run(path.join(root, 'wt'), 'git rev-list --count origin/main..HEAD'), '1');
+        await assert.rejects(prepareStartBranch(repo, 'feature/nope'), /does not exist on the repository/);
+        await assert.rejects(prepareStartBranch(repo, 'x; rm -rf /'), /not a valid branch name/);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    // Attachments: text is inlined for every model; binaries go only to a model that can read them.
+    const files = [{ name: 'spec.md', mimeType: 'text/markdown', dataBase64: Buffer.from('# Spec\nReturn ok').toString('base64') }, { name: 'mock.png', mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' }];
+    const ref = referenceFrom(files, 'deepseek');
+    assert.match(ref, /--- spec\.md ---\n# Spec\nReturn ok/);
+    assert.match(ref, /mock\.png \(image\/png\) was attached\. If you can see it[\s\S]*do NOT guess its contents/, 'true whichever model a stage runs on');
+    assert.strictEqual(referenceFrom(files, 'anthropic'), ref, 'the wording does not depend on the default provider');
+    assert.strictEqual(referenceFrom([], 'anthropic'), '');
+});
+
+it('browser tests: a UI run stores its screenshot with the work item; only that workspace can open it', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w, 'acme/web');
+    const wid = await submit(h, w, repo.id, '[ui] Add a pricing banner to the landing page with a test');
+    await settled(h, w, wid);
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'pr_approval');
+    const events = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}/events`, { token: w.token })).json.events;
+    const of = (t: string) => events.filter((e: any) => e.type === `obs.${t}`).map((e: any) => e.payload.payload);
+    const shot = of('browser.screenshot')[0];
+    assert.match(shot.imageUrl, new RegExp(`^/v1/tenants/${w.tid}/artifacts/run_[^/]+_01_desktop-home\\.png$`));
+    assert.strictEqual(of('test.a11y')[0].top[0].id, 'image-alt'); assert.strictEqual(of('test.perf')[0].loadMs, 412);
+    const img = await fetch(h.base + shot.imageUrl, { headers: { Authorization: `Bearer ${w.token}` } });
+    assert.strictEqual(img.status, 200); assert.strictEqual(img.headers.get('content-type'), 'image/png'); assert.match(img.headers.get('content-security-policy') || '', /sandbox/);
+    assert.deepStrictEqual([...new Uint8Array(await img.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    const other = await newWorkspace(h, 'Other');
+    assert.strictEqual((await call(h.base, 'GET', shot.imageUrl.replace(w.tid, other.tid), { token: other.token })).status, 404);
+    assert.strictEqual((await call(h.base, 'GET', shot.imageUrl, { token: other.token })).status, 403);
+    // The upload door only opens for a live run, with that run's own token.
+    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/artifacts', { body: { name: 'x.png', contentType: 'image/png', dataBase64: 'AAAA' } })).status, 410);
+});
+
+it('preview server: started in the sandbox with ordinary commands, refused when it would test the wrong thing, and always stopped — tree and all', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-prev-'));
+    fs.writeFileSync(path.join(dir, 'index.html'), '<h1>ok</h1>');
+    const sandbox = { worktreeOf: (_id: string) => dir };
+    const freePort = async () => { const t = http.createServer(); const p2 = await listen(t); await new Promise((r) => t.close(r)); return p2; };
+    try {
+        const port = await freePort();
+        // "python -m http.server" and "npm run dev"-style commands were refused by the agent's one-shot command runner; they start here.
+        const seen = await withPreviewServer({ sandbox }, 'sbx', `python3 -m http.server ${port} --bind 127.0.0.1`, port, () => undefined, async (url) => (await fetch(url + '/index.html')).text());
+        assert.strictEqual(seen, '<h1>ok</h1>');
+        await assert.rejects(fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }), 'stopped afterwards');
+        const busy = http.createServer((_q, r) => r.end('other app')); const busyPort = await listen(busy);
+        assert.match(((await withPreviewServer({ sandbox }, 'sbx', 'sleep 30', busyPort, () => undefined, async () => 'ran')) as any).details, /already in use by something else/); busy.close();
+        assert.match(((await withPreviewServer({ sandbox }, 'sbx', 'echo boom; exit 3', await freePort(), () => undefined, async () => 'ran')) as any).details, /start command exited \(code 3\)[\s\S]*boom/);
+        assert.match(((await withPreviewServer({ sandbox }, 'sbx', 'sleep 1', 4173.5, () => undefined, async () => 'ran')) as any).details, /whole number/);
+        assert.match(((await withPreviewServer({ sandbox: {} }, 'sbx', 'sleep 1', 4173, () => undefined, async () => 'ran')) as any).details, /known working directory/);
+        // A launcher that forks (as npm/npx do): the whole tree is stopped, not just the shell.
+        const p3 = await freePort();
+        await withPreviewServer({ sandbox }, 'sbx', `(python3 -m http.server ${p3} --bind 127.0.0.1 & echo $! > child.pid; wait)`, p3, () => undefined, async () => 'ran');
+        const orphan = Number(fs.readFileSync(path.join(dir, 'child.pid'), 'utf8'));
+        await until(async () => { try { process.kill(orphan, 0); return false; } catch { return true; } }, 5000, 'the spawned server to be gone');
+        // A launcher that hands off to a background server and exits is still "up".
+        const p4 = await freePort();
+        assert.strictEqual(await withPreviewServer({ sandbox }, 'sbx', `python3 -m http.server ${p4} --bind 127.0.0.1 & sleep 0.2`, p4, () => undefined, async () => 'ran'), 'ran');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('browser tests (real Chromium): the app is started in the sandbox, filmed, and checked for accessibility and load time', async () => {
+    let chromium: any; try { chromium = require('playwright').chromium; const b = await chromium.launch(); await b.close(); } catch { console.log('      (skipped: no Chromium for Playwright on this machine)'); return; }
+    const { runBrowserSession } = require('../engine/orchestrator/ports.playwright');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-web-'));
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><html lang="en"><head><title>Shop</title></head><body><h1>Shop</h1><img src="logo.png"><a href="/pricing.html">Pricing</a></body></html>');
+    fs.writeFileSync(path.join(dir, 'pricing.html'), '<!doctype html><html lang="en"><head><title>Pricing</title></head><body><main><h1>Pricing</h1><p>Free.</p></main></body></html>');
+    fs.writeFileSync(path.join(dir, 'logo.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const sandbox = { worktreeOf: (_id: string) => dir };
+    const saved: Array<{ name: string; contentType: string; bytes: number }> = [];
+    setArtifactSink(async (a) => { saved.push({ name: a.name, contentType: a.contentType, bytes: a.data.length }); return { ref: a.name, url: `/v1/tenants/t/artifacts/${a.name}` }; });
+    const emitted: any[] = [];
+    try {
+        const report: any = await withPreviewServer({ sandbox }, 'sbx', `python3 -m http.server ${port} --bind 127.0.0.1`, port, (e) => emitted.push(e),
+            (previewUrl) => runBrowserSession({ workItemId: 'wi_1', previewUrl, viewports: ['desktop'], journeys: [{ name: 'home', path: '/' }, { name: 'pricing', path: '/pricing.html' }, { name: 'missing', path: '/nope.html' }], stage: 'testing' }, (e: any) => emitted.push(e)));
+        assert.strictEqual(report.available, true, report.details);
+        assert.strictEqual(report.passed, 2); assert.strictEqual(report.failed, 1, 'a 404 page is a failure, not a pass');
+        const by = (t: string) => emitted.filter((e) => e.type === t).map((e) => e.payload);
+        assert.deepStrictEqual(by('test.case').map((c) => `${c.name}:${c.status}`), ['desktop:home:passed', 'desktop:pricing:passed', 'desktop:missing:failed']);
+        const home = by('test.a11y').find((x) => x.journey === 'home');
+        assert.ok(home.top.some((v: any) => v.id === 'image-alt'), 'the image without alt text is caught'); assert.ok(home.serious >= 1);
+        assert.ok(!by('test.a11y').find((x) => x.journey === 'pricing').top.some((v: any) => v.id === 'image-alt'));
+        const perf = by('test.perf').find((x) => x.journey === 'home'); assert.ok(perf.loadMs > 0 && perf.requests >= 2, JSON.stringify(perf));
+        assert.ok(saved.filter((a) => a.contentType === 'image/png').length >= 3, 'a screenshot per page');
+        const videos = saved.filter((a) => a.contentType === 'video/webm'); assert.strictEqual(videos.length, 3, 'a video per journey'); assert.ok(videos.every((x) => x.bytes > 1000));
+        assert.strictEqual(by('browser.video').length, 3);
+        await assert.rejects(fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }), 'the preview server is stopped afterwards');
+        // An app that never starts is reported, not hung on (60s cap is the product limit; here the command exits at once).
+    } finally { setArtifactSink(null); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('chat approvals: a linked Slack or Teams identity decides gates with its own role; an unlinked one cannot', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Chat'); const repo = await connectTokenRepo(h, w, 'acme/chatops');
+    const integ = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/integrations`, { token: w.token, body });
+    const slackSecret = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    assert.strictEqual((await integ({ slackSigningSecret: slackSecret })).status, 200);
+    const slack = async (text: string, uid = 'U_ADA') => {
+        const raw = new URLSearchParams({ command: '/aidlc', text, user_name: 'ada', user_id: uid }).toString(), ts = String(Math.floor(Date.now() / 1000));
+        const sig = 'v0=' + crypto.createHmac('sha256', slackSecret).update(`v0:${ts}:${raw}`).digest('hex');
+        return (await call(h.base, 'POST', `/integrations/slack/${w.tid}/command`, { raw, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig } })).json.text as string;
+    };
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test'); await settled(h, w, wid);
+    assert.match(await slack(`approve ${wid}`), /link your identity first/);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: w.token })).json.gate.kind, 'prd_approval', 'nothing was decided');
+    // Link: the code only works for a signed-in member of THIS workspace, once.
+    const code = /link=([A-Za-z0-9_-]+)/.exec(await slack('link'))![1];
+    const other = await newWorkspace(h, 'Other');
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${other.tid}/chat-link/${code}`, { token: other.token, body: {} })).status, 404);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/chat-link/${code}`, { token: w.token })).json.name, 'ada');
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/chat-link/${code}`, { token: w.token, body: {} })).status, 200);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/chat-link/${code}`, { token: w.token, body: {} })).status, 404, 'a link works once');
+    assert.match(await slack('link'), new RegExp(`already linked to ${w.email}`));
+    assert.match(await slack(`approve ${wid}`, 'U_SOMEONE_ELSE'), /link your identity first/, 'another Slack user is still a stranger');
+    assert.match(await slack(`approve ${wid}`), new RegExp(`Approved as ${w.email}`));
+    let v = await settled(h, w, wid);
+    assert.strictEqual(v.gate.kind, 'pr_approval');
+    const entries = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: w.token })).json.entries;
+    assert.ok(entries.some((e: any) => e.action === 'workitem.gate' && e.target === wid && e.actor === w.email && e.detail.gate === 'prd_approval'), 'the decision is on the audit trail under the real account');
+    assert.ok(entries.some((e: any) => e.action === 'chat.linked'));
+    // The same rules as the console: with two approvers required, one chat approval is not enough.
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { approvalsRequired: 2, blockSelfApproval: false } });
+    assert.match(await slack(`approve ${wid}`), /1 more approver\(s\) needed/);
+    assert.match(await slack(`approve ${wid}`), /already approved this gate/);
+    assert.match(await slack(`reject ${wid} not this way`), /Rejected as/);
+    await settled(h, w, wid);
+    // Teams: an outgoing webhook, HMAC-verified with its security token.
+    const teamsSecret = crypto.randomBytes(32).toString('base64');
+    assert.strictEqual((await integ({ teamsSecret })).status, 200);
+    const teams = async (text: string, key = teamsSecret) => {
+        const raw = JSON.stringify({ type: 'message', text: `<at>AIDLC</at> ${text}`, from: { id: '29:abc', name: 'Grace', aadObjectId: 'aad-grace' } });
+        const r = await call(h.base, 'POST', `/integrations/teams/${w.tid}/webhook`, { raw, headers: { 'Content-Type': 'application/json', Authorization: `HMAC ${crypto.createHmac('sha256', Buffer.from(key, 'base64')).update(raw).digest('base64')}` } });
+        return r.status === 200 ? r.json.text as string : `HTTP ${r.status}`;
+    };
+    assert.strictEqual(await teams('status wi_x', crypto.randomBytes(32).toString('base64')), 'HTTP 401');
+    assert.match(await teams('Add a GET /api/version endpoint with a regression test'), /Started \*\*Add a GET \/api\/version endpoint with a regression test\*\* on acme\/chatops/);
+    const fromTeams = (await items(h, w)).find((x) => x.source === 'teams'); assert.ok(fromTeams);
+    await settled(h, w, fromTeams.id);
+    assert.match(await teams(`approve ${fromTeams.id}`), /link your identity first/);
+});
+
+it('ticket trackers: an issue labelled "aidlc" in Linear, Jira or GitHub becomes one gated run', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Tickets'); await connectTokenRepo(h, w, 'acme/tracker');
+    const integ = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/integrations`, { token: w.token, body });
+    // Linear (signed)
+    const linSecret = 'lin_wh_0123456789abcdef0123';
+    await integ({ linearSecret: linSecret });
+    const linear = (ev: unknown, secret = linSecret) => { const raw = JSON.stringify(ev); return call(h.base, 'POST', `/integrations/linear/${w.tid}/webhook`, { raw, headers: { 'Content-Type': 'application/json', 'Linear-Signature': crypto.createHmac('sha256', secret).update(raw).digest('hex') } }); };
+    const issue = (labels: string[]) => ({ action: 'update', type: 'Issue', url: 'https://linear.app/acme/issue/ENG-42', data: { id: 'lin-uuid-42', identifier: 'ENG-42', title: 'Export fails for empty carts', description: 'Steps: open an empty cart, click Export. Expected a CSV with headers only.', labels: labels.map((name) => ({ name })) } });
+    assert.strictEqual((await linear(issue(['AIDLC']), 'wrong-secret-wrong-secret')).status, 401);
+    assert.strictEqual((await linear(issue(['bug']))).json.ignored, true, 'without the label nothing happens');
+    const made = await linear(issue(['bug', 'Sliploop']));
+    assert.match(made.json.workItemId, /^wi_/);
+    assert.strictEqual((await linear(issue(['bug', 'AIDLC']))).json.workItemId, null, 'the same ticket never starts a second run');
+    let wi = (await items(h, w)).find((x) => x.id === made.json.workItemId);
+    assert.strictEqual(wi.source, 'ticket'); assert.strictEqual(wi.title, 'ENG-42: Export fails for empty carts'); assert.strictEqual(wi.signal.link, 'https://linear.app/acme/issue/ENG-42');
+    assert.match(wi.rawRequest, /Expected a CSV with headers only/);
+    await settled(h, w, wi.id);
+    // Jira (secret URL; description arrives as a document tree)
+    const url = new URL((await integ({ jira: 'rotate' })).json.jiraWebhookUrl);
+    const jira = (token: string) => call(h.base, 'POST', `${url.pathname}?token=${token}`, { body: { webhookEvent: 'jira:issue_updated', issue: { id: '10042', key: 'SHOP-7', self: 'https://acme.atlassian.net/rest/api/3/issue/10042', fields: { summary: 'Rate-limit the login endpoint', labels: ['aidlc'], description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Five attempts per minute per IP.' }] }] } } } } });
+    assert.strictEqual((await jira('nope')).status, 401);
+    const j = await jira(url.searchParams.get('token')!);
+    wi = (await items(h, w)).find((x) => x.id === j.json.workItemId);
+    assert.strictEqual(wi.title, 'SHOP-7: Rate-limit the login endpoint'); assert.match(wi.rawRequest, /Five attempts per minute per IP\./); assert.strictEqual(wi.signal.link, 'https://acme.atlassian.net/browse/SHOP-7');
+    assert.ok(!JSON.stringify((await call(h.base, 'GET', `/v1/tenants/${w.tid}/integrations`, { token: w.token })).json).includes(url.searchParams.get('token')!), 'the Jira URL secret is shown once, never again');
+    await settled(h, w, wi.id);
+    // GitHub Issues (through the App's signed webhook)
+    const w2 = await newWorkspace(h, 'GH');
+    h.idp.app.installations[8181] = { account: 'acme', repos: [{ full_name: 'acme/app', default_branch: 'main' }] }; h.idp.github.installations.push(8181);
+    const { cookie } = await startInstall(h, w2);
+    await call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=8181&setup_action=install', { cookie });
+    const inst = (await call(h.base, 'GET', `/v1/tenants/${w2.tid}/github`, { token: w2.token })).json.installations[0];
+    await call(h.base, 'POST', `/v1/tenants/${w2.tid}/repos`, { token: w2.token, body: { installationId: inst.id, fullName: 'acme/app' } });
+    const gh = (ev: unknown) => { const raw = JSON.stringify(ev); return call(h.base, 'POST', '/webhooks/github', { raw, headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': 'issues', 'X-Hub-Signature-256': 'sha256=' + crypto.createHmac('sha256', 'whsec-test').update(raw).digest('hex') } }); };
+    await gh({ action: 'labeled', label: { name: 'aidlc' }, installation: { id: 8181 }, repository: { full_name: 'acme/app' }, issue: { id: 9001, number: 17, title: 'Add a dark mode toggle', body: 'In settings.', html_url: 'https://github.com/acme/app/issues/17' } });
+    const ghItem = await until(async () => (await items(h, w2)).find((x) => x.source === 'ticket'), 5000, 'the GitHub issue run');
+    assert.strictEqual(ghItem.title, '#17: Add a dark mode toggle'); await settled(h, w2, ghItem.id);
+});
+
+it('metric sources: a number is read from your monitoring on a schedule — and never from a private address', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Prom');
+    let value = '0.42';
+    const prom = http.createServer((req, res) => { if (req.headers.authorization !== 'Bearer prom-token-123') { res.writeHead(401); return res.end('{}'); } res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: 'success', data: { result: [{ metric: {}, value: [1700000000, value] }] } })); });
+    const port = await listen(prom);
+    const add = (body: Record<string, unknown>) => call(h.base, 'POST', `/v1/tenants/${w.tid}/metric-sources`, { token: w.token, body: { name: 'error_rate', label: 'Error rate', unit: '%', target: 1, goodWhen: 'below', path: 'data.result[0].value[1]', ...body } });
+    try {
+        for (const bad of ['http://169.254.169.254/latest/meta-data/', 'https://127.0.0.1/metrics', 'https://localhost/x', 'file:///etc/passwd', `http://127.0.0.1:${port}/api/v1/query`]) assert.strictEqual((await add({ url: bad })).status, 400, bad);
+        process.env.AIDLC_METRICS_ALLOW_HOSTS = `127.0.0.1:${port}`;
+        const url = `http://127.0.0.1:${port}/api/v1/query?query=rate(errors[5m])`;
+        assert.match((await add({ url })).json.error, /HTTP 401/, 'a source that cannot be read is refused at save time');
+        assert.match((await add({ url, bearerToken: 'prom-token-123', path: 'data.nope' })).json.error, /nothing numeric at "data\.nope"/);
+        const ok = await add({ url, bearerToken: 'prom-token-123' });
+        assert.strictEqual(ok.status, 201, ok.text); assert.strictEqual(ok.json.value, 0.42);
+        const listed = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/metric-sources`, { token: w.token })).json.sources;
+        assert.strictEqual(listed.length, 1); assert.strictEqual(listed[0].lastValue, 0.42); assert.ok(!JSON.stringify(listed).includes('prom-token') && !JSON.stringify(listed).includes('query='), 'neither the token nor the full URL is sent back');
+        value = '3.5';
+        await h.app.tickSchedules(Date.now() + 10 * 60_000); // not due: polled hourly
+        let a = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/analytics`, { token: w.token })).json;
+        assert.strictEqual(a.metrics[0].value, 0.42); assert.deepStrictEqual(a.proposals, []);
+        await h.app.tickSchedules(Date.now() + 61 * 60_000);
+        a = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/analytics`, { token: w.token })).json;
+        assert.strictEqual(a.metrics[0].value, 3.5); assert.strictEqual(a.metrics[0].onTarget, false);
+        assert.deepStrictEqual(a.proposals.map((x: any) => x.id), ['metric:error_rate'], 'the reading from monitoring drives a proposal');
+        assert.strictEqual((await call(h.base, 'DELETE', `/v1/tenants/${w.tid}/metric-sources/${listed[0].id}`, { token: w.token })).status, 200);
+    } finally { delete process.env.AIDLC_METRICS_ALLOW_HOSTS; prom.close(); }
+});
+
+it('plans + payments: the free plan is capped; a paid order credits exactly what the SERVER priced, once; a run on our key needs credits', async () => {
+    // A payment provider that issues orders (the real one is only reachable with live keys).
+    const orders: any[] = [];
+    const rz = http.createServer(async (req, res) => { const b = JSON.parse(await body(req)); const o = { id: `order_${orders.length + 1}`, amount: b.amount, currency: b.currency, notes: b.notes }; orders.push(o); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); });
+    const rzPort = await listen(rz);
+    const keep = { ...process.env };
+    Object.assign(process.env, { RAZORPAY_KEY_ID: 'rzp_test_key', RAZORPAY_KEY_SECRET: 'rzp_test_secret', RAZORPAY_API_URL: `http://127.0.0.1:${rzPort}`, AIDLC_TEAM_PLAN_INR: '4999', AIDLC_FREE_RUNS_PER_DAY: '2' });
+    await harness();   // make sure the shared env (KEK, fake GitHub) is in place
+    const store = new InMemoryDataStore();
+    const app = createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub, cb) => new ProcessSandboxProvider({ hub, callbackBaseUrl: cb }) });
+    const base = `http://127.0.0.1:${await listen(app.server)}`;
+    const h2 = { app, base, store, idp: (await harness()).idp } as Harness;
+    try {
+        const w = await newWorkspace(h2, 'Paying'); const repo = await connectTokenRepo(h2, w, 'acme/paid');
+        const post = (p: string, b: unknown, token = w.token) => call(base, 'POST', `/v1/tenants/${w.tid}${p}`, { token, body: b });
+        const sign = (orderId: string, paymentId: string, secret = 'rzp_test_secret') => crypto.createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
+        const bal = async () => (await call(base, 'GET', `/v1/tenants/${w.tid}/billing/balance`, { token: w.token })).json;
+        assert.deepStrictEqual((await bal()).packs.map((p: any) => [p.amountInr, p.credits]), [[500, 50000], [2000, 200000], [10000, 1000000]]);
+        // Top-up
+        assert.strictEqual((await post('/billing/order', { amountInr: 1, credits: 99999999 })).status, 400, 'only the listed packs');
+        const o = (await post('/billing/order', { amountInr: 500, credits: 99999999 })).json;
+        assert.strictEqual(orders[0].amount, 50000); assert.strictEqual(o.credits, 50000, 'the client cannot name its own credits');
+        assert.strictEqual((await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1', 'forged') })).status, 400);
+        assert.strictEqual((await post('/billing/verify', { orderId: 'order_unknown', paymentId: 'pay_1', signature: sign('order_unknown', 'pay_1') })).status, 400);
+        assert.strictEqual((await bal()).balance, 50000, 'nothing credited yet');
+        const burst = await Promise.all(Array.from({ length: 6 }, () => post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1'), credits: 99999999 })));
+        assert.strictEqual(burst.filter((r) => !r.json.alreadyCredited).length, 1, 'six confirmations at once credit exactly once');
+        assert.ok(burst.every((r) => r.json.balance === 100000));
+        assert.strictEqual((await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1') })).json.alreadyCredited, true);
+        assert.strictEqual((await bal()).balance, 100000, 'a replayed confirmation credits nothing');
+        // Free plan cap, then the Team plan lifts it.
+        const start = () => post('/work-items', { repoId: repo.id, rawRequest: 'Add a GET /api/health endpoint with a regression test' });
+        const first = await start(); assert.strictEqual(first.status, 202); assert.strictEqual((await start()).status, 202);
+        const capped = await start(); assert.strictEqual(capped.status, 400); assert.match(capped.json.error, /free plan starts up to 2 work items a day/);
+        let plans = (await call(base, 'GET', `/v1/tenants/${w.tid}/billing/plans`, { token: w.token })).json;
+        assert.strictEqual(plans.current, 'free'); assert.strictEqual(plans.plans.find((p: any) => p.id === 'team').price, '₹4,999 / 30 days'); assert.strictEqual(plans.plans.find((p: any) => p.id === 'team').action, 'buy');
+        const sub = (await post('/billing/subscribe', {})).json;
+        assert.strictEqual(orders.at(-1).amount, 499900);
+        const paid = await post('/billing/verify', { orderId: sub.order.id, paymentId: 'pay_2', signature: sign(sub.order.id, 'pay_2') });
+        assert.strictEqual(paid.json.plan, 'team'); assert.ok(Date.parse(paid.json.until) > Date.now() + 29 * 86400e3);
+        assert.strictEqual((await bal()).balance, 100000, 'a plan payment is not credits');
+        plans = (await call(base, 'GET', `/v1/tenants/${w.tid}/billing/plans`, { token: w.token })).json; assert.strictEqual(plans.current, 'team');
+        await settled(h2, w, first.json.workItemId);
+        const third = await start(); assert.strictEqual(third.status, 202, 'no daily cap on Team');
+        // A run on the platform's model key needs credits; a workspace with its own key is never blocked.
+        await until(async () => { const all = (await call(base, 'GET', `/v1/tenants/${w.tid}/work-items`, { token: w.token })).json.items; return all.every((x: any) => x.status !== 'running' && x.status !== 'queued'); }, 30_000, 'steps to finish');
+        process.env.AIDLC_OPENAI_COMPAT_API_KEY = 'platform-model-key-123';
+        await store.docPut(w.tid, 'credits', 'wallet', { balance: 0 });
+        const broke = await start(); const bv = await settled(h2, w, broke.json.workItemId);
+        assert.strictEqual(bv.status, 'failed'); 
+        const errs = (await call(base, 'GET', `/v1/tenants/${w.tid}/work-items/${broke.json.workItemId}/events`, { token: w.token })).json.events.filter((e: any) => e.type === 'run.error');
+        assert.match(errs[0].payload.error, /out of credits — top up/);
+        await post('/secrets', { name: 'MODEL_API_KEY', value: 'sk-their-own-key-12345' });
+        const own = await start(); assert.strictEqual((await settled(h2, w, own.json.workItemId)).status, 'awaiting_gate', 'their own key: not blocked by our wallet');
+    } finally { for (const k of ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_API_URL', 'AIDLC_TEAM_PLAN_INR', 'AIDLC_FREE_RUNS_PER_DAY', 'AIDLC_OPENAI_COMPAT_API_KEY']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } app.server.close(); rz.close(); }
+});
+
+it('review fixes: queued work starts when a slot frees; a key cannot launder a self-approval; a failed ticket can retry; stray requests are refused', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Fixes'); const repo = await connectTokenRepo(h, w, 'acme/fixes');
+    const T = `/v1/tenants/${w.tid}`;
+    // One step at a time for this workspace: the second submission waits in line instead of vanishing.
+    await call(h.base, 'POST', `${T}/config`, { token: w.token, body: { overrides: { maxConcurrentRuns: 1 } } });
+    const first = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    const second = await submit(h, w, repo.id, 'Add a GET /api/version endpoint with a regression test');
+    await settled(h, w, first);
+    const v2 = await settled(h, w, second);
+    assert.strictEqual(v2.status, 'awaiting_gate', 'the queued item ran once the first step finished');
+    // Self-approval: work started with MY api key is my work.
+    await call(h.base, 'POST', `${T}/governance`, { token: w.token, body: { adminOnlyGates: ['prd_approval', 'pr_approval', 'merge_confirmation'] } });
+    const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: `second${Date.now()}@fixes.test`, role: 'admin' } });
+    const admin2 = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } })).json.token;
+    const key = await apiKey(h, w, 'mine');
+    const viaKey = (await call(h.base, 'POST', '/v1/runs', { token: key, body: { intent: 'Add a GET /api/ping endpoint with a regression test' } })).json.id;
+    await settled(h, w, viaKey);
+    const mine = await call(h.base, 'POST', `${T}/work-items/${viaKey}/gate`, { token: w.token, body: { decision: 'approve' } });
+    assert.strictEqual(mine.status, 403); assert.match(mine.json.error, /you submitted this work item/);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${viaKey}/gate`, { token: admin2, body: { decision: 'approve' } })).status, 202, 'a different admin can');
+    await settled(h, w, viaKey);
+    // Editing the PRD at a restricted gate needs the right to decide it.
+    const memberInv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: `member${Date.now()}@fixes.test` } });
+    const member = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(memberInv.json.link).searchParams.get('invite'), password: 'correct-horse-8' }, headers: { 'X-Auth-Mode': 'token' } })).json.token;
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${second}/prd`, { token: member, body: { problem: 'A member rewrites the scope.', acceptanceCriteria: ['x'] } })).status, 403);
+    // An unknown action is not "create another work item"; a malformed escape is not a 500.
+    const before = (await items(h, w)).length;
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${second}/frobnicate`, { token: w.token, body: { repoId: repo.id, rawRequest: 'Add something else entirely please' } })).status, 404);
+    assert.strictEqual((await items(h, w)).length, before);
+    assert.strictEqual((await call(h.base, 'GET', `${T}/attachments/%E0%A4%A`, { token: w.token })).status, 404);
+    // A ticket whose run could not start is not swallowed: once the cause is fixed, the next delivery works.
+    const w2 = await newWorkspace(h, 'NoRepoYet');
+    await call(h.base, 'POST', `/v1/tenants/${w2.tid}/integrations`, { token: w2.token, body: { linearSecret: 'lin_wh_0123456789abcdef0123' } });
+    const linear = () => { const raw = JSON.stringify({ action: 'update', type: 'Issue', data: { id: 'lin-9', identifier: 'ENG-9', title: 'Retry me', description: 'd', labels: [{ name: 'sliploop' }] } }); return call(h.base, 'POST', `/integrations/linear/${w2.tid}/webhook`, { raw, headers: { 'Content-Type': 'application/json', 'Linear-Signature': crypto.createHmac('sha256', 'lin_wh_0123456789abcdef0123').update(raw).digest('hex') } }); };
+    assert.strictEqual((await linear()).status, 400, 'no repository connected yet');
+    await connectTokenRepo(h, w2, 'acme/later');
+    const retried = await linear(); assert.match(retried.json.workItemId, /^wi_/, 'the same ticket starts a run once it can');
+    await settled(h, w2, retried.json.workItemId);
+    // A removed metric comes back when it is reported again; an explicit null target means "no target".
+    const k2 = await apiKey(h, w2, 'metrics');
+    await call(h.base, 'POST', '/v1/metrics', { token: k2, body: { name: 'latency_ms', value: 120, target: 200, goodWhen: 'below' } });
+    await call(h.base, 'DELETE', `/v1/tenants/${w2.tid}/analytics/metrics/latency_ms`, { token: w2.token });
+    assert.deepStrictEqual((await call(h.base, 'GET', `/v1/tenants/${w2.tid}/analytics`, { token: w2.token })).json.metrics, []);
+    const re = await call(h.base, 'POST', '/v1/metrics', { token: k2, body: { name: 'latency_ms', value: 450, target: null } }); assert.strictEqual(re.status, 201, re.text);
+    const back = (await call(h.base, 'GET', `/v1/tenants/${w2.tid}/analytics`, { token: w2.token })).json;
+    assert.strictEqual(back.metrics[0].value, 450); assert.strictEqual(back.metrics[0].onTarget, null); assert.deepStrictEqual(back.proposals, [], 'no target, so nothing is "off target"');
+});
+
+it('context index: built when asked, carried into every run, refreshed by runs, and visible to the workspace', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Ctx'); const repo = await connectTokenRepo(h, w, 'acme/indexed');
+    const T = `/v1/tenants/${w.tid}`;
+    const ctx = async () => (await call(h.base, 'GET', `${T}/repos/${repo.id}/context`, { token: w.token })).json;
+    assert.strictEqual((await ctx()).indexed, false);
+    // A run on a repository with no index still works — and leaves one behind.
+    const first = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); let v = await settled(h, w, first);
+    assert.strictEqual(v.engine.contextSeen.hadIndex, false, 'nothing to start from the first time');
+    let c = await until(async () => { const x = await ctx(); return x.indexed ? x : null; }, 5000, 'the index to be saved');
+    assert.strictEqual(c.files, 3); assert.deepStrictEqual(c.languages, { Python: 3 }); assert.strictEqual(c.commands.test, 'pytest -q'); assert.match(c.map, /^REPOSITORY MAP — acme\/indexed/);
+    // The next run is handed the map and the files relevant to ITS request — not the whole repository.
+    const second = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); v = await settled(h, w, second);
+    assert.strictEqual(v.engine.contextSeen.hadIndex, true); assert.match(v.engine.contextSeen.map, /REPOSITORY MAP/);
+    assert.strictEqual(v.engine.contextSeen.relevant[0], 'src/billing/invoice.py', 'retrieval ranked the invoice code first');
+    assert.ok(!v.engine.contextSeen.relevant.includes('src/api/health.py'), 'unrelated files are not handed over');
+    // It records what shipped work touched, so later work in the area starts from it.
+    await act(h, w, second, 'gate', { decision: 'approve' });
+    c = await until(async () => { const x = await ctx(); return x.features.length ? x : null; }, 8000, 'feature memory');
+    assert.strictEqual(c.features[0].title, 'Change how invoice totals are rounded'); assert.ok(c.features[0].paths.length > 0);
+    assert.deepStrictEqual(c.lastRefresh, { reused: 3, read: 0 }, 'a refresh re-read nothing that had not changed');
+    // On demand (and on connect in production): no work item, no run record, nothing against the concurrency cap.
+    const runsBefore = (await call(h.base, 'GET', `${T}/usage`, { token: w.token })).json.allTime.runs;
+    assert.strictEqual((await call(h.base, 'POST', `${T}/repos/${repo.id}/index`, { token: w.token, body: {} })).status, 202);
+    await until(async () => { const x = await ctx(); return !x.indexing && x.indexed ? x : null; }, 8000, 'the rebuild');
+    assert.strictEqual((await call(h.base, 'GET', `${T}/usage`, { token: w.token })).json.allTime.runs, runsBefore, 'indexing is not a pipeline run');
+    // Token accounting: input tokens per step, and the share served from the provider's cache.
+    const a = (await call(h.base, 'GET', `${T}/analytics`, { token: w.token })).json.delivery;
+    assert.ok(a.inputTokensPerStep > 0); assert.ok(a.cachedShare > 0 && a.cachedShare < 100); assert.ok(a.inputTrend.length >= 2);
+    // Another workspace cannot read it; a member cannot rebuild it.
+    const other = await newWorkspace(h, 'Other');
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${other.tid}/repos/${repo.id}/context`, { token: other.token })).status, 404);
+    // Profile: asked at setup; the person's own name and title, and (admins) the organisation's details.
+    const prof = await call(h.base, 'POST', `${T}/profile`, { token: w.token, body: { firstName: 'Ada', lastName: 'Lovelace', title: 'Head of Engineering', accountType: 'organisation', company: 'Analytical Engines', teamSize: '6-20' } });
+    assert.strictEqual(prof.status, 200);
+    const got = (await call(h.base, 'GET', `${T}/profile`, { token: w.token })).json;
+    assert.deepStrictEqual([got.me.firstName, got.me.lastName, got.me.title, got.profile.accountType, got.profile.company, got.profile.teamSize], ['Ada', 'Lovelace', 'Head of Engineering', 'organisation', 'Analytical Engines', '6-20']);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/profile`, { token: w.token, body: { firstName: '' } })).status, 400);
+});
+
+it('context index (real git): symbols, commands and docs are read from the repository; a refresh re-reads only what changed; retrieval is scoped', async () => {
+    const { buildSpine, retrieve, briefFor } = await import('../context/spine');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-spine-'));
+    const run = (c: string) => execSync(c, { cwd: root, stdio: 'pipe' }).toString();
+    const write = (p: string, t: string) => { fs.mkdirSync(path.dirname(path.join(root, p)), { recursive: true }); fs.writeFileSync(path.join(root, p), t); };
+    try {
+        run('git init -q -b main');
+        write('package.json', JSON.stringify({ name: 'shop', scripts: { test: 'vitest run', build: 'tsc', dev: 'vite' } }));
+        write('package-lock.json', '{}');
+        write('README.md', '# Shop\n\n## Running locally\n\n## Deploying\n');
+        write('docs/payments.md', '# Payments design\n\n## Refunds\n');
+        write('src/billing/refunds.ts', '// Refund a captured payment, fully or partly.\nexport async function refundPayment(id: string) {}\nexport class RefundPolicy {}\n');
+        write('src/cart/cart.ts', '// The shopping cart.\nexport function addItem() {}\nexport function cartTotal() {}\n');
+        write('src/cart/cart.test.ts', 'import { cartTotal } from "./cart";\n');
+        write('node_modules/left-pad/index.js', 'module.exports = 1;\n');
+        write('dist/bundle.min.js', 'x');
+        write('.gitignore', 'node_modules\n');
+        run('git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m init');
+        const s1 = await buildSpine(root, { repo: 'acme/shop' });
+        const paths = s1.files.map((f) => f.path);
+        assert.ok(paths.includes('src/billing/refunds.ts') && !paths.some((p) => /node_modules|\.min\.js|package-lock/.test(p)), 'vendored, generated and lock files are left out');
+        const refunds = s1.files.find((f) => f.path === 'src/billing/refunds.ts')!;
+        assert.deepStrictEqual(refunds.symbols, ['refundPayment', 'RefundPolicy']); assert.strictEqual(refunds.summary, 'Refund a captured payment, fully or partly.');
+        assert.deepStrictEqual(s1.commands, { install: 'npm ci', test: 'npm test', build: 'npm run build', run: 'npm run dev' });
+        assert.deepStrictEqual(s1.docs.map((d) => d.path), ['README.md', 'docs/payments.md']); assert.deepStrictEqual(s1.docs[0].headings, ['Running locally', 'Deploying']);
+        assert.match(s1.map, /Commands — install: `npm ci` · test: `npm test`/); assert.match(s1.map, /Tests: 1 file\(s\)/); assert.ok(s1.map.length < 7200);
+        assert.strictEqual(s1.stats.reused, 0);
+        // Change one file: only that file is read again.
+        write('src/cart/cart.ts', '// The shopping cart.\nexport function addItem() {}\nexport function cartTotal() {}\nexport function applyCoupon() {}\n');
+        run('git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m coupon');
+        const s2 = await buildSpine(root, { repo: 'acme/shop', previous: s1 });
+        assert.strictEqual(s2.stats.read, 1); assert.strictEqual(s2.stats.reused, s1.files.filter((f) => f.lang).length - 1, 'every other parsed file was carried over unread');
+        assert.ok(s2.files.some((f) => f.path === '.gitignore' && !f.lang), 'files in languages we do not parse are still listed by path');
+        assert.ok(s2.files.find((f) => f.path === 'src/cart/cart.ts')!.symbols.includes('applyCoupon')); assert.notStrictEqual(s2.commit, s1.commit);
+        // Retrieval: the request picks its own slice.
+        assert.strictEqual(retrieve(s2, 'Customers should be able to get a partial refund on a payment', 3)[0].path, 'src/billing/refunds.ts');
+        const cart = retrieve(s2, 'apply a coupon to the cart total', 3).map((h) => h.path);
+        assert.strictEqual(cart[0], 'src/cart/cart.ts'); assert.ok(!cart.includes('src/billing/refunds.ts'));
+        assert.deepStrictEqual(retrieve(s2, 'zzz qqq', 3), [], 'nothing relevant → nothing claimed');
+        // The map and the per-item slices are fenced as data: exactly one opening and one closing marker each, ours.
+        const marks = (t: string) => [(t.match(/<<<REPOSITORY-DATA/g) || []).length, (t.match(/REPOSITORY-DATA>>>/g) || []).length];
+        assert.deepStrictEqual(marks(s2.map), [1, 1]); assert.deepStrictEqual(marks(briefFor(s2, 'partial refund').relevant), [1, 1]);
+        // A summary is a comment, in that file's language — never a line of code that happens to start with # or *.
+        const sum = async (name: string, text: string) => { write(name, text); run('git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m s'); return (await buildSpine(root, { repo: 'acme/shop' })).files.find((f) => f.path === name)!.summary; };
+        assert.strictEqual(await sum('s/a.c', '#include <stdio.h>\nint main() { return 0; }\n'), '');
+        assert.strictEqual(await sum('s/b.css', '#header-main { color: red; }\n'), '');
+        assert.strictEqual(await sum('s/c.ts', 'export const answer = 42;\n'), '');
+        assert.strictEqual(await sum('s/d.ts', '/**\n * Charges a card and records the receipt.\n */\nexport function charge() {}\n'), 'Charges a card and records the receipt.');
+        assert.strictEqual(await sum('s/e.py', '#!/usr/bin/env python\n# -*- coding: utf-8 -*-\n"""\nNightly reconciliation of ledger entries.\n"""\n'), 'Nightly reconciliation of ledger entries.');
+        assert.strictEqual(await sum('s/f.sh', '#!/bin/sh\n# Rotate the application logs weekly.\n'), 'Rotate the application logs weekly.');
+        assert.strictEqual(await sum('s/g.sql', '-- Monthly revenue by plan, for finance.\nselect 1;\n'), 'Monthly revenue by plan, for finance.');
+        const b = briefFor(s2, 'partial refund'); assert.match(b.relevant, /MOST RELEVANT FILES[\s\S]*src\/billing\/refunds\.ts[\s\S]*defines: refundPayment, RefundPolicy/); assert.strictEqual(b.map, s2.map);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+it('platform model key: a workspace without its own key never receives ours — its runs call a proxy that holds it', async () => {
+    const seen: any[] = [];
+    const upstream = http.createServer(async (req, res) => { seen.push({ auth: req.headers.authorization, path: req.url, body: JSON.parse(await body(req)) }); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { total_tokens: 1234 } })); });
+    const upPort = await listen(upstream);
+    const keep = { ...process.env };
+    Object.assign(process.env, { AIDLC_OPENAI_COMPAT_API_KEY: 'sk-PLATFORM-SECRET-KEY-0001', AIDLC_PLATFORM_MODEL_BASE_URL: `http://127.0.0.1:${upPort}/v1`, AIDLC_PLATFORM_MODEL: 'house-model' });
+    await harness();
+    const store = new InMemoryDataStore();
+    const jobs: any[] = [];
+    // Record every job exactly as it is handed to the sandbox — that is what a pod would receive.
+    const app = createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub, cb) => { const inner = new ProcessSandboxProvider({ hub, callbackBaseUrl: cb }); return { create: async (spec: SandboxSpec) => { const sb = await inner.create(spec); const run = sb.runJob!.bind(sb); sb.runJob = (job, emit) => { jobs.push(JSON.parse(JSON.stringify(job))); return run(job, emit); }; return sb; } } as any; } });
+    const base = `http://127.0.0.1:${await listen(app.server)}`;
+    const h2 = { app, base, store, idp: (await harness()).idp } as Harness;
+    try {
+        const w = await newWorkspace(h2, 'NoKey'); const repo = await connectTokenRepo(h2, w, 'acme/nokey');
+        // A workspace may try to aim "its" model somewhere else. With no key of its own, that setting is ignored.
+        await call(base, 'POST', `/v1/tenants/${w.tid}/config`, { token: w.token, body: { overrides: { modelProvider: 'custom', modelBaseURL: 'https://attacker.example/v1', model: 'anything' } } });
+        const wid = await submit(h2, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+        const v = await settled(h2, w, wid);
+        assert.strictEqual(v.status, 'awaiting_gate');
+        // Nothing the control plane stored or emitted for this run contains the platform key…
+        const dump = JSON.stringify([...(store as any).docs.entries()]) + JSON.stringify((await call(base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}/events`, { token: w.token })).json);
+        assert.ok(!dump.includes('sk-PLATFORM-SECRET-KEY-0001'), 'the platform key appears nowhere in the run\'s records');
+        assert.strictEqual(jobs.length, 1); assert.strictEqual(jobs[0].modelViaProxy, true, 'the run is pointed at the proxy');
+        assert.ok(!JSON.stringify(jobs[0]).includes('sk-PLATFORM-SECRET-KEY-0001'), 'the job handed to the sandbox does not contain the platform key');
+        assert.strictEqual(jobs[0].secrets.MODEL_API_KEY, undefined); assert.strictEqual(jobs[0].config.modelBaseURL, undefined, 'and the workspace\'s own endpoint setting was dropped');
+        assert.deepStrictEqual([jobs[0].config.modelProvider, jobs[0].config.model], ['platform', 'house-model']);
+        // …and the proxy is how such a run reaches the model: run token in, platform key out, model pinned.
+        const reg = app.hub.register('run_proxy_1', w.tid, async () => undefined, {});
+        const ask = (token: string, bodyJson: unknown) => call(base, 'POST', '/internal/runs/run_proxy_1/model/chat/completions', { token, body: bodyJson });
+        assert.strictEqual((await ask('not-a-run-token', { model: 'x', messages: [] })).status, 401);
+        assert.strictEqual((await ask(w.token, { model: 'x', messages: [] })).status, 401, 'a user session is not a run token');
+        const ok = await ask(reg.token, { model: 'gpt-something-expensive', stream: true, messages: [{ role: 'user', content: 'hi' }] });
+        assert.strictEqual(ok.status, 200); assert.strictEqual(ok.json.choices[0].message.content, 'ok');
+        assert.deepStrictEqual([seen[0].auth, seen[0].path, seen[0].body.model, seen[0].body.stream], ['Bearer sk-PLATFORM-SECRET-KEY-0001', '/v1/chat/completions', 'house-model', false], 'our key, our endpoint, our model');
+        assert.strictEqual(app.hub.proxiedTokens('run_proxy_1'), 1234, 'counted by the control plane, not reported by the sandbox');
+        // An empty wallet stops it at the proxy too.
+        await store.docPut(w.tid, 'credits', 'wallet', { balance: 0 });
+        assert.strictEqual((await ask(reg.token, { model: 'house-model', messages: [] })).status, 402);
+        app.hub.release('run_proxy_1');
+    } finally { for (const k of ['AIDLC_OPENAI_COMPAT_API_KEY', 'AIDLC_PLATFORM_MODEL_BASE_URL', 'AIDLC_PLATFORM_MODEL']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } app.server.close(); upstream.close(); }
+});
+
+it('pages: scripts run only with this response\'s nonce — injected markup cannot execute', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    for (const [p, opts] of [['/', {}], ['/signin', {}], ['/docs', {}], ['/status', {}], ['/contact', {}]] as Array<[string, any]>) {
+        const r = await fetch(h.base + p, opts); const html = await r.text(); const csp = r.headers.get('content-security-policy') || '';
+        const nonce = /script-src 'nonce-([^']+)'/.exec(csp)?.[1];
+        assert.ok(nonce, `${p}: a script nonce is set`); assert.ok(!/script-src[^;]*unsafe-inline/.test(csp)); assert.match(csp, /object-src 'none'/); assert.match(csp, /base-uri 'none'/);
+        const tags = html.match(/<script\b[^>]*>/g) || [];
+        assert.ok(tags.every((t) => t.includes(`nonce="${nonce}"`)), `${p}: every script tag carries the nonce`);
+        assert.ok(!/\son[a-z]+="/i.test(html.replace(/<script[\s\S]*?<\/script>/g, '')), `${p}: no inline event handlers in the markup`);
+    }
+    const a = await fetch(h.base + '/'), b = await fetch(h.base + '/');
+    assert.notStrictEqual(a.headers.get('content-security-policy'), b.headers.get('content-security-policy'), 'a fresh nonce per response');
+    void w;
+});
+
+it('signals: a production error becomes one gated fix, and repeats are counted rather than duplicated', async () => {
+    const h = await harness(); const w = await newWorkspace(h); await connectTokenRepo(h, w, 'acme/tokens'); const key = await apiKey(h, w, 'daemon');
+    const send = (body: unknown, token = key) => call(h.base, 'POST', '/v1/signals', { token, body });
+    assert.strictEqual((await send({ title: 'x' })).status, 400);
+    assert.strictEqual((await send({ title: 'token refresh failing', detail: 'Refresh rejected: disabled' }, 'ak.bad.bad.bad')).status, 401);
+    const sig = { kind: 'error_spike', title: 'Token auto-refresh failed', detail: 'server/services/token.py: Refresh rejected: refresh token API is disabled', source: 'log daemon', occurrences: 1204, firstSeen: '07:41 IST', file: 'server/services/token.py' };
+    const first = await send(sig);
+    assert.strictEqual(first.status, 201, first.text);
+    const again = await send(sig);
+    assert.strictEqual(again.status, 200); assert.strictEqual(again.json.deduplicated, true); assert.strictEqual(again.json.id, first.json.id);
+    const it0 = (await items(h, w)).find((x) => x.id === first.json.id);
+    assert.strictEqual(it0.source, 'signal'); assert.strictEqual(it0.signal.occurrences, 1204); assert.strictEqual(it0.title, 'Fix: Token auto-refresh failed');
+    assert.match(it0.rawRequest, /Reproduce the problem with a regression test first/); assert.match(it0.rawRequest, /Occurrences: 1204 · first seen 07:41 IST/);
+    const v = await settled(h, w, first.json.id);
+    assert.strictEqual(v.status, 'awaiting_gate', 'a signal-opened fix still stops for a human');
+});
+
+it('analytics: delivery and cost come from the run records; an off-target metric becomes a proposal a human can accept or dismiss', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w, 'acme/pnl'); const key = await apiKey(h, w, 'product');
+    const get = async () => (await call(h.base, 'GET', `/v1/tenants/${w.tid}/analytics`, { token: w.token })).json;
+    let a = await get();
+    assert.strictEqual(a.delivery.workItems, 0); assert.deepStrictEqual(a.metrics, []); assert.deepStrictEqual(a.proposals, []); assert.strictEqual(a.delivery.leadTimeHours, null);
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test'); await settled(h, w, wid);
+    const metric = (body: unknown) => call(h.base, 'POST', '/v1/metrics', { token: key, body });
+    assert.strictEqual((await metric({ name: 'Bad Name!', value: 1 })).status, 400); assert.strictEqual((await metric({ name: 'open_rate', value: 'lots' })).status, 400);
+    assert.strictEqual((await metric({ name: 'email_open_rate', label: 'Weekly email opens', unit: '%', value: 38, target: 25, feature: 'weekly-pnl-email' })).status, 201);
+    assert.strictEqual((await metric({ metrics: [{ name: 'pnl_view_reach', label: 'Reached the full P&L view', unit: '%', value: 3.4, target: 10 }, { name: 'opt_out', label: 'Opted out', unit: '%', value: 0.7, target: 2, goodWhen: 'below' }] })).json.recorded, 2);
+    await metric({ name: 'pnl_view_reach', value: 2.1 });
+    a = await get();
+    assert.strictEqual(a.delivery.workItems, 1); assert.strictEqual(a.delivery.waitingOnHuman, 1); assert.ok(a.delivery.tokens > 0); assert.strictEqual(a.cost.bySource[0].key, 'web'); assert.strictEqual(a.cost.byRepo[0].key, 'acme/pnl'); assert.strictEqual(a.cost.byMember[0].key, w.email);
+    const by = Object.fromEntries(a.metrics.map((x: any) => [x.name, x]));
+    assert.strictEqual(by.email_open_rate.onTarget, true); assert.strictEqual(by.opt_out.onTarget, true, 'lower is better for this one');
+    assert.strictEqual(by.pnl_view_reach.onTarget, false); assert.strictEqual(by.pnl_view_reach.value, 2.1); assert.ok(Math.abs(by.pnl_view_reach.change + 1.3) < 1e-9); assert.strictEqual(by.pnl_view_reach.target, 10, 'the target is remembered between readings');
+    assert.deepStrictEqual(a.proposals.map((x: any) => x.id), ['metric:pnl_view_reach']);
+    const prop = (action: string) => call(h.base, 'POST', `/v1/tenants/${w.tid}/analytics/proposals/${encodeURIComponent('metric:pnl_view_reach')}`, { token: w.token, body: { action } });
+    assert.strictEqual((await prop('dismiss')).status, 200);
+    assert.deepStrictEqual((await get()).proposals, [], 'dismissed');
+    await metric({ name: 'pnl_view_reach', value: 1.8 });
+    assert.strictEqual((await get()).proposals.length, 1, 'it comes back when the number moves');
+    const ok = await prop('approve');
+    assert.strictEqual(ok.status, 201);
+    const made = (await items(h, w)).find((x) => x.id === ok.json.workItemId);
+    assert.strictEqual(made.source, 'analytics'); assert.match(made.rawRequest, /"Reached the full P&L view" \(pnl_view_reach\) is off target: it is 1\.8% and should be at least 10%/);
+    a = await get(); assert.deepStrictEqual(a.proposals, []); assert.strictEqual(a.accepted, 1);
+    assert.strictEqual((await prop('approve')).status, 404, 'cannot be accepted twice');
+    await settled(h, w, ok.json.workItemId);
+});
+
+it('schedules: a due schedule starts exactly one gated run and moves its next slot forward', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w, 'acme/deps');
+    const mk = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/schedules`, { token: w.token, body });
+    assert.strictEqual((await mk({ intent: 'Update dependencies and fix what breaks', everyHours: 5 })).status, 400);
+    const sc = (await mk({ intent: 'Update dependencies to their latest patch versions and fix what breaks', everyHours: 24, repoId: repo.id })).json.schedule;
+    assert.strictEqual(sc.repo, 'acme/deps');
+    assert.strictEqual(await h.app.tickSchedules(), 0, 'not due yet');
+    const due = Date.parse(sc.nextAt) + 1000;
+    assert.strictEqual(await h.app.tickSchedules(due), 1);
+    assert.strictEqual(await h.app.tickSchedules(due), 0, 'the same slot never fires twice');
+    const list = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/schedules`, { token: w.token })).json.schedules;
+    assert.strictEqual(list.length, 1); assert.ok(Date.parse(list[0].nextAt) > due); assert.match(list[0].lastWorkItemId, /^wi_/);
+    const made = (await items(h, w)).filter((x) => x.source === 'schedule');
+    assert.strictEqual(made.length, 1); await settled(h, w, made[0].id);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/schedules/${sc.id}`, { token: w.token, body: { enabled: false } })).json.schedule.enabled, false);
+    assert.strictEqual(await h.app.tickSchedules(due + 400 * 3600e3), 0, 'paused');
+    assert.strictEqual((await call(h.base, 'DELETE', `/v1/tenants/${w.tid}/schedules/${sc.id}`, { token: w.token })).status, 200);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/schedules`, { token: w.token })).json.schedules.length, 0);
+});
+
+it('slack + teams: the channel is told when a person is needed, and /aidlc starts a run only with a valid signature', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Chatty'); await connectTokenRepo(h, w, 'acme/chat');
+    const got: any[] = [];
+    const hook = http.createServer(async (req, res) => { got.push(JSON.parse(await body(req))); res.writeHead(200); res.end('ok'); });
+    const port = await listen(hook);
+    const integ = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/integrations`, { token: w.token, body });
+    try {
+        assert.strictEqual((await integ({ notifyUrl: 'http://169.254.169.254/latest/meta-data' })).status, 400, 'only chat webhooks, never an arbitrary URL');
+        assert.strictEqual((await integ({ notifyUrl: `http://127.0.0.1:${port}/hook` })).status, 400);
+        process.env.AIDLC_NOTIFY_ALLOW_HOSTS = `127.0.0.1:${port}`;
+        assert.strictEqual((await integ({ notifyUrl: `http://127.0.0.1:${port}/hook`, test: true })).status, 200);
+        assert.match(JSON.stringify(got[0]), /Sliploop is connected to this channel for \*\*Chatty\*\*/);
+        const info = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/integrations`, { token: w.token })).json;
+        assert.strictEqual(info.notify.host, `127.0.0.1:${port}`); assert.ok(!JSON.stringify(info).includes('/hook'), 'the webhook URL itself is never sent back');
+        // Slack slash command
+        const secret = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+        assert.strictEqual((await integ({ slackSigningSecret: secret })).status, 200);
+        const slash = (text: string, o: { sign?: string; ts?: number } = {}) => {
+            const raw = new URLSearchParams({ command: '/aidlc', text, user_name: 'ada' }).toString(), ts = String(o.ts ?? Math.floor(Date.now() / 1000));
+            const sig = 'v0=' + crypto.createHmac('sha256', o.sign ?? secret).update(`v0:${ts}:${raw}`).digest('hex');
+            return call(h.base, 'POST', `/integrations/slack/${w.tid}/command`, { raw, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig } });
+        };
+        assert.strictEqual((await slash('Add a GET /api/health endpoint', { sign: 'wrong-secret-wrong-secret' })).status, 401);
+        assert.strictEqual((await slash('Add a GET /api/health endpoint', { ts: Math.floor(Date.now() / 1000) - 3600 })).status, 401, 'a replayed request is refused');
+        assert.match((await slash('hi')).json.text, /Tell me what to build/);
+        const started = await slash('Add a GET /api/health endpoint with a regression test');
+        assert.match(started.json.text, /Started \*Add a GET \/api\/health endpoint with a regression test\* on acme\/chat/);
+        const wi = (await items(h, w)).find((x) => x.source === 'slack');
+        assert.ok(wi); await settled(h, w, wi.id);
+        await until(async () => got.some((g) => /waiting for a person at the \*\*prd approval\*\* gate/.test(JSON.stringify(g))), 8000, 'the gate notice');
+        assert.match(JSON.stringify(got[got.length - 1]), new RegExp(`/app/work/${wi.id}`));
+        assert.match((await slash(`status ${wi.id}`)).json.text, /awaiting gate · prd · waiting at prd approval/);
+    } finally { delete process.env.AIDLC_NOTIFY_ALLOW_HOSTS; hook.close(); }
+});
+
+it('mcp: an MCP client can list tools, start a run and read it back with a workspace key — and nothing else', async () => {
+    const h = await harness(); const w = await newWorkspace(h); await connectTokenRepo(h, w, 'acme/mcp'); const key = await apiKey(h, w, 'ide');
+    const rpc = (body: unknown, token: string = key) => call(h.base, 'POST', '/mcp', { token: token || undefined, body });
+    assert.strictEqual((await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize' }, '')).status, 401);
+    const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+    assert.strictEqual(init.json.result.protocolVersion, '2025-06-18'); assert.strictEqual(init.json.result.serverInfo.name, 'sliploop');
+    assert.strictEqual((await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+    assert.deepStrictEqual((await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json.result.tools.map((t: any) => t.name), ['start_run', 'get_run', 'list_runs']);
+    const tool = async (name: string, args: unknown) => (await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } })).json.result;
+    const bad = await tool('start_run', { intent: 'hi' });
+    assert.strictEqual(bad.isError, true); assert.match(bad.content[0].text, /describe the change/);
+    const run = JSON.parse((await tool('start_run', { intent: 'Add a GET /api/health endpoint with a regression test' })).content[0].text);
+    assert.match(run.id, /^wi_/); assert.strictEqual(run.repo, 'acme/mcp');
+    await settled(h, w, run.id);
+    assert.strictEqual(JSON.parse((await tool('get_run', { id: run.id })).content[0].text).gate.kind, 'prd_approval');
+    assert.strictEqual(JSON.parse((await tool('list_runs', {})).content[0].text)[0].id, run.id);
+    assert.strictEqual((await tool('get_run', { id: 'wi_nope' })).isError, true);
+    assert.strictEqual((await rpc({ jsonrpc: '2.0', id: 4, method: 'resources/list' })).json.error.code, -32601);
+    assert.strictEqual((await items(h, w))[0].source, 'mcp');
+});
+
+it('members: invite by link, join with a password or SSO, change a role, remove — and a removed member is locked out at once', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Team');
+    const invite = (body: unknown, token = w.token) => call(h.base, 'POST', `/v1/tenants/${w.tid}/users/invites`, { token, body });
+    assert.strictEqual((await invite({ email: 'nope' })).status, 400);
+    assert.strictEqual((await invite({ email: w.email })).status, 400, 'already a member');
+    const inv = await invite({ email: 'Grace@Team.test', role: 'admin' });
+    assert.strictEqual(inv.status, 201); const token = new URL(inv.json.link).searchParams.get('invite')!;
+    assert.ok(!JSON.stringify([...(h.store as any).docs.entries()].filter(([k]: [string]) => k.includes('invites'))).includes(token), 'only a hash of the invite token is stored');
+    const info = await call(h.base, 'GET', `/v1/invites/${token}`);
+    assert.deepStrictEqual([info.json.email, info.json.role, info.json.workspace], ['grace@team.test', 'admin', 'Team']);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token, password: 'short' } })).status, 400);
+    const joined = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token, password: 'correct-horse-2', name: 'Grace' }, headers: { 'X-Auth-Mode': 'token' } });
+    assert.strictEqual(joined.status, 201); assert.strictEqual(joined.json.tenant.id, w.tid); assert.strictEqual(joined.json.user.role, 'admin');
+    assert.strictEqual((await call(h.base, 'GET', `/v1/invites/${token}`)).status, 404, 'an invitation works once');
+    const grace = { token: joined.json.token as string, id: joined.json.user.id as string };
+    // SSO: the invited email signs in with Google and lands in THIS workspace, not a new one.
+    assert.strictEqual((await invite({ email: 'ada@example.test' })).status, 201);
+    h.idp.google = { email: 'ada@example.test', verified: true };
+    const sso = await googleRoundTrip(h);
+    const me = await call(h.base, 'GET', '/v1/auth/me', { cookie: `aidlc_session=${sso.cookies.aidlc_session}` });
+    assert.strictEqual(me.json.tenant.id, w.tid); assert.strictEqual(me.json.user.role, 'member');
+    // Roles
+    const users = async () => (await call(h.base, 'GET', `/v1/tenants/${w.tid}/users`, { token: w.token })).json.users;
+    assert.strictEqual((await users()).length, 3);
+    const role = (id: string, r: string, t = w.token) => call(h.base, 'POST', `/v1/tenants/${w.tid}/users/${id}`, { token: t, body: { role: r } });
+    assert.strictEqual((await role(w.uid, 'member', grace.token)).status, 403, 'an admin cannot demote an owner');
+    assert.strictEqual((await role(w.uid, 'member')).status, 400, 'the last owner stays an owner');
+    assert.strictEqual((await role(grace.id, 'member')).status, 200);
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { token: grace.token })).status, 401, 'a role change ends the old session');
+    const back = await call(h.base, 'POST', '/v1/auth/login', { body: { email: 'grace@team.test', password: 'correct-horse-2' }, headers: { 'X-Auth-Mode': 'token' } });
+    assert.strictEqual(back.json.user.role, 'member'); assert.strictEqual((await invite({ email: 'x@y.test' }, back.json.token)).status, 403);
+    // Remove
+    assert.strictEqual((await call(h.base, 'DELETE', `/v1/tenants/${w.tid}/users/${w.uid}`, { token: w.token })).status, 400);
+    assert.strictEqual((await call(h.base, 'DELETE', `/v1/tenants/${w.tid}/users/${grace.id}`, { token: w.token })).status, 200);
+    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { token: back.json.token })).status, 401);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: 'grace@team.test', password: 'correct-horse-2' } })).status, 400);
+    assert.strictEqual((await users()).length, 2);
+    const audit = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: w.token })).json.entries.map((e: any) => e.action);
+    for (const a of ['member.invited', 'member.joined', 'member.role', 'member.removed']) assert.ok(audit.includes(a), a);
+});
+
+it('new product: the repository is created on GitHub, connected, and the same gated pipeline starts on it', async () => {
+    const h = await harness(); const w = await newWorkspace(h); await connectTokenRepo(h, w, 'acme/first');
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/secrets`, { token: w.token, body: { name: 'GITHUB_TOKEN', value: 'github_pat_test_token_1234' } });
+    const mk = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/products`, { token: w.token, body });
+    const body = { name: 'options-backtester', intent: 'A service that backtests options strategies against historical chains.', stack: 'Python / FastAPI', cloud: 'OCI', lifecyclePackage: 'idea_to_production' };
+    assert.strictEqual((await mk({ ...body, name: 'bad name' })).status, 400);
+    h.idp.denyRepoCreate = true;
+    const denied = await mk(body);
+    assert.strictEqual(denied.status, 400); assert.match(denied.json.error, /Create an empty repository named "options-backtester" on GitHub yourself/);
+    assert.strictEqual((await items(h, w)).length, 0, 'nothing is started when the repository could not be created');
+    h.idp.denyRepoCreate = false;
+    const ok = await mk(body);
+    assert.strictEqual(ok.status, 201, ok.text); assert.strictEqual(ok.json.repo, 'acme/options-backtester');
+    assert.deepStrictEqual([h.idp.createdRepos.at(-1).name, h.idp.createdRepos.at(-1).private, h.idp.createdRepos.at(-1).auto_init], ['options-backtester', true, true]);
+    const repos = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/repos`, { token: w.token })).json.repos;
+    assert.ok(repos.some((r: any) => r.fullName === 'acme/options-backtester'));
+    const wi = (await items(h, w)).find((x) => x.id === ok.json.workItemId);
+    assert.strictEqual(wi.source, 'product'); assert.strictEqual(wi.product.stack, 'Python / FastAPI');
+    assert.match(wi.rawRequest, /NEW product in an empty repository \(acme\/options-backtester\)/); assert.match(wi.rawRequest, /never applied by you/);
+    const v = await settled(h, w, wi.id);
+    assert.strictEqual(v.repo.fullName, 'acme/options-backtester'); assert.strictEqual(v.status, 'awaiting_gate');
+});
+
+it('platform: only a listed operator can read walkthrough requests; top-ups are refused when billing is off', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    await call(h.base, 'POST', '/v1/contact', { body: { name: 'Lin Chen', email: 'lin@example.test', message: 'Hello' } });
+    assert.strictEqual((await call(h.base, 'GET', '/v1/admin/leads', { token: w.token })).status, 404);
+    process.env.AIDLC_PLATFORM_ADMINS = `someone@else.test, ${w.email.toUpperCase()}`;
+    try {
+        // Sign-up does not prove the address, so a password account with an operator's email is NOT an operator…
+        assert.strictEqual((await call(h.base, 'GET', '/v1/admin/leads', { token: w.token })).status, 404, 'anyone could have registered that address');
+        // …until an identity provider vouches for it.
+        h.idp.google = { email: w.email, verified: true };
+        const sso = await googleRoundTrip(h); const cookie = `aidlc_session=${sso.cookies.aidlc_session}`;
+        const r = await call(h.base, 'GET', '/v1/admin/leads', { cookie }); assert.strictEqual(r.status, 200); assert.ok(r.json.leads.some((l: any) => l.email === 'lin@example.test'));
+        // That same first SSO sign-in ends whatever the earlier registrant held: their sessions and their password.
+        assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { token: w.token })).status, 401, 'the pre-existing session is revoked');
+        assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: w.email, password: 'correct-horse-1' } })).status, 400, 'the password set at sign-up no longer works');
+        w.token = (await call(h.base, 'POST', '/v1/auth/logout-all', { cookie, headers: { 'X-Requested-With': 'aidlc', 'X-Auth-Mode': 'token' }, body: {} })).json?.token || '';
+        const again = await googleRoundTrip(h); w.token = '';
+        (w as any).cookie = `aidlc_session=${again.cookies.aidlc_session}`;
+    } finally { delete process.env.AIDLC_PLATFORM_ADMINS; }
+    const viaCookie = (m: string, p2: string, body?: unknown) => call(h.base, m, p2, { cookie: (w as any).cookie, headers: { 'X-Requested-With': 'aidlc' }, body });
+    const bal = (await viaCookie('GET', `/v1/tenants/${w.tid}/billing/balance`)).json;
+    assert.strictEqual(bal.topUpAvailable, false); assert.deepStrictEqual(bal.packs, []);
+    assert.strictEqual((await viaCookie('POST', `/v1/tenants/${w.tid}/billing/order`, { amountInr: 500 })).status, 400);
+});
+
+it('homepage: every link leads to a real page or section, and the walkthrough form is stored', async () => {
+    const h = await harness();
+    const page = async (u: string) => { const r = await fetch(h.base + u, { redirect: 'manual' }); return { status: r.status, html: await r.text(), loc: r.headers.get('location') || '' }; };
+    const home = (await page('/')).html;
+    assert.ok(!/data-go=/.test(home.split('<script>')[0]), 'no link is left on the old catch-all router');
+    const targets = [...new Set([...home.matchAll(/data-to="([^"]+)"/g)].map((x) => x[1]))];
+    assert.ok(targets.length >= 15, 'links found');
+    const ids = (html: string) => new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((x) => x[1]));
+    const cache = new Map<string, { status: number; html: string; loc: string }>();
+    for (const t of targets) {
+        if (t === '@login' || t === '@signup' || t === '#top') continue;
+        if (t.startsWith('#')) { assert.ok(ids(home).has(t.slice(1)), `homepage section ${t} exists`); continue; }
+        const [pathname, hash] = t.split('#'); const key = pathname.split('?')[0];
+        if (!cache.has(key)) cache.set(key, await page(key));
+        const got = cache.get(key)!;
+        if (key.startsWith('/app')) { assert.strictEqual(got.status, 302, `${t} is guarded`); assert.match(got.loc, /^\/signin\?next=/); continue; }
+        assert.strictEqual(got.status, 200, `${t} loads`);
+        if (hash) assert.ok(ids(got.html).has(hash), `${t}: the section exists on the page`);
+    }
+    for (const u of ['/docs', '/contact', '/status', '/signin?mode=signup']) assert.strictEqual((await page(u)).status, 200, u);
+    for (const x of [...home.matchAll(/data-scroll="([^"]+)"/g)]) assert.ok(ids(home).has(x[1]), `scroll target ${x[1]}`);
+    // The walkthrough form.
+    assert.strictEqual((await call(h.base, 'POST', '/v1/contact', { body: { name: 'Ada', email: 'not-an-email' } })).status, 400);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/contact', { body: { name: 'Ada Lovelace', email: 'ada@example.test', company: 'Analytical', teamSize: '6–20', message: 'Show me a run.' } })).status, 201);
+    const leads = (await h.store.docList<any>('_platform', 'leads')).filter((l) => l.data.email === 'ada@example.test');
+    assert.strictEqual(leads.length, 1); assert.strictEqual(leads[0].data.email, 'ada@example.test'); assert.strictEqual(leads[0].data.topic, 'walkthrough');
+});
+
+it('cli + edit-yourself: start a run from a terminal, rewrite the PRD at its gate, and the human version ships', async () => {
+    const h = await harness(); const w = await newWorkspace(h); await connectTokenRepo(h, w, 'acme/checkout');
+    const key = (await call(h.base, 'POST', `/v1/tenants/${w.tid}/api-keys`, { token: w.token, body: { name: 'laptop' } })).json.token;
+    const cli = (args: string[], env: Record<string, string> = {}) => new Promise<{ code: number; out: string }>((resolve) => {
+        execFile(process.execPath, [path.join(process.cwd(), 'bin', 'aidlc.mjs'), ...args], { env: { PATH: process.env.PATH || '', AIDLC_URL: h.base, AIDLC_API_KEY: key, ...env }, timeout: 40_000 }, (err, stdout, stderr) => resolve({ code: err ? Number((err as any).code) || 1 : 0, out: String(stdout) + String(stderr) }));
+    });
+    assert.strictEqual((await cli(['run', 'short'])).code, 2, 'a one-word request is refused locally');
+    assert.match((await cli(['run', 'Add a health endpoint'], { AIDLC_API_KEY: 'ak.nope.nope.nope' })).out, /not authenticated/);
+    const run = await cli(['run', 'Add a GET /api/health endpoint with a regression test', '--repo', 'checkout', '--wait']);
+    assert.strictEqual(run.code, 0, run.out);
+    assert.match(run.out, /Started wi_\S+ on acme\/checkout/); assert.match(run.out, /awaiting gate · prd · gate: prd approval/); assert.match(run.out, /Waiting on a human — http:\/\/127\.0\.0\.1:\d+\/app\/work\/wi_/);
+    const wid = /Started (wi_\S+)/.exec(run.out)![1];
+    assert.match((await cli(['status', wid])).out, /awaiting gate · prd/);
+    // In CI the request is built from the failing run.
+    const ci = await cli(['run', '--from=ci'], { GITHUB_RUN_ID: '14829301', GITHUB_REPOSITORY: 'acme/checkout', GITHUB_WORKFLOW: 'CI', GITHUB_REF_NAME: 'main', GITHUB_SHA: 'abc1234def5678' });
+    assert.strictEqual(ci.code, 0, ci.out);
+    const ciItem = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items`, { token: w.token })).json.items.find((x: any) => /CI is failing on acme\/checkout/.test(x.rawRequest));
+    assert.match(ciItem.rawRequest, /actions\/runs\/14829301/); await settled(h, w, ciItem.id);
+    // "Edit yourself": the human rewrites the PRD at its gate.
+    const edit = (body: unknown, token = w.token) => call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/prd`, { token, body });
+    assert.strictEqual((await edit({ problem: 'Monitors need a liveness probe.', acceptanceCriteria: [] })).status, 400);
+    const ok = await edit({ problem: 'Uptime monitors need a cheap liveness probe.', acceptanceCriteria: 'GET /api/health returns 200.\n\nIt answers in under 50 ms.', outOfScope: ['Dependency checks'] });
+    assert.strictEqual(ok.status, 200); assert.deepStrictEqual(ok.json.prd.acceptanceCriteria, ['GET /api/health returns 200.', 'It answers in under 50 ms.']); assert.strictEqual(ok.json.prd.editedBy, w.email);
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.deepStrictEqual(v.engine.prd.acceptanceCriteria, ['GET /api/health returns 200.', 'It answers in under 50 ms.'], 'the human-edited PRD is what went downstream');
+    assert.strictEqual(v.gate.kind, 'pr_approval');
+    assert.strictEqual((await edit({ problem: 'Too late to edit this now.', acceptanceCriteria: ['x'] })).status, 400, 'after the gate it must be revised, not silently edited');
+    v = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: w.token })).json;
+    assert.ok(v.entries.some((e: any) => e.action === 'workitem.prd_edited' && e.target === wid && e.actor === w.email));
+});
+
+it('ci: a failing build on a connected repo opens a gated fix — only when the workspace asks for it', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    h.idp.app.installations[7070] = { account: 'acme', repos: [{ full_name: 'acme/app', default_branch: 'main' }] }; h.idp.github.installations.push(7070);
+    const { cookie } = await startInstall(h, w);
+    await call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=7070&setup_action=install', { cookie });
+    const inst = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/github`, { token: w.token })).json.installations[0];
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/repos`, { token: w.token, body: { installationId: inst.id, fullName: 'acme/app' } });
+    const hook = async (run: any, repo = 'acme/app') => {
+        const payload = JSON.stringify({ action: 'completed', installation: { id: 7070 }, repository: { full_name: repo }, workflow_run: run });
+        return call(h.base, 'POST', '/webhooks/github', { raw: payload, headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': 'workflow_run', 'X-Hub-Signature-256': 'sha256=' + crypto.createHmac('sha256', 'whsec-test').update(payload).digest('hex') } });
+    };
+    const red = { id: 99, run_number: 1287, name: 'CI', head_branch: 'main', head_sha: 'abc1234def5678', conclusion: 'failure', html_url: 'https://github.com/acme/app/actions/runs/99' };
+    const items = async () => (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items`, { token: w.token })).json.items;
+    await hook(red); assert.strictEqual((await items()).length, 0, 'off by default');
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { autoFixCi: true } });
+    await hook({ ...red, conclusion: 'success' }); await hook({ ...red, head_branch: 'aidlc/sbx_wi_1' }); await hook(red, 'acme/other');
+    assert.strictEqual((await items()).length, 0, 'a green run, our own branch, and an unconnected repo are ignored');
+    await hook(red); await hook(red);   // GitHub redelivers
+    const list = await items();
+    assert.strictEqual(list.length, 1, 'one work item per red run'); assert.strictEqual(list[0].title, 'Fix failing CI: CI on main (run #1287)'); assert.match(list[0].rawRequest, /SMALLEST change/);
+    const v = await settled(h, w, list[0].id);
+    assert.strictEqual(v.status, 'awaiting_gate', 'it goes through the same human gates as any other work');
+});
+
+it('credits: the wallet is durable, starts with starter credits, and each run debits it', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const bal = async () => (await call(h.base, 'GET', `/v1/tenants/${w.tid}/billing/balance`, { token: w.token })).json;
+    const start = await bal(); assert.strictEqual(start.balance, 50000); assert.strictEqual(start.entries[0].ref, 'starter credits');
+    await runToEnd(h, w, repo.id);
+    const after = await bal();
+    assert.strictEqual(after.balance, 50000 - Math.round(48213 * 0.006)); assert.strictEqual(after.entries.length, 2); assert.ok(after.entries[0].delta < 0);
+    assert.strictEqual(((await h.store.docGet(w.tid, 'credits', 'wallet')) as any).balance, after.balance, 'it lives in the database, not in memory');
+});
+
+it('models: a model can be set per stage; bad ids are refused; other knobs stay locked', async () => {
+    const h = await harness(); const w = await newWorkspace(h);
+    const set = (overrides: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/config`, { token: w.token, body: { overrides } });
+    assert.strictEqual((await set({ model: 'deepseek-flash', stageModels: { dev: { provider: 'anthropic', model: 'claude-sonnet-5' }, prd: { model: 'deepseek-flash' }, nonsense: { model: 'x' }, testing: { model: '' } } })).status, 200);
+    assert.deepStrictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/config`, { token: w.token })).json.config, { model: 'deepseek-flash', stageModels: { dev: { model: 'claude-sonnet-5', provider: 'anthropic' }, prd: { model: 'deepseek-flash' } } });
+    assert.strictEqual((await set({ stageModels: { dev: { model: 'rm -rf /; echo' } } })).status, 400);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/secrets`, { token: w.token, body: { name: 'MODEL_API_KEY_ANTHROPIC', value: 'sk-ant-per-stage-key' } })).status, 201);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/secrets`, { token: w.token, body: { name: 'MODEL_API_KEY_', value: 'sk-ant-per-stage-key' } })).status, 400);
+});
+
+// ── what a step changed (real git) ──────────────────────────────────────────────────────────────────────
+it('activity detail: every write and every command reports the exact diff it caused — in full', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-diff-repo-'));
+    const git = (c: string) => execSync(`git -c user.name=t -c user.email=t@t.test ${c}`, { cwd: repo, stdio: 'pipe' }).toString();
+    git('init -q -b main');
+    fs.writeFileSync(path.join(repo, 'app.py'), 'def greet():\n    return "hello"\n');
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'build/\n');
+    git('add -A'); git('commit -q -m base');
+    const ports = makeLocalAidlcPorts(new InMemoryWorkItemStore(), repo);
+    const box = await ports.sandbox.create('wi_diff', repo, 'main');
+    const seen: any[] = [];
+    const ctx: any = { mode: 'live', ports, stage: 'dev', stageRunId: 'r1', sink: { emit: (e: any) => seen.push(e) } };
+    try {
+        // 1) a brand-new file → an all-additions diff
+        await sandboxWriteFile.run({ sandboxId: box.sandboxId, path: 'server/health.py', content: 'def health():\n    return {"status": "ok"}\n' }, ctx);
+        const w1 = seen.pop().payload;
+        assert.strictEqual(w1.added, 2); assert.strictEqual(w1.removed, 0);
+        assert.match(w1.diff, /new file mode/); assert.match(w1.diff, /^\+def health\(\):$/m); assert.match(w1.diff, /^\+    return \{"status": "ok"\}$/m);
+        // 2) overwrite an existing file → only the changed line, with context
+        await sandboxWriteFile.run({ sandboxId: box.sandboxId, path: 'app.py', content: 'def greet():\n    return "hello, world"\n' }, ctx);
+        const w2 = seen.pop().payload;
+        assert.deepStrictEqual([w2.added, w2.removed], [1, 1]);
+        assert.match(w2.diff, /^-    return "hello"$/m); assert.match(w2.diff, /^\+    return "hello, world"$/m); assert.match(w2.diff, /^ def greet\(\):$/m);
+        assert.ok(!w2.diff.includes('health.py'), 'only THIS step\'s change, not the earlier write');
+        // 3) a shell edit (no file-write tool involved) is captured too; ignored paths are not
+        await sandboxRun.run({ sandboxId: box.sandboxId, cmd: `sed -i.bak 's/greet/salute/' app.py && rm app.py.bak && mkdir -p build && echo junk > build/out.bin` }, ctx);
+        const out = seen.pop().payload; assert.strictEqual(seen.pop().type, 'sandbox.command');
+        assert.strictEqual(out.exitCode, 0); assert.deepStrictEqual(out.files, [{ path: 'app.py', added: 1, removed: 1 }]);
+        assert.match(out.diff, /^-def greet\(\):$/m); assert.match(out.diff, /^\+def salute\(\):$/m); assert.ok(!out.diff.includes('build/'), 'gitignored output is not reported');
+        // 4) a command that changes nothing reports no diff (and still reports its exit code)
+        await sandboxRun.run({ sandboxId: box.sandboxId, cmd: 'ls >/dev/null; exit 3' }, ctx);
+        const quiet = seen.pop().payload; assert.strictEqual(quiet.exitCode, 3); assert.strictEqual(quiet.diff, null); assert.deepStrictEqual(quiet.files, []);
+        // 5) no limit: a 20,000-line file comes through whole
+        const big = Array.from({ length: 20000 }, (_, i) => `line_${i} = ${i}`).join('\n') + '\n';
+        await sandboxWriteFile.run({ sandboxId: box.sandboxId, path: 'data/big.py', content: big }, ctx);
+        const w5 = seen.pop().payload;
+        assert.strictEqual(w5.added, 20000); assert.ok(w5.diff.includes('+line_0 = 0') && w5.diff.includes('+line_19999 = 19999'), 'first and last line both present');
+        // The snapshots never touched the real index or working tree state.
+        assert.strictEqual(execSync('git diff --cached --name-only', { cwd: box.worktree }).toString(), '', 'nothing was staged in the real index');
+    } finally { fs.rmSync(box.worktree, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
+it('resume (real git): work done in one sandbox is pushed, and a brand-new sandbox picks the branch back up', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-resume-'));
+    const run = (cwd: string, c: string) => execSync(c, { cwd, stdio: 'pipe' }).toString().trim();
+    const keep = process.env.AIDLC_SANDBOX_ROOT;
+    try {
+        // A "GitHub" remote with one commit on main.
+        const remote = path.join(root, 'remote.git'); fs.mkdirSync(remote); run(remote, 'git init -q --bare -b main');
+        const seed = path.join(root, 'seed'); run(root, `git clone -q "${remote}" seed`);
+        fs.writeFileSync(path.join(seed, 'app.py'), 'print("v1")\n'); run(seed, 'git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m base && git push -q origin HEAD:main');
+        // Sandbox A: the engine works on a branch in a worktree, then the step ends.
+        const a = path.join(root, 'sandbox-a'); fs.mkdirSync(a); run(a, `git clone -q "${remote}" repo`);
+        process.env.AIDLC_SANDBOX_ROOT = path.join(a, 'worktrees');
+        const info = { sandboxId: 'sbx_wi_1', worktree: path.join(a, 'worktrees', 'sbx_wi_1'), branch: 'aidlc/sbx_wi_1', repoRoot: path.join(a, 'repo') };
+        fs.mkdirSync(path.join(a, 'worktrees')); run(info.repoRoot, `git worktree add -q -b ${info.branch} "${info.worktree}" main`);
+        fs.writeFileSync(path.join(info.worktree, 'health.py'), 'def health():\n    return {"status": "ok"}\n');
+        const firstPush = await commitAndPushBranch(info.sandboxId, info.branch, 'AIDLC: add health');
+        assert.deepStrictEqual([firstPush.branch, firstPush.pushed], [info.branch, true]); assert.match(firstPush.head!, /^[0-9a-f]{40}$/);
+        assert.match(run(remote, `git log --oneline ${info.branch}`), /AIDLC: add health/, 'the work is on the remote');
+        assert.strictEqual((await commitAndPushBranch(info.sandboxId, info.branch, 'AIDLC: nothing new')).head, firstPush.head, 'nothing to commit is not an error, and nothing moved');
+        fs.rmSync(a, { recursive: true, force: true });   // the sandbox is destroyed while the gate waits
+        // Sandbox B, later: fresh clone, different paths. The saved descriptor still points at sandbox A.
+        const b = path.join(root, 'sandbox-b'); fs.mkdirSync(b); run(b, `git clone -q "${remote}" repo`);
+        process.env.AIDLC_SANDBOX_ROOT = path.join(b, 'wt');
+        const back = await restoreWorktree(path.join(b, 'repo'), info, 'main');
+        assert.strictEqual(back.worktree, path.join(b, 'wt', 'sbx_wi_1')); assert.strictEqual(back.repoRoot, path.join(b, 'repo')); assert.strictEqual(back.branch, info.branch);
+        assert.strictEqual(fs.readFileSync(path.join(back.worktree, 'health.py'), 'utf8'), 'def health():\n    return {"status": "ok"}\n', 'the earlier work is there');
+        assert.strictEqual(run(back.worktree, 'git rev-parse --abbrev-ref HEAD'), info.branch);
+        // …and it can keep going: more work, another push, on the same branch.
+        fs.appendFileSync(path.join(back.worktree, 'health.py'), '# reviewed\n');
+        assert.strictEqual((await commitAndPushBranch(back.sandboxId, back.branch, 'AIDLC: follow-up')).pushed, true);
+        assert.strictEqual(run(remote, `git rev-list --count main..${info.branch}`), '2');
+        // A title is DATA. Shell syntax in it must be committed as text, never run.
+        const trap = path.join(root, 'pwned');
+        fs.appendFileSync(path.join(back.worktree, 'health.py'), '# titled\n');
+        await commitAndPushBranch(back.sandboxId, back.branch, `Fix \`touch ${trap}\` and $(touch ${trap}) in 'handler' "x"`);
+        assert.ok(!fs.existsSync(trap), 'nothing in the commit message was executed');
+        assert.match(run(back.worktree, 'git log -1 --format=%s'), /^Fix `touch .*pwned` and \$\(touch .*pwned\) in 'handler' "x"$/);
+        // A push that fails is an error, not "pushed".
+        fs.appendFileSync(path.join(back.worktree, 'health.py'), '# unpushable\n');
+        run(back.worktree, 'git remote set-url --push origin /nonexistent/remote.git');
+        await assert.rejects(commitAndPushBranch(back.sandboxId, back.branch, 'will not push'), /could not push the work branch/);
+        run(back.worktree, `git remote set-url --push origin "${remote}"`);
+        // Work that was built but is no longer on the remote must NOT quietly restart from the base.
+        await assert.rejects(restoreWorktree(path.join(b, 'repo'), { sandboxId: 'sbx_wi_3', worktree: '/gone', branch: 'aidlc/sbx_wi_3', repoRoot: '/gone' }, 'main', undefined, { mustExist: true }), /is not on the repository/);
+        await assert.rejects(restoreWorktree(path.join(b, 'repo'), { sandboxId: 'sbx_wi_4', worktree: '/gone', branch: 'x; rm -rf /', repoRoot: '/gone' }, 'main'), /unexpected name/);
+        // A stage that made NO commits on a brand-new branch still publishes the branch: the next step must find it.
+        const quiet = { sandboxId: 'sbx_wi_5', worktree: path.join(b, 'wt', 'sbx_wi_5'), branch: 'aidlc/sbx_wi_5', repoRoot: path.join(b, 'repo') };
+        run(quiet.repoRoot, `git worktree add -q -b ${quiet.branch} "${quiet.worktree}" main`);
+        assert.strictEqual((await commitAndPushBranch(quiet.sandboxId, quiet.branch, 'nothing changed')).pushed, true);
+        assert.match(run(remote, 'git branch --list aidlc/sbx_wi_5'), /aidlc\/sbx_wi_5/, 'the empty branch is on the remote');
+        // After the pull request is merged and its branch deleted, the work item must still be able to finish:
+        // the branch is no longer the only copy of the work, so its absence is not an error.
+        run(remote, 'git branch -D aidlc/sbx_wi_5');
+        fs.rmSync(quiet.worktree, { recursive: true, force: true }); run(quiet.repoRoot, 'git worktree prune && git branch -D aidlc/sbx_wi_5');
+        const afterMerge = await restoreWorktree(path.join(b, 'repo'), quiet, 'main', undefined, { mustExist: false });
+        assert.ok(fs.existsSync(path.join(afterMerge.worktree, 'app.py')), 'a merge confirmation can still run');
+        // …and finishing that step must not put an empty work branch back into the customer's repository.
+        await commitAndPushBranch(afterMerge.sandboxId, afterMerge.branch, 'checkpoint', undefined, { publishIfAbsent: false });
+        assert.strictEqual(run(remote, 'git branch --list aidlc/sbx_wi_5'), '', 'the deleted branch stays deleted');
+        // An agent that switches to another branch inside the sandbox: its commits still arrive on the WORK branch.
+        const wander = { sandboxId: 'sbx_wi_6', worktree: path.join(b, 'wt', 'sbx_wi_6'), branch: 'aidlc/sbx_wi_6', repoRoot: path.join(b, 'repo') };
+        run(wander.repoRoot, `git worktree add -q -b ${wander.branch} "${wander.worktree}" main`);
+        run(wander.worktree, 'git checkout -q -b feature/elsewhere'); fs.writeFileSync(path.join(wander.worktree, 'wandered.py'), 'x = 1\n');
+        const wp = await commitAndPushBranch(wander.sandboxId, wander.branch, 'work done on the wrong branch');
+        assert.match(run(remote, `git ls-tree --name-only ${wander.branch}`), /wandered\.py/, 'what was committed is what arrived on the work branch');
+        // The push only ever moves the remote FORWARD. A person's commit on the work branch is never overwritten…
+        const human = path.join(root, 'human'); run(root, `git clone -q "${remote}" human`); run(human, `git checkout -q ${wander.branch}`);
+        fs.writeFileSync(path.join(human, 'review-fix.py'), 'z = 3\n'); run(human, `git add -A && git -c user.name=h -c user.email=h@h.test commit -q -m "reviewer fix" && git push -q origin ${wander.branch}`);
+        const humanTip = run(human, 'git rev-parse HEAD');
+        fs.writeFileSync(path.join(wander.worktree, 'agent-more.py'), 'w = 4\n');
+        await assert.rejects(commitAndPushBranch(wander.sandboxId, wander.branch, 'agent keeps going'), /has commits this step does not have[\s\S]*Nothing was overwritten/);
+        assert.strictEqual(run(remote, `git rev-parse ${wander.branch}`), humanTip, 'the reviewer\'s commit is still the tip');
+        // …and when the sandbox has nothing the remote lacks, there is simply nothing to send.
+        run(wander.worktree, 'git reset -q --hard HEAD~1');   // back to what was pushed; the remote is one commit ahead
+        assert.strictEqual((await commitAndPushBranch(wander.sandboxId, wander.branch, 'nothing new')).pushed, true);
+        assert.strictEqual(run(remote, `git rev-parse ${wander.branch}`), humanTip);
+        // An agent that leaves HEAD on the default branch must not reset the work branch to it.
+        run(wander.worktree, 'git checkout -q --detach origin/main');
+        await commitAndPushBranch(wander.sandboxId, wander.branch, 'on main').catch(() => undefined);
+        assert.strictEqual(run(remote, `git rev-parse ${wander.branch}`), humanTip, 'the work branch still holds the work');
+        run(wander.worktree, 'git checkout -q feature/elsewhere');
+        // A remote branch that EXISTS but is behind the work (its last push never arrived) is not accepted as the work.
+        fs.writeFileSync(path.join(wander.worktree, 'unpushed.py'), 'y = 2\n'); run(wander.worktree, 'git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m unpushed');   // never pushed
+        const lost = run(wander.worktree, 'git rev-parse HEAD'); assert.notStrictEqual(lost, wp.head);
+        const c3 = path.join(root, 'sandbox-c'); fs.mkdirSync(c3); run(c3, `git clone -q "${remote}" repo`); process.env.AIDLC_SANDBOX_ROOT = path.join(c3, 'wt');
+        await assert.rejects(restoreWorktree(path.join(c3, 'repo'), { ...wander, head: lost }, 'main', undefined, { mustExist: true }), /does not contain the latest work/);
+        const good = await restoreWorktree(path.join(c3, 'repo'), { ...wander, head: wp.head }, 'main', undefined, { mustExist: true });
+        assert.ok(fs.existsSync(path.join(good.worktree, 'wandered.py')), 'the branch that does hold the recorded commit restores');
+        process.env.AIDLC_SANDBOX_ROOT = path.join(b, 'wt');
+        // A work item whose branch was never pushed (it paused before building) gets a fresh branch off main.
+        const fresh = await restoreWorktree(path.join(b, 'repo'), { sandboxId: 'sbx_wi_2', worktree: '/gone', branch: 'aidlc/sbx_wi_2', repoRoot: '/gone' }, 'main');
+        assert.ok(fs.existsSync(path.join(fresh.worktree, 'app.py'))); assert.strictEqual(run(fresh.worktree, 'git rev-parse --abbrev-ref HEAD'), 'aidlc/sbx_wi_2');
+    } finally { if (keep) process.env.AIDLC_SANDBOX_ROOT = keep; else delete process.env.AIDLC_SANDBOX_ROOT; fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 // ── Kubernetes Job sandbox (against a fake cluster API) ─────────────────────────────────────────────────
@@ -536,7 +1810,7 @@ async function startFakeK8s(): Promise<FakeK8s> {
     return st;
 }
 const k8sSpec = (runId: string): SandboxSpec => ({ tenantId: 'ten_K8S', runId, repoFullName: 'acme/app', branch: 'main', cloneToken: '', secrets: {}, egressAllowlist: [], timeoutMs: 60_000 });
-const k8sJob = (runId: string) => ({ runId, tenantId: 'ten_K8S', engine: 'fake' as const, config: PLATFORM_DEFAULTS, secrets: { MODEL_API_KEY: 'sk-model-key-1234' }, workItem: { title: 't', rawRequest: 'r', createdBy: 'u' }, repo: { fullName: 'acme/app', defaultBranch: 'main' } });
+const k8sJob = (runId: string) => ({ runId, tenantId: 'ten_K8S', engine: 'fake' as const, action: { type: 'start' as const }, autoApproveStages: ['prd', 'deploy'], config: PLATFORM_DEFAULTS, secrets: { MODEL_API_KEY: 'sk-model-key-1234' }, workItem: { title: 't', rawRequest: 'r', createdBy: 'u' }, repo: { fullName: 'acme/app', defaultBranch: 'main' } });
 
 it('sandbox(k8s-job): one locked-down Job + one Secret per run; result arrives over the callback; both are deleted', async () => {
     const h = await harness(); const k = await startFakeK8s();
@@ -559,11 +1833,16 @@ it('sandbox(k8s-job): one locked-down Job + one Secret per run; result arrives o
         assert.deepStrictEqual(pod.volumes.map((v: any) => v.name), ['job', 'work']); assert.strictEqual(pod.volumes[0].secret.secretName, name);
         assert.strictEqual(secret.metadata.ownerReferences[0].uid, 'uid-1', 'the Secret is owned by the Job (garbage-collected with it)');
         // Play the runner: read the job file the pod would mount, call back like runner.ts does.
-        const file = JSON.parse(secret.stringData['job.json']);
+        const onDisk = JSON.parse(secret.stringData['job.json']);
+        assert.deepStrictEqual(Object.keys(onDisk), ['bootstrap'], 'the Secret holds a one-time code — no key, no token');
+        assert.ok(!secret.stringData['job.json'].includes('sk-model-key-1234')); assert.strictEqual(onDisk.bootstrap.url, 'http://aidlc.aidlc.svc/internal/runs/run_K8S_1');
+        assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_K8S_1/bootstrap', { body: { code: 'wrong-code' } })).status, 401);
+        const file = (await call(h.base, 'POST', '/internal/runs/run_K8S_1/bootstrap', { body: { code: onDisk.bootstrap.code } })).json;
         assert.strictEqual(file.callback.url, 'http://aidlc.aidlc.svc/internal/runs/run_K8S_1'); assert.strictEqual(file.job.secrets.MODEL_API_KEY, 'sk-model-key-1234');
+        assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_K8S_1/bootstrap', { body: { code: onDisk.bootstrap.code } })).status, 401, 'the code works once: whatever reads the file later gets nothing');
         await call(h.base, 'POST', '/internal/runs/run_K8S_1/events', { token: file.callback.token, body: { events: [{ type: 'stage_start', payload: { stage: 'dev' } }] } });
         await call(h.base, 'POST', '/internal/runs/run_K8S_1/result', { token: file.callback.token, body: { output: { state: 'awaiting_gate', costTokens: 9, prUrl: 'https://github.com/acme/app/pull/2' } } });
-        assert.deepStrictEqual(await running, { state: 'awaiting_gate', costTokens: 9, prUrl: 'https://github.com/acme/app/pull/2', stage: undefined });
+        assert.deepStrictEqual(await running, { state: 'awaiting_gate', costTokens: 9, prUrl: 'https://github.com/acme/app/pull/2', stage: undefined, inputTokens: 0, cachedTokens: 0 });
         assert.deepStrictEqual(events, ['sandbox.created', 'stage_start']);
         await sbx.destroy();
         assert.deepStrictEqual(k.deleted, [`/apis/batch/v1/namespaces/aidlc/jobs/${name}`, `/api/v1/namespaces/aidlc/secrets/${name}`]);
@@ -601,4 +1880,448 @@ it('sandbox(k8s-job): a pod that dies mid-run fails the run; a pod that never st
         assert.strictEqual(seen[0][0], 'sandbox.fallback'); assert.match(seen[0][1].reason, /could not create the run's Job \(403\)/);
         assert.ok(seen.some(([t]) => t === 'stage_done'), 'the run really executed on the fallback');
     } finally { k.close(); }
+});
+
+
+it('new product (GitHub App): the person who connected GitHub must be allowed, by that account\'s own rules, to create the repository', async () => {
+    const h = await harness();
+    h.idp.app.installations[7373] = { account: 'bigorg', repos: [{ full_name: 'bigorg/site', default_branch: 'main' }] }; h.idp.github.installations.push(7373);
+    const body = { name: 'new-thing', intent: 'A service that backtests options strategies against historical chains.', stack: 'Python / FastAPI', cloud: 'OCI' };
+    const connect = async (w: { token: string; tid: string }) => { const { cookie } = await startInstall(h, w); assert.match((await call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=7373&setup_action=install', { cookie })).headers.get('location') || '', /github=connected/); };
+    const mk = (w: { token: string; tid: string }, extra: Record<string, unknown> = {}) => call(h.base, 'POST', `/v1/tenants/${w.tid}/products`, { token: w.token, body: { ...body, ...extra } });
+    const before = h.idp.createdRepos.length;
+    try {
+        // A member of an organisation that does not let members create repositories: they can push, they cannot create.
+        h.idp.github.orgRole = 'member'; h.idp.github.membersCanCreate = false;
+        const member = await newWorkspace(h, 'Member'); await connect(member);
+        const no = await mk(member); assert.strictEqual(no.status, 400); assert.match(no.json.error, /not allowed to create private repositories in bigorg/);
+        assert.strictEqual(h.idp.createdRepos.length, before, 'nothing was created on GitHub');
+        // The organisation lets members create PRIVATE repositories only.
+        h.idp.github.membersCanCreate = true;
+        const priv = await newWorkspace(h, 'PrivOnly'); await connect(priv);
+        assert.match((await mk(priv, { visibility: 'public' })).json.error, /not allowed to create public repositories/);
+        assert.strictEqual((await mk(priv)).status, 201);
+        // The settings are not shown to this member at all → GitHub did not confirm it → no.
+        h.idp.github.membersCanCreate = undefined;
+        const blind = await newWorkspace(h, 'Blind'); await connect(blind); assert.strictEqual((await mk(blind, { name: 'blind-thing' })).status, 400);
+        // An owner of the organisation may.
+        h.idp.github.orgRole = 'admin';
+        const owner = await newWorkspace(h, 'Owner'); await connect(owner);
+        assert.strictEqual((await mk(owner, { name: 'owner-thing', visibility: 'public' })).status, 201);
+        // Not a member at all (an outside collaborator with push on one repository).
+        h.idp.github.orgRole = null;
+        const outside = await newWorkspace(h, 'Outside'); await connect(outside); assert.strictEqual((await mk(outside, { name: 'outside-thing' })).status, 400);
+        // A connection made before this was recorded says nothing about the person: reconnect first.
+        await h.store.docDelete(owner.tid, 'gh_access', '7373');
+        assert.match((await mk(owner, { name: 'later-thing' })).json.error, /Reconnect GitHub/);
+    } finally { delete h.idp.github.orgRole; delete h.idp.github.membersCanCreate; h.idp.github.installations = h.idp.github.installations.filter((i) => i !== 7373); }
+});
+
+it('retrieval by meaning: files are embedded once per content hash on the control plane, ranked for the work item, and fused with the keyword ranking', async () => {
+    // A stand-in embeddings endpoint: a vector of "concepts", so words that share a meaning land close together.
+    const concepts: Array<[RegExp, number]> = [[/sign.?in|log.?in|auth|session|credential|password/i, 0], [/invoice|billing|tax|total|payment|charge/i, 1], [/health|liveness|uptime|status/i, 2], [/email|mail|notify|smtp/i, 3]];
+    const calls: Array<{ n: number; dims?: number }> = []; let refuseDims = false, down = false, limitOnce = false, garbage = false; const seen: any[] = [];
+    const srv = http.createServer(async (req, res) => {
+        const b = JSON.parse(await body(req) || '{}'); const input: string[] = Array.isArray(b.input) ? b.input : [b.input];
+        if (down) { res.writeHead(503); return res.end('{}'); }
+        if (garbage) { res.writeHead(200); return res.end('tok_live_abcdef SECRET INTERNAL PAGE'); }
+        if (limitOnce) { limitOnce = false; res.writeHead(429, { 'Retry-After': '1' }); return res.end('{}'); }
+        seen.push(b);
+        if (refuseDims && b.dimensions) { res.writeHead(400); return res.end('{"error":"dimensions not supported"}'); }
+        calls.push({ n: input.length, dims: b.dimensions });
+        assert.strictEqual(req.headers.authorization, 'Bearer emb-key'); assert.strictEqual(b.model, 'test-embed');
+        const data = input.map((t, index) => { const v = new Array(16).fill(0.01); for (const [re, i] of concepts) if (re.test(t)) v[i] = 1; return { index, embedding: v }; }).reverse();   // out of order, as allowed
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ data }));
+    });
+    const port = await listen(srv);
+    const F = (p: string, blob: string, summary: string, symbols: string[] = []) => ({ path: p, blob, lang: 'TypeScript', bytes: 100, lines: 10, symbols, summary });
+    const spine: any = { version: 1, repo: 'acme/app', commit: 'c1', builtAt: '', stats: {}, commands: {}, map: '', docs: [], files: [
+        F('src/identity/gatekeeper.ts', 'a1', 'Checks a password and opens a session'), F('src/money/ledger.ts', 'b1', 'Invoice totals and tax'),
+        F('src/ops/ping.ts', 'c1', 'Liveness endpoint'), F('src/util/strings.ts', 'd1', 'String helpers'), { path: 'go.mod', blob: 'e1', lang: '', bytes: 0, lines: 0, symbols: [], summary: '' }] };
+    const store = new InMemoryDataStore();
+    try {
+        // Not configured: nothing is embedded, nothing is ranked, and the keyword ranking is all there is.
+        assert.strictEqual(await syncVectors(store, 't1', 'r1', spine), null); assert.deepStrictEqual(await semanticPaths(store, 't1', 'r1', 'let people log in'), []);
+        assert.deepStrictEqual(retrieve(spine, 'let people log in').map((x) => x.path), [], 'no shared words: keywords alone find nothing');
+        process.env.AIDLC_EMBEDDINGS_BASE_URL = `http://127.0.0.1:${port}`; process.env.AIDLC_EMBEDDINGS_MODEL = 'test-embed'; process.env.AIDLC_EMBEDDINGS_API_KEY = 'emb-key';
+        assert.deepStrictEqual(await syncVectors(store, 't1', 'r1', spine), { embedded: 4, kept: 0 }, 'every described file once; the path-only entry is not sent');
+        assert.strictEqual(calls[0].dims, 256);
+        // The request shares no word with the file — and finds it.
+        const sem = await semanticPaths(store, 't1', 'r1', 'let people log in');
+        assert.strictEqual(sem[0], 'src/identity/gatekeeper.ts'); assert.ok(!sem.includes('src/util/strings.ts'), 'files no closer than average are not offered');
+        assert.strictEqual(retrieve(spine, 'let people log in', 12, sem)[0].path, 'src/identity/gatekeeper.ts');
+        // Fusion: a file both rankings agree on comes first; a path that is not in the index is ignored.
+        const fused = retrieve(spine, 'ledger rounding for the invoice', 12, ['src/money/ledger.ts', 'not/in/index.ts', 'src/ops/ping.ts']).map((x) => x.path);
+        assert.strictEqual(fused[0], 'src/money/ledger.ts'); assert.ok(!fused.includes('not/in/index.ts'));
+        // Only what changed is embedded again; a file that is gone is forgotten.
+        calls.length = 0;
+        const next = { ...spine, files: [F('src/identity/gatekeeper.ts', 'a2', 'Sends the welcome email'), ...spine.files.slice(1, 3)] };
+        assert.deepStrictEqual(await syncVectors(store, 't1', 'r1', next), { embedded: 1, kept: 2 }); assert.deepStrictEqual(calls.map((c) => c.n), [1]);
+        const doc = await store.docGet<any>('t1', CONTEXT_VEC_DOC, 'r1'); assert.deepStrictEqual(Object.keys(doc.vecs).sort(), ['src/identity/gatekeeper.ts', 'src/money/ledger.ts', 'src/ops/ping.ts']);
+        assert.ok(doc.vecs['src/ops/ping.ts'].v.length < 400, 'a vector is a few hundred bytes');
+        assert.strictEqual((await semanticPaths(store, 't1', 'r1', 'smtp notifications'))[0], 'src/identity/gatekeeper.ts', 'the new description is what is searched');
+        assert.deepStrictEqual(await semanticPaths(store, 't2', 'r1', 'smtp notifications'), [], 'another workspace has no access to these vectors');
+        // Voyage's dialect: the size is `output_dimension`, texts are marked document or query, and a rate limit is waited out.
+        process.env.AIDLC_EMBEDDINGS_DIALECT = 'voyage'; process.env.AIDLC_EMBEDDINGS_RETRY_SCALE_MS = '1'; seen.length = 0; limitOnce = true;
+        assert.deepStrictEqual(await syncVectors(store, 't1', 'r3', spine), { embedded: 4, kept: 0 }, 'the 429 was retried, not dropped');
+        await semanticPaths(store, 't1', 'r3', 'let people log in');
+        assert.deepStrictEqual(seen.map((b) => [b.input_type, b.output_dimension, b.dimensions]), [['document', 256, undefined], ['query', 256, undefined]]);
+        delete process.env.AIDLC_EMBEDDINGS_DIALECT;
+        // A model that cannot shorten its vectors still works; an endpoint that is down costs nothing but the ranking.
+        refuseDims = true; assert.deepStrictEqual(await syncVectors(store, 't1', 'r2', spine), { embedded: 4, kept: 0 }); refuseDims = false;
+        // A file that CHANGED keeps its previous vector when the provider fails — a little stale beats missing.
+        down = true; await assert.rejects(syncVectors(store, 't1', 'r1', { ...next, files: [next.files[0], { ...next.files[1], blob: 'b9' }, next.files[2], F('src/new.ts', 'n1', 'New')] }));
+        assert.strictEqual((await store.docGet<any>('t1', CONTEXT_VEC_DOC, 'r1')).vecs['src/money/ledger.ts'].b, 'b1', 'the old vector is still there');
+        // A query made while a run is starting never waits out a rate limit: one attempt, then keyword-only.
+        down = false; limitOnce = true; const tq = Date.now(); await assert.rejects(semanticPaths(store, 't1', 'r1', 'smtp notifications')); assert.ok(Date.now() - tq < 2000); limitOnce = false;
+        // The endpoint's own words are never repeated back.
+        garbage = true; await assert.rejects(semanticPaths(store, 't1', 'r1', 'x y z'), (e: any) => e.message === 'embeddings endpoint did not return JSON'); garbage = false;
+        down = true; await assert.rejects(syncVectors(store, 't1', 'r1', { ...next, files: [...next.files, F('src/new.ts', 'n1', 'New')] }));
+        assert.ok((await store.docGet<any>('t1', CONTEXT_VEC_DOC, 'r1')).vecs['src/money/ledger.ts'], 'the vectors it had are still there'); down = false;
+
+        // End to end: a run's job carries the by-meaning ranking, and no vector or embeddings key.
+        const h = await harness(); const w = await newWorkspace(h, 'Sem'); const repo = await connectTokenRepo(h, w, 'acme/sem');
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/repos/${repo.id}/index`, { token: w.token })).status, 202);
+        for (let i = 0; i < 100 && !(await h.store.docGet(w.tid, CONTEXT_VEC_DOC, repo.id)); i++) await new Promise((z) => setTimeout(z, 50));
+        const v = await settled(h, w, await submit(h, w, repo.id, 'Report server uptime to the monitoring dashboard'));
+        assert.strictEqual(v.engine.contextSeen.relevant[0], 'src/api/health.py', 'found by meaning: the request shares no word with "Liveness endpoint"');
+    } finally { delete process.env.AIDLC_EMBEDDINGS_BASE_URL; delete process.env.AIDLC_EMBEDDINGS_MODEL; delete process.env.AIDLC_EMBEDDINGS_API_KEY; delete process.env.AIDLC_EMBEDDINGS_DIALECT; delete process.env.AIDLC_EMBEDDINGS_RETRY_SCALE_MS; srv.close(); }
+});
+
+it('stored evidence: uploads that overlap are all counted, and the size limit holds exactly', async () => {
+    const store = new InMemoryDataStore(); const prevMax = process.env.AIDLC_ARTIFACT_MAX_MB;
+    process.env.AIDLC_ARTIFACT_MAX_MB = String(1000 / (1024 * 1024));   // 1000 bytes
+    let base = ''; const statuses: number[] = [];
+    // A sandbox that does one thing: upload 12 files of 300 bytes at the same moment, with its run's own token.
+    const app = createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub: RunnerHub) => ({ create: async () => ({ ref: 'x', exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }), writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
+        runJob: async (job: any, emit: any) => {
+            const { token, done } = hub.register(job.runId, job.tenantId, emit, {}); done.catch(() => undefined);
+            const data = Buffer.alloc(300, 7).toString('base64');
+            try { statuses.push(...await Promise.all(Array.from({ length: 12 }, (_, i) => fetch(`${base}/internal/runs/${job.runId}/artifacts`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ name: `shot${i}.png`, contentType: 'image/png', dataBase64: data }) }).then((r) => r.status)))); } catch (e) { console.error('UPLOAD ERR', e); }
+            hub.release(job.runId); throw new Error('uploads done');
+        } }) }) as any });
+    base = `http://127.0.0.1:${await listen(app.server)}`;
+    try {
+        const su = await call(base, 'POST', '/v1/auth/signup', { body: { email: `ev${Date.now()}@example.test`, password: 'correct-horse-1', workspaceName: 'Ev' }, headers: { 'X-Auth-Mode': 'token' } }); const T = `/v1/tenants/${su.json.tenant.id}`, tok = su.json.token;
+        const inst = await call(base, 'POST', `${T}/installations`, { token: tok, body: { accountLogin: 'acme' } });
+        const repo = await call(base, 'POST', `${T}/repos`, { token: tok, body: { installationId: inst.json.id, fullName: 'acme/ev', defaultBranch: 'main' } });
+        const wi = await call(base, 'POST', `${T}/work-items`, { token: tok, body: { repoId: repo.json.id, rawRequest: 'Change how invoice totals are rounded' } });
+        for (let i = 0; i < 100 && statuses.length < 12; i++) await new Promise((z) => setTimeout(z, 50));
+        if (!statuses.length) console.error('WI', wi.status, wi.text, JSON.stringify((await call(base, 'GET', `${T}/work-items/${wi.json.workItemId}`, { token: tok })).json).slice(0, 600));
+        assert.deepStrictEqual(statuses, new Array(12).fill(201));
+        const tid = su.json.tenant.id; const idx = await store.docList<{ size: number }>(tid, 'artifact_idx', { limit: 100 });
+        const kept = idx.reduce((n, d) => n + d.data.size, 0), counted = (await store.docGet<{ bytes: number }>(tid, 'settings', 'artifact_bytes'))!.bytes;
+        assert.strictEqual(counted, kept, 'the running total is exactly what is stored — no upload was lost from the count');
+        assert.strictEqual(idx.length, 3, '1000 bytes holds three 300-byte files: the nine oldest were removed');
+        assert.strictEqual((await store.docList(tid, 'artifacts', { limit: 100 })).length, 3);
+    } finally { if (prevMax === undefined) delete process.env.AIDLC_ARTIFACT_MAX_MB; else process.env.AIDLC_ARTIFACT_MAX_MB = prevMax; app.server.close(); }
+});
+
+
+it('vendor contracts: the worked examples published by Slack, Jira and Razorpay verify, and Linear\'s documented payload is understood', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Vendors'); await connectTokenRepo(h, w, 'acme/vendors');
+    const secret = (name: string, value: string) => call(h.base, 'POST', `/v1/tenants/${w.tid}/secrets`, { token: w.token, body: { name, value } });
+    // Slack — "Verifying requests from Slack": the signing secret, timestamp, body and signature printed on that page.
+    const integ = (body: unknown) => call(h.base, 'POST', `/v1/tenants/${w.tid}/integrations`, { token: w.token, body });
+    assert.strictEqual((await integ({ slackSigningSecret: '8f742231b10e8888abcd99yyyzzz85a5' })).status, 200); void secret;
+    const slackBody = 'token=xyzz0WbapA4vBCDEFasx0q6G&team_id=T1DC2JH3J&team_domain=testteamnow&channel_id=G8PSS9T3V&channel_name=foobar&user_id=U2CERLKJA&user_name=roadrunner&command=%2Fwebhook-collect&text=&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1DC2JH3J%2F397700885554%2F96rGlfmibIGlgcZRskXaIFfN&trigger_id=398738663015.47445629121.803a0bc887a14d10d2c447fce8b6703c';
+    const slack = (sig: string, raw = slackBody) => call(h.base, 'POST', `/integrations/slack/${w.tid}/command`, { raw, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': '1531420618', 'X-Slack-Signature': sig } });
+    const docSig = 'v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503';
+    assert.strictEqual((await slack(docSig)).status, 401, 'a genuine request from 2018 is refused today: the five-minute window');
+    const realNow = Date.now; Date.now = () => 1531420618_000 + 120_000;   // two minutes after Slack sent it
+    try {
+        const ok = await slack(docSig); assert.strictEqual(ok.status, 200, ok.text); assert.strictEqual(ok.json.response_type, 'ephemeral'); assert.strictEqual(typeof ok.json.text, 'string');
+        assert.strictEqual((await slack(docSig.replace(/.$/, '0'))).status, 401);
+        assert.strictEqual((await slack(docSig, slackBody + '&text=approve')).status, 401, 'the signature covers the exact bytes of the body');
+    } finally { Date.now = realNow; }
+    // Jira — the admin webhook's secret: X-Hub-Signature with the example printed in Atlassian's documentation.
+    const js = await integ({ jiraSecret: "It's a Secret to Everybody" }); assert.strictEqual(js.status, 200, js.text); assert.ok(!js.json.jiraSignedUrl.includes('token='), 'the signed URL carries no secret');
+    const jira = (raw: string, headers: Record<string, string>, q = '') => call(h.base, 'POST', `/integrations/jira/${w.tid}/webhook${q}`, { raw, headers: { 'Content-Type': 'application/json', ...headers } });
+    const hub = 'sha256=a4771c39fbe90f317c7824e83ddef3caae9cb3d976c214ace1f2937e133263c9';
+    assert.strictEqual((await jira('Hello World!', { 'X-Hub-Signature': hub })).status, 200, 'the documented signature is accepted (and a body that is not an issue event is ignored)');
+    assert.strictEqual((await jira('Hello World?', { 'X-Hub-Signature': hub })).status, 401);
+    assert.strictEqual((await jira('Hello World!', { 'X-Hub-Signature': hub.replace('a477', 'b477') }, `?token=${encodeURIComponent("It's a Secret to Everybody")}`)).status, 401, 'a wrong signature is not rescued by the URL');
+    assert.strictEqual((await jira('{}', {})).status, 401, 'neither proof: refused');
+    // The issue shape in Atlassian's example: string id, labels as strings, description as a string.
+    const jiraEv = JSON.stringify({ timestamp: 1606480436302, webhookEvent: 'jira:issue_updated', issue_event_type_name: 'issue_generic', issue: { id: '99291', self: 'https://your-domain.atlassian.net/rest/api/2/issue/99291', key: 'JRA-20002', fields: { summary: 'I feel the need for speed', created: '2009-12-16T23:46:10.612-0600', description: 'Make the issue nav load 10x faster', labels: ['UI', 'dialogue', 'sliploop'] } } });
+    const jr = await jira(jiraEv, { 'X-Hub-Signature': 'sha256=' + crypto.createHmac('sha256', "It's a Secret to Everybody").update(jiraEv).digest('hex') });
+    assert.match(jr.json.workItemId, /^wi_/); let wi = (await items(h, w)).find((x) => x.id === jr.json.workItemId);
+    assert.strictEqual(wi.title, 'JRA-20002: I feel the need for speed'); assert.strictEqual(wi.signal.link, 'https://your-domain.atlassian.net/browse/JRA-20002'); assert.match(wi.rawRequest, /10x faster/);
+    await settled(h, w, wi.id);
+    // Linear — the envelope and Issue fields from Linear's published schema: labels are objects WITH names, beside labelIds.
+    assert.strictEqual((await integ({ linearSecret: 'lin_wh_documented_shape_0001' })).status, 200);
+    const linear = (ev: unknown) => { const raw = JSON.stringify(ev); return call(h.base, 'POST', `/integrations/linear/${w.tid}/webhook`, { raw, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Linear-Event': 'Issue', 'Linear-Delivery': '234d1a4e-b617-4388-90fe-adc3633d6b72', 'Linear-Timestamp': String(Date.now()), 'User-Agent': 'Linear-Webhook', 'Linear-Signature': crypto.createHmac('sha256', 'lin_wh_documented_shape_0001').update(raw).digest('hex') } }); };
+    const lev = (ts: number) => ({ action: 'create', type: 'Issue', actor: { id: 'u1', name: 'Ada' }, createdAt: new Date().toISOString(), organizationId: 'org1', webhookId: 'wh1', webhookTimestamp: ts, url: 'https://linear.app/acme/issue/ENG-77/refund-rounding',
+        data: { id: 'a1b2c3d4-0000-4000-8000-000000000077', identifier: 'ENG-77', number: 77, title: 'Refund rounding is off by a paisa', description: null, url: 'https://linear.app/acme/issue/ENG-77/refund-rounding', priority: 2, teamId: 't1', stateId: 's1', labelIds: ['l1', 'l2'], labels: [{ id: 'l1', name: 'Bug', color: '#eb5757', parentId: null }, { id: 'l2', name: 'Sliploop', color: '#26b5ce' }] } });
+    assert.strictEqual((await linear(lev(Date.now() - 6 * 60_000))).status, 401, 'a delivery replayed later is refused');
+    const lr = await linear(lev(Date.now())); assert.match(lr.json.workItemId, /^wi_/, lr.text);
+    wi = (await items(h, w)).find((x) => x.id === lr.json.workItemId); assert.strictEqual(wi.title, 'ENG-77: Refund rounding is off by a paisa', 'an issue with no description still starts');
+    await settled(h, w, wi.id);
+    // Razorpay — the order id, payment id, secret and signature from the verification sample in its integration guide.
+    const rz = new RazorpayBilling('rzp_test_documented', 'EnLs21M47BllR3X8PSFtjtbd');
+    assert.strictEqual(rz.verifyPaymentSignature('order_IEIaMR65cu6nz3', 'pay_IH4NVgf4Dreq1l', '0d4e745a1838664ad6c9c9902212a32d627d68e917290b0ad5f08ff4561bc50f'), true);
+    assert.strictEqual(rz.verifyPaymentSignature('order_IEIaMR65cu6nz3', 'pay_IH4NVgf4Dreq1X', '0d4e745a1838664ad6c9c9902212a32d627d68e917290b0ad5f08ff4561bc50f'), false);
+    assert.strictEqual(rz.verifyPaymentSignature('order_IEIaMR65cu6nz3', 'pay_IH4NVgf4Dreq1l', ''), false);
+});
+
+
+it('names: first and last name come from Google or GitHub sign-in, are shown for correction, and a saved correction is never overwritten', async () => {
+    const h = await harness(); const saved = { google: { ...h.idp.google }, github: { ...h.idp.github, emails: [...h.idp.github.emails] } };
+    const prof = async (cookie: string) => { const me = (await call(h.base, 'GET', '/v1/auth/me', { cookie })).json; return { tid: me.tenant.id, me, p: (await call(h.base, 'GET', `/v1/tenants/${me.tenant.id}/profile`, { cookie })).json }; };
+    const github = async () => { const start = await call(h.base, 'GET', '/auth/github/start'); const to = new URL(start.headers.get('location')!);
+        return sessionOf(await call(h.base, 'GET', `/auth/github/callback?code=ok&state=${encodeURIComponent(to.searchParams.get('state')!)}`, { cookie: `aidlc_oauth=${start.cookies.aidlc_oauth}` })); };
+    try {
+        // Google states the two names separately — a two-word given name is kept whole.
+        h.idp.google = { email: 'maryann@names.test', verified: true, name: 'Mary Ann de la Cruz', given: 'Mary Ann', family: 'de la Cruz' };
+        let cookie = sessionOf(await googleRoundTrip(h)); let v = await prof(cookie);
+        assert.deepStrictEqual([v.p.me.firstName, v.p.me.lastName, v.p.me.nameFrom, v.p.me.nameConfirmed], ['Mary Ann', 'de la Cruz', 'google', false]);
+        assert.strictEqual(v.me.user.name, 'Mary Ann de la Cruz'); assert.ok(!('names' in v.p.profile), 'other people\'s names are not handed out with the workspace profile');
+        // She corrects it; the hint goes away; signing in again does not put Google's version back.
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${v.tid}/profile`, { cookie, headers: { 'X-Requested-With': 'aidlc' }, body: { firstName: 'Mary-Ann', lastName: 'Cruz' } })).status, 200);
+        cookie = sessionOf(await googleRoundTrip(h)); v = await prof(cookie);
+        assert.deepStrictEqual([v.p.me.firstName, v.p.me.lastName, v.p.me.nameFrom, v.p.me.nameConfirmed, v.me.user.name], ['Mary-Ann', 'Cruz', null, true, 'Mary-Ann Cruz']);
+        // GitHub has one free-text name: first word, and the rest.
+        h.idp.github = { ...h.idp.github, login: 'linus', name: 'Linus B. Torvalds', emails: [{ email: 'linus@names.test', primary: true, verified: true }] };
+        v = await prof(await github()); assert.deepStrictEqual([v.p.me.firstName, v.p.me.lastName, v.p.me.nameFrom], ['Linus', 'B. Torvalds', 'github']);
+        // …and often no name at all: nothing is invented, the fields are simply empty to fill in.
+        h.idp.github = { ...h.idp.github, login: 'ghost', name: null, emails: [{ email: 'ghost@names.test', primary: true, verified: true }] };
+        v = await prof(await github()); assert.deepStrictEqual([v.p.me.firstName, v.p.me.lastName, v.p.me.nameFrom], ['', '', null]);
+        // A name is text from outside: markup and control characters do not survive, and it is bounded.
+        h.idp.google = { email: 'odd@names.test', verified: true, name: 'x', given: '<img src=x onerror=1>\u0007Bob' + 'b'.repeat(80), family: '  ' };
+        v = await prof(sessionOf(await googleRoundTrip(h))); assert.ok(!/[<>\u0007]/.test(v.p.me.firstName) && v.p.me.firstName.length <= 40 && v.p.me.lastName === '', JSON.stringify(v.p.me));
+    } finally { h.idp.google = saved.google; h.idp.github = saved.github; }
+});
+
+
+it('embeddings setting: a workspace uses the platform\'s provider, its own endpoint, or none — the platform\'s is the default for everyone', async () => {
+    const hits: Array<{ who: string; auth: string; n: number }> = [];
+    const mk = async (who: string) => { const srv = http.createServer(async (req, res) => { const b = JSON.parse(await body(req) || '{}'); const input: string[] = Array.isArray(b.input) ? b.input : [b.input];
+        if (req.headers.authorization !== `Bearer ${who}-key-12345`) { res.writeHead(401); return res.end('{"message":"bad key"}'); }
+        hits.push({ who, auth: String(req.headers.authorization), n: input.length });
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ data: input.map((t, index) => ({ index, embedding: Array.from({ length: 16 }, (_, i) => (/health|liveness|uptime/i.test(t) && i === 2 ? 1 : 0.01)) })) })); });
+        return { srv, port: await listen(srv) }; };
+    const plat = await mk('platform'), own = await mk('own');
+    const prevAllow = process.env.AIDLC_METRICS_ALLOW_HOSTS;
+    process.env.AIDLC_EMBEDDINGS_BASE_URL = `http://127.0.0.1:${plat.port}`; process.env.AIDLC_EMBEDDINGS_MODEL = 'plat-embed'; process.env.AIDLC_EMBEDDINGS_API_KEY = 'platform-key-12345';
+    try {
+        const h = await harness(); const w = await newWorkspace(h, 'Emb'); const repo = await connectTokenRepo(h, w, 'acme/emb'); const T = `/v1/tenants/${w.tid}`;
+        const get = async () => (await call(h.base, 'GET', `${T}/embeddings`, { token: w.token })).json;
+        const set = (b: unknown) => call(h.base, 'POST', `${T}/embeddings`, { token: w.token, body: b });
+        const index = async () => { await call(h.base, 'POST', `${T}/repos/${repo.id}/index`, { token: w.token }); for (let i = 0; i < 100; i++) { if (!(await call(h.base, 'GET', `${T}/repos/${repo.id}/context`, { token: w.token })).json.indexing) break; await new Promise((z) => setTimeout(z, 40)); } await new Promise((z) => setTimeout(z, 150)); };
+        // Default for a workspace on the platform's model key: the platform's provider.
+        let e = await get(); assert.deepStrictEqual([e.mode, e.chosen, e.platform.model, e.active], ['platform', false, 'plat-embed', true]);
+        await index(); assert.ok(hits.some((x) => x.who === 'platform')); assert.strictEqual((await get()).filesEmbedded, 3);
+        // Its own endpoint: private addresses are refused, a wrong key fails the test call and nothing is saved…
+        assert.match((await set({ mode: 'own', baseUrl: `http://127.0.0.1:${own.port}`, model: 'own-embed', apiKey: 'own-key-12345' })).json.error, /plain https|private network/);
+        process.env.AIDLC_METRICS_ALLOW_HOSTS = `127.0.0.1:${own.port}`;   // (the test endpoint is local)
+        const bad = await set({ mode: 'own', baseUrl: `http://127.0.0.1:${own.port}/`, model: 'own-embed', apiKey: 'wrong-key-12345' });
+        assert.strictEqual(bad.status, 400); assert.match(bad.json.error, /did not return embeddings/); assert.strictEqual((await get()).mode, 'platform');
+        // …a working one is saved, the old vectors are dropped, and the files are embedded again by THEIR provider.
+        hits.length = 0;
+        const ok = await set({ mode: 'own', baseUrl: `http://127.0.0.1:${own.port}/embeddings`, model: 'own-embed', apiKey: 'own-key-12345' });
+        assert.strictEqual(ok.status, 200, ok.text); assert.deepStrictEqual([ok.json.mode, ok.json.baseUrl, ok.json.model, ok.json.keySet], ['own', `http://127.0.0.1:${own.port}`, 'own-embed', true]);
+        assert.ok(!JSON.stringify(ok.json).includes('own-key-12345'), 'the key is never returned');
+        for (let i = 0; i < 60 && (await get()).filesEmbedded < 3; i++) await new Promise((z) => setTimeout(z, 40));
+        assert.strictEqual((await get()).filesEmbedded, 3); assert.ok(hits.length && hits.every((x) => x.who === 'own'), 'nothing more went to the platform\'s provider');
+        // A run is ranked through their endpoint.
+        hits.length = 0; const v = await settled(h, w, await submit(h, w, repo.id, 'Report server uptime to the monitoring dashboard'));
+        assert.strictEqual(v.engine.contextSeen.relevant[0], 'src/api/health.py'); assert.ok(hits.some((x) => x.who === 'own' && x.n === 1)); assert.ok(hits.every((x) => x.who === 'own'));
+        // The saved key belongs to the host it was typed for; the base URL cannot smuggle a path.
+        assert.match((await set({ mode: 'own', baseUrl: `http://127.0.0.1:${plat.port}`, model: 'own-embed' })).json.error, /enter the API key again/);
+        assert.match((await set({ mode: 'own', baseUrl: `http://127.0.0.1:${own.port}/x?`, model: 'own-embed' })).json.error, /must not contain/);
+        // Off: vectors are deleted and nothing is sent anywhere.
+        assert.strictEqual((await set({ mode: 'off' })).json.filesEmbedded, 0); hits.length = 0;
+        await index(); await settled(h, w, await submit(h, w, repo.id, 'Report server uptime to the status page'));
+        assert.deepStrictEqual(hits, []); assert.strictEqual((await get()).active, false);
+        // Only an admin may change where file descriptions are sent.
+        const inv = await call(h.base, 'POST', `${T}/invites`, { token: w.token, body: { email: 'viewer@emb.test', role: 'viewer' } });
+        if (inv.status === 201 && inv.json.token) { const j = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: inv.json.token, password: 'correct-horse-2' }, headers: { 'X-Auth-Mode': 'token' } }); if (j.json?.token) assert.strictEqual((await call(h.base, 'POST', `${T}/embeddings`, { token: j.json.token, body: { mode: 'platform' } })).status, 403); }
+        // A workspace that brings its own model key gets the same default — the platform's provider — and can turn it off.
+        const b = await newWorkspace(h, 'Byo'); const rb = await connectTokenRepo(h, b, 'acme/byo');
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${b.tid}/secrets`, { token: b.token, body: { name: 'MODEL_API_KEY', value: 'sk-their-own-model-key-000001' } })).status, 201);
+        e = (await call(h.base, 'GET', `/v1/tenants/${b.tid}/embeddings`, { token: b.token })).json; assert.deepStrictEqual([e.mode, e.chosen, e.ownModelKey, e.active], ['platform', false, true, true]);
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${b.tid}/embeddings`, { token: b.token, body: { mode: 'off' } })).json.active, false);
+        hits.length = 0; await call(h.base, 'POST', `/v1/tenants/${b.tid}/repos/${rb.id}/index`, { token: b.token }); await new Promise((z) => setTimeout(z, 600));
+        assert.deepStrictEqual(hits, [], 'once switched off, not one file description leaves');
+    } finally { delete process.env.AIDLC_EMBEDDINGS_BASE_URL; delete process.env.AIDLC_EMBEDDINGS_MODEL; delete process.env.AIDLC_EMBEDDINGS_API_KEY; if (prevAllow === undefined) delete process.env.AIDLC_METRICS_ALLOW_HOSTS; else process.env.AIDLC_METRICS_ALLOW_HOSTS = prevAllow; plat.srv.close(); own.srv.close(); }
+});
+
+
+it('approver groups: a gate given to a group is decided by its members only (owners can step in), everywhere the gate can be decided', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Groups'); const repo = await connectTokenRepo(h, w, 'acme/groups'); const T = `/v1/tenants/${w.tid}`;
+    const join = async (email: string, role: 'member' | 'admin') => { const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email, role } }); assert.strictEqual(inv.status, 201, inv.text);
+        const r = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } }); assert.ok(r.json.token, r.text);
+        const me = await call(h.base, 'GET', '/v1/auth/me', { token: r.json.token }); return { token: r.json.token as string, id: me.json.user.id as string, tid: w.tid }; };
+    const priya = await join('priya@groups.test', 'member'), sam = await join('sam@groups.test', 'member'), adm = await join('adm@groups.test', 'admin');
+    const grp = (tok: string, body: unknown, id = '') => call(h.base, 'POST', `${T}/groups${id ? '/' + id : ''}`, { token: tok, body });
+    // Only an admin manages groups; members must be real, active people of this workspace.
+    assert.strictEqual((await grp(priya.token, { name: 'Sneaky', members: [priya.id] })).status, 403);
+    const product = (await grp(w.token, { name: 'Product', members: [priya.id, 'usr_nobody'] })).json.group; assert.deepStrictEqual(product.members, [priya.id]);
+    const release = (await grp(adm.token, { name: 'Release', members: [sam.id] })).json.group;
+    assert.match((await grp(w.token, { name: 'product', members: [] })).json.error, /already a group/);
+    const gov = (b: unknown) => call(h.base, 'POST', `${T}/governance`, { token: w.token, body: b });
+    const set = await gov({ gateGroups: { prd_approval: [product.id, 'grp_unknown'], pr_approval: [release.id], not_a_gate: [product.id] }, adminOnlyGates: [] });
+    assert.deepStrictEqual(set.json.governance.gateGroups, { prd_approval: [product.id], pr_approval: [release.id] }, 'unknown groups and gates are dropped');
+    const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); let v = await settled(h, w, wid); assert.strictEqual(v.gate.kind, 'prd_approval');
+    const view = async (tok: string) => (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: tok })).json;
+    const decide = (tok: string, decision = 'approve') => call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: tok, body: { decision } });
+    // PRD gate → Product. Sam (member, not in Product) and the ADMIN are both refused, and are told who decides.
+    assert.deepStrictEqual([(await view(sam.token)).canDecide, (await view(sam.token)).whoDecides], [false, 'Product (or a workspace owner)']);
+    for (const tok of [sam.token, adm.token]) { const r = await decide(tok); assert.strictEqual(r.status, 403); assert.match(r.json.error, /decided by Product/); }
+    assert.strictEqual((await decide(sam.token, 'reject')).status, 403, 'rejecting is deciding too');
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/prd`, { token: sam.token, body: { problem: 'x'.repeat(40) } })).status, 403, 'nor may they rewrite the PRD at its gate');
+    assert.strictEqual((await view(priya.token)).canDecide, true);
+    assert.strictEqual((await decide(priya.token)).status, 202); v = await settled(h, w, wid); assert.strictEqual(v.gate.kind, 'pr_approval');
+    // PR gate → Release. Priya, who just approved the PRD, cannot approve this one; Sam can.
+    assert.strictEqual((await decide(priya.token)).status, 403);
+    // Removing someone from a group takes effect at once; adding them back restores it.
+    await grp(w.token, { name: 'Release', members: [] }, release.id); assert.strictEqual((await decide(sam.token)).status, 403);
+    assert.strictEqual((await view(w.token)).canDecide, true, 'an owner can always step in — a group with nobody in it cannot strand the work');
+    await grp(w.token, { name: 'Release', members: [sam.id] }, release.id);
+    // Deleting a group hands its gates back to the ordinary rule (here: any member).
+    assert.strictEqual((await call(h.base, 'DELETE', `${T}/groups/${product.id}`, { token: w.token })).status, 200);
+    assert.deepStrictEqual((await call(h.base, 'GET', `${T}/governance`, { token: w.token })).json.governance.gateGroups, { pr_approval: [release.id] });
+    assert.strictEqual((await decide(sam.token)).status, 202); await settled(h, w, wid);
+    const trail = (await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.map((x: any) => x.action);
+    for (const a of ['group.created', 'group.updated', 'group.deleted']) assert.ok(trail.includes(a), a);
+});
+
+
+it('approver groups by scope: a work item\'s own approvers beat its repository\'s, which beat the workspace\'s — gate by gate', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Scopes'); const T = `/v1/tenants/${w.tid}`;
+    const pay = await connectTokenRepo(h, w, 'acme/payments'), docs = await connectTokenRepo(h, w, 'acme/docs');
+    const join = async (email: string) => { const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email, role: 'member' } });
+        const r = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } });
+        return { token: r.json.token as string, id: (await call(h.base, 'GET', '/v1/auth/me', { token: r.json.token })).json.user.id as string, tid: w.tid }; };
+    const ann = await join('ann@scopes.test'), bo = await join('bo@scopes.test'), cy = await join('cy@scopes.test');
+    const grp = async (name: string, members: string[]) => (await call(h.base, 'POST', `${T}/groups`, { token: w.token, body: { name, members } })).json.group.id as string;
+    const everyone = await grp('Everyone', [ann.id]), finance = await grp('Finance', [bo.id]), incident = await grp('Incident', [cy.id]);
+    await call(h.base, 'POST', `${T}/governance`, { token: w.token, body: { gateGroups: { prd_approval: [everyone], pr_approval: [everyone] }, adminOnlyGates: [], blockSelfApproval: false } });
+    // The payments repository has its own approvers for the PRD gate only.
+    assert.strictEqual((await call(h.base, 'POST', `${T}/repos/${pay.id}/gate-groups`, { token: ann.token, body: { gateGroups: { prd_approval: [finance] } } })).status, 403, 'an admin\'s setting');
+    const rs = await call(h.base, 'POST', `${T}/repos/${pay.id}/gate-groups`, { token: w.token, body: { gateGroups: { prd_approval: [finance, 'grp_nope'], bogus: [finance] } } });
+    assert.deepStrictEqual(rs.json.gateGroups, { prd_approval: [finance] });
+    const rg = (await call(h.base, 'GET', `${T}/repos/${pay.id}/gate-groups`, { token: w.token })).json; assert.deepStrictEqual(rg.inherited, { prd_approval: [everyone], pr_approval: [everyone] });
+    const decide = (who: { token: string }, wid: string) => call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: who.token, body: { decision: 'approve' } });
+    const view = async (who: { token: string }, wid: string) => (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: who.token })).json;
+    // Another repository is untouched: the workspace's group decides.
+    const d1 = await submit(h, { token: ann.token, tid: w.tid }, docs.id, 'Fix the typo in the install guide heading'); await settled(h, w, d1);
+    assert.strictEqual((await decide(bo, d1)).status, 403); assert.strictEqual((await view(ann, d1)).whoDecidesFrom, 'workspace'); assert.strictEqual((await decide(ann, d1)).status, 202); await settled(h, w, d1);
+    // In payments: PRD → Finance (repository). The workspace's group is refused there.
+    const p1 = await submit(h, w, pay.id, 'Change how invoice totals are rounded'); let v = await settled(h, w, p1);
+    assert.deepStrictEqual([(await view(ann, p1)).canDecide, (await view(ann, p1)).whoDecides, (await view(ann, p1)).whoDecidesFrom], [false, 'Finance (or a workspace owner)', 'repository']);
+    assert.strictEqual((await decide(ann, p1)).status, 403); assert.strictEqual((await decide(bo, p1)).status, 202); v = await settled(h, w, p1); assert.strictEqual(v.gate.kind, 'pr_approval');
+    // …and its PR gate, which the repository did not set, still falls back to the workspace.
+    assert.strictEqual((await decide(bo, p1)).status, 403); assert.strictEqual((await view(ann, p1)).whoDecidesFrom, 'workspace');
+    // This one work item gets its own approvers for the PR gate: they win over both.
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${p1}/gate-groups`, { token: bo.token, body: { gateGroups: { pr_approval: [incident] } } })).status, 403);
+    assert.deepStrictEqual((await call(h.base, 'POST', `${T}/work-items/${p1}/gate-groups`, { token: w.token, body: { gateGroups: { pr_approval: [incident] } } })).json.gateGroups, { pr_approval: [incident] });
+    const wg = (await call(h.base, 'GET', `${T}/work-items/${p1}/gate-groups`, { token: w.token })).json; assert.deepStrictEqual(wg.inherited.prd_approval, [finance], 'what it would otherwise inherit is shown');
+    assert.strictEqual((await decide(ann, p1)).status, 403); assert.strictEqual((await view(cy, p1)).whoDecidesFrom, 'work item');
+    // The override survives the item's other records being updated, and a deleted group falls back rather than locking the gate.
+    assert.strictEqual((await view(w, p1)).meta.source, 'web');
+    await call(h.base, 'DELETE', `${T}/groups/${incident}`, { token: w.token });
+    assert.strictEqual((await view(ann, p1)).whoDecidesFrom, 'workspace'); assert.strictEqual((await decide(cy, p1)).status, 403);
+    assert.strictEqual((await decide(ann, p1)).status, 202); await settled(h, w, p1);
+    // Clearing a repository's setting hands it back to the workspace.
+    assert.deepStrictEqual((await call(h.base, 'POST', `${T}/repos/${pay.id}/gate-groups`, { token: w.token, body: { gateGroups: {} } })).json.gateGroups, {});
+    assert.strictEqual((await call(h.base, 'GET', `${T}/repos/nope/gate-groups`, { token: w.token })).status, 404);
+});
+
+
+it('approvals manager + "any member": a manager sets who decides without being an admin, and a repository or work item can open a gate the workspace restricts', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Mgr'); const T = `/v1/tenants/${w.tid}`; const repo = await connectTokenRepo(h, w, 'acme/mgr');
+    const join = async (email: string, role: string) => { const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email, role } }); assert.strictEqual(inv.json.role, role);
+        const r = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } });
+        const me = (await call(h.base, 'GET', '/v1/auth/me', { token: r.json.token })).json; assert.strictEqual(me.user.role, role); return { token: r.json.token as string, id: me.user.id as string, tid: w.tid }; };
+    const mgr = await join('mgr@mgr.test', 'manager'), dev = await join('dev@mgr.test', 'member');
+    const post = (who: { token: string }, path: string, body: unknown) => call(h.base, 'POST', `${T}${path}`, { token: who.token, body });
+    // The manager can do the three approval jobs…
+    const g = await post(mgr, '/groups', { name: 'Leads', members: [dev.id] }); assert.strictEqual(g.status, 201, g.text); const leads = g.json.group.id;
+    assert.strictEqual((await post(dev, '/groups', { name: 'Nope', members: [] })).status, 403, 'an ordinary member cannot');
+    const before = (await call(h.base, 'GET', `${T}/governance`, { token: w.token })).json.governance;
+    const gv = await post(mgr, '/governance', { gateGroups: { prd_approval: [leads] }, autoApproveStages: ['prd', 'dev'], adminOnlyGates: [], blockSelfApproval: false, approvalsRequired: 3, lifecyclePackage: 'ship_to_pr' });
+    assert.strictEqual(gv.status, 200, gv.text); assert.deepStrictEqual(gv.json.governance.gateGroups, { prd_approval: [leads] });
+    // …and ONLY those: everything else in that request was ignored.
+    assert.deepStrictEqual([gv.json.governance.autoApproveStages, gv.json.governance.adminOnlyGates, gv.json.governance.blockSelfApproval, gv.json.governance.approvalsRequired, gv.json.governance.lifecyclePackage], [before.autoApproveStages, before.adminOnlyGates, before.blockSelfApproval, before.approvalsRequired, before.lifecyclePackage]);
+    assert.ok(before.adminOnlyGates.includes('pr_approval') && before.approvalsRequired === 1);
+    // Nothing else an admin does is open to them.
+    for (const [path, body] of [['/users/invites', { email: 'x@mgr.test' }], ['/secrets', { name: 'MODEL_API_KEY', value: 'sk-0000000000000000' }], ['/embeddings', { mode: 'off' }], [`/users/${dev.id}`, { role: 'admin' }], [`/users/${mgr.id}`, { role: 'admin' }]] as Array<[string, unknown]>)
+        assert.strictEqual((await post(mgr, path, body)).status, 403, path);
+    assert.strictEqual((await call(h.base, 'GET', `${T}/audit`, { token: mgr.token })).status, 403);
+    // Being the manager is not being an approver: they are not in Leads, so they cannot decide its gate.
+    const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); await settled(h, w, wid);
+    const decide = (who: { token: string }, id = wid) => post(who, `/work-items/${id}/gate`, { decision: 'approve' });
+    assert.strictEqual((await decide(mgr)).status, 403);
+    // "Any member" for this one work item opens the gate, although the workspace gives it to Leads.
+    const any = await post(mgr, `/work-items/${wid}/gate-groups`, { gateGroups: { prd_approval: ['*', leads] } }); assert.deepStrictEqual(any.json.gateGroups, { prd_approval: ['*'] }, 'any member stands alone');
+    const view = (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: mgr.token })).json; assert.deepStrictEqual([view.canDecide, view.whoDecides, view.whoDecidesFrom], [true, 'any member', 'work item']);
+    assert.strictEqual((await decide(mgr)).status, 202); let v = await settled(h, w, wid); assert.strictEqual(v.gate.kind, 'pr_approval');
+    // The PR gate is owners-and-admins by default: a repository can open that up too, and only that repository.
+    assert.strictEqual((await decide(dev)).status, 403);
+    assert.deepStrictEqual((await post(mgr, `/repos/${repo.id}/gate-groups`, { gateGroups: { pr_approval: ['*'] } })).json.gateGroups, { pr_approval: ['*'] });
+    assert.strictEqual((await decide(dev)).status, 202); await settled(h, w, wid);
+    // "Any member" is not accepted for the workspace as a whole — there, leaving a gate empty already means the ordinary rule.
+    assert.deepStrictEqual((await post(w, '/governance', { gateGroups: { prd_approval: ['*'] } })).json.governance.gateGroups, {});
+    // An admin can make someone a manager and take it away; a manager's sessions follow the role at once.
+    assert.strictEqual((await post(w, `/users/${mgr.id}`, { role: 'member' })).status, 200);
+    assert.notStrictEqual((await post(mgr, '/groups', { name: 'After', members: [] })).status, 201);
+});
+
+
+it('approver groups cannot be walked around: gate-skipping packages, "send it back", re-running a later stage, and stale approvals', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'NoBypass'); const T = `/v1/tenants/${w.tid}`; const repo = await connectTokenRepo(h, w, 'acme/nobypass');
+    const join = async (email: string, role = 'member') => { const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email, role } });
+        const r = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } });
+        return { token: r.json.token as string, id: (await call(h.base, 'GET', '/v1/auth/me', { token: r.json.token })).json.user.id as string, tid: w.tid }; };
+    const priya = await join('priya@nb.test'), bo = await join('bo@nb.test'), sam = await join('sam@nb.test'), mgr = await join('mgr@nb.test', 'manager');
+    const post = (who: { token: string }, path: string, body: unknown) => call(h.base, 'POST', `${T}${path}`, { token: who.token, body });
+    const product = (await post(w, '/groups', { name: 'Product', members: [priya.id, bo.id] })).json.group.id;
+    await post(w, '/governance', { gateGroups: { prd_approval: [product] }, adminOnlyGates: [], blockSelfApproval: true, approvalsRequired: 2 });
+    // 1. A package that skips the PRD gate is refused to someone who could not approve that gate — and allowed to someone who could.
+    const prd = 'A complete PRD. '.repeat(20);
+    const skip = (who: { token: string }) => post(who, '/work-items', { repoId: repo.id, rawRequest: prd, lifecyclePackage: 'design_to_production' });
+    const refused = await skip(sam); assert.strictEqual(refused.status, 403); assert.match(refused.json.error, /skips the PRD gate, which is decided by Product/);
+    assert.match((await skip(priya)).json.error, /requires 2 approvals/, 'a group member cannot skip it alone either, while two approvals are required');
+    // 2. At the open PRD gate, someone outside the group can neither send it back nor re-run a stage…
+    const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); let v = await settled(h, w, wid); assert.strictEqual(v.gate.kind, 'prd_approval');
+    for (const [verb, body] of [['message', { text: 'please redo this' }], ['revise', { stage: 'prd', text: 'again' }]] as Array<[string, unknown]>) {
+        const r = await post(sam, `/work-items/${wid}/${verb}`, body); assert.strictEqual(r.status, 403, verb); assert.match(r.json.error, /decided by Product/); }
+    // …and approvals already given survive their attempt.
+    assert.strictEqual((await post(priya, `/work-items/${wid}/gate`, { decision: 'approve' })).json.pending, 1);
+    assert.strictEqual((await post(sam, `/work-items/${wid}/message`, { text: 'reset the count' })).status, 403);
+    assert.strictEqual((await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json.approvals.have.length, 1);
+    // 3. Rewriting the PRD at its gate clears approvals given for the old text: the editor's own approval is then 1 of 2, not 2 of 2.
+    assert.strictEqual((await post(bo, `/work-items/${wid}/prd`, { problem: 'Delete the billing tables entirely.', acceptanceCriteria: ['tables are gone'] })).status, 200);
+    assert.deepStrictEqual((await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json.approvals.have, []);
+    assert.strictEqual((await post(bo, `/work-items/${wid}/gate`, { decision: 'approve' })).json.pending, 1);
+    assert.strictEqual((await post(priya, `/work-items/${wid}/gate`, { decision: 'approve' })).status, 202); v = await settled(h, w, wid);
+    // 4. "Any member" widens who decides, but the workspace's safeguards stay: still two approvers, still no self-approval, and no API keys.
+    const mine = await submit(h, { token: mgr.token, tid: w.tid }, repo.id, 'Add a CSV export of invoices to the billing page'); await settled(h, w, mine);
+    assert.deepStrictEqual((await post(mgr, `/work-items/${mine}/gate-groups`, { gateGroups: { prd_approval: ['*'] } })).json.gateGroups, { prd_approval: ['*'] });
+    const self = await post(mgr, `/work-items/${mine}/gate`, { decision: 'approve' }); assert.strictEqual(self.status, 403); assert.match(self.json.error, /someone else must approve/);
+    assert.strictEqual((await post(sam, `/work-items/${mine}/gate`, { decision: 'approve' })).json.pending, 1, 'an outsider may now approve — as one of two');
+    const key = (await post(w, '/api-keys', { name: 'ci' })).json.token as string; assert.ok(key);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${mine}/gate`, { token: key, body: { decision: 'approve' } })).status, 403, 'an API key is not a second approver');
+    // 5. A "no" stays a no: after the PRD is rejected (or rewritten and not yet approved), nobody can resume downstream of it.
+    await post(w, '/governance', { gateGroups: { prd_approval: [product] }, adminOnlyGates: [], approvalsRequired: 1, blockSelfApproval: false });
+    const rj = await submit(h, w, repo.id, 'Change the rounding of tax on invoices'); await settled(h, w, rj);
+    assert.strictEqual((await post(priya, `/work-items/${rj}/gate`, { decision: 'approve' })).status, 202); v = await settled(h, w, rj); assert.strictEqual(v.gate.kind, 'pr_approval');
+    assert.strictEqual((await post(w, `/work-items/${rj}/gate`, { decision: 'reject' })).status, 202); await settled(h, w, rj);
+    assert.strictEqual((await post(sam, `/work-items/${rj}/revise`, { stage: 'prd', text: 'ALSO ADD AN UNREVIEWED ADMIN ENDPOINT' })).status, 202); v = await settled(h, w, rj); assert.strictEqual(v.gate.kind, 'prd_approval');
+    assert.strictEqual((await post(priya, `/work-items/${rj}/gate`, { decision: 'reject' })).status, 202); v = await settled(h, w, rj); assert.notStrictEqual(v.status, 'awaiting_gate');
+    for (const who of [sam, priya, w]) { const r = await post(who, `/work-items/${rj}/revise`, { stage: 'dev', text: 'build it anyway' }); assert.strictEqual(r.status, 409); assert.match(r.json.error, /PRD has not been approved/); }
+    assert.strictEqual((await post(sam, `/work-items/${rj}/revise`, { stage: 'prd', text: 'take the endpoint out again' })).status, 202, 'going back THROUGH the gate is always open');
+    v = await settled(h, w, rj); assert.strictEqual(v.gate.kind, 'prd_approval');
+    // 6. A gate-skipping package cannot stand in for approvals the workspace wants from other people.
+    await post(w, '/governance', { gateGroups: { prd_approval: [product] }, approvalsRequired: 2, blockSelfApproval: true });
+    assert.match((await skip(priya)).json.error, /requires 2 approvals/);
+    await post(w, '/governance', { gateGroups: { prd_approval: [product] }, approvalsRequired: 1, blockSelfApproval: true });
+    assert.match((await skip(priya)).json.error, /someone other than the submitter/);
+    await post(w, '/governance', { gateGroups: { prd_approval: [product] }, approvalsRequired: 1, blockSelfApproval: false });
+    assert.strictEqual((await skip(priya)).status, 202, 'where one approval by the submitter is acceptable, a group member may skip');
+    // A member can still talk to the agent at a gate nobody restricted.
+    await post(w, '/governance', { gateGroups: {}, adminOnlyGates: [], approvalsRequired: 1 });
+    const open = await submit(h, w, repo.id, 'Rename the invoices page title to Billing'); await settled(h, w, open);
+    assert.strictEqual((await post(sam, `/work-items/${open}/message`, { text: 'also update the nav label' })).status, 202); await settled(h, w, open);
 });

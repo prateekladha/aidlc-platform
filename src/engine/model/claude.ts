@@ -54,7 +54,8 @@ function blocksFor(m: Msg): { role: 'user' | 'assistant'; content: Block[] } {
     const content: Block[] = [];
     if (m.text) content.push({ type: 'text', text: m.text });
     for (const f of m.files || []) {
-        if (f.dataBase64) content.push({ type: 'image', source: { type: 'base64', media_type: f.mimeType, data: f.dataBase64 } });
+        if (f.dataBase64 && f.mimeType === 'application/pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: f.dataBase64 } } as any);
+        else if (f.dataBase64) content.push({ type: 'image', source: { type: 'base64', media_type: f.mimeType, data: f.dataBase64 } });
     }
     for (const c of m.toolCalls || []) {
         content.push({ type: 'tool_use', id: c.id, name: c.name, input: c.args });

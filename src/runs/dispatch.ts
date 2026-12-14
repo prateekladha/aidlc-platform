@@ -6,6 +6,8 @@
 // agnostic (E2B/Firecracker, Vault, Postgres swap in without touching this file). The `engine` seam is where
 // the hardened AIDLC Supervisor is plugged in (Phase-1 port); the scaffold stubs it.
 
+import { syncVectors, semanticPaths, embedConfig, type EmbedCfg } from '../context/embed';
+const embedFor = (deps: { embeddings?(t: string): Promise<EmbedCfg | null> }, tenantId: string): Promise<EmbedCfg | null> => (deps.embeddings ? deps.embeddings(tenantId).catch(() => null) : Promise.resolve(embedConfig()));
 import type { DataStore } from '../db/store';
 import type { TenantContext } from '../tenancy/context';
 import type { SandboxProvider, Sandbox } from '../sandbox/provider';
@@ -13,6 +15,7 @@ import type { SecretProvider } from '../secrets/provider';
 import type { Meter } from '../billing/meter';
 import type { Run, RunState, ResolvedConfig } from '../types';
 import { resolveConfig } from '../tenancy/config';
+import type { RunAction, JobAttachment } from './job';
 
 /** Mints a short-lived token scoped to ONE repo (wraps onboarding/github.mintInstallationToken in prod). */
 export interface GitHubTokenMinter {
@@ -26,13 +29,31 @@ export interface EngineRunInput {
     config: ResolvedConfig;
     secrets: Record<string, string>;   // JIT tenant secrets (model key, GitHub App creds) — never persisted
     cloneToken?: string;               // short-lived repo-scoped GitHub App token ('' when the tenant uses their own token)
+    action?: RunAction;                // what this step does (default: start the pipeline)
+    engineItem?: unknown;              // the engine's persisted work-item document (absent on start)
+    autoApproveStages?: string[];      // tenant governance: gates approved without a human (default none)
+    rules?: string[];                  // the workspace's standing rules, injected into every stage
+    attachments?: JobAttachment[];     // reference files attached to the work item
+    startBranch?: string;              // build on this existing branch ("bring your code")
+    spine?: unknown;                   // the repository's saved context index
+    semanticPaths?: string[];          // files closest in meaning to the work item (control-plane ranking)
+    mode?: 'run' | 'index';
+    /** For an index-only run there is no work item: the repository to index is named here. */
+    indexRepo?: { fullName: string; defaultBranch: string };
+    workflow?: Record<string, unknown>;// lifecycle-package overrides (applied when the work item starts)
     emit: (type: string, payload?: Record<string, unknown>) => Promise<void>;
 }
-export interface EngineRunOutput { state: RunState; costTokens: number; prUrl?: string; stage?: string }
+export interface EngineRunOutput { state: RunState; costTokens: number; prUrl?: string; stage?: string; engineItem?: unknown; inputTokens?: number; cachedTokens?: number }
 /** The ported AIDLC engine plugs in here. */
 export interface Engine { run(input: EngineRunInput): Promise<EngineRunOutput> }
 
 export interface DispatchDeps {
+    /** Tokens a run spent through the control plane's model proxy. */
+    proxiedTokens?(runId: string): number;
+    /** Prepaid wallet check for runs that use the platform's model key. */
+    credits?: { balance(tenantId: string): Promise<number>; platformKey(): boolean };
+    /** Which embeddings endpoint this workspace's index uses: the platform's, its own, or none (null). Absent = the platform's. */
+    embeddings?(tenantId: string): Promise<EmbedCfg | null>;
     store: DataStore;
     sandbox: SandboxProvider;
     secrets: SecretProvider;
@@ -41,7 +62,49 @@ export interface DispatchDeps {
     meter: Meter;
 }
 
-export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workItemId: string): Promise<Run> {
+/** Where the engine's durable work-item document is kept (see DataStore.docGet/docPut). */
+export const ENGINE_DOC = 'engine';
+export const SETTINGS_DOC = 'settings';
+export const RULES_DOC = 'rules';
+export const META_DOC = 'wimeta';            // per-work-item metadata the platform owns: source, signal, attachment ids
+export const ATTACH_DOC = 'attachments';
+export const CONTEXT_DOC = 'context';        // per-repository context index (key = repo id)
+export const TOKENS_DOC = 'tokens';          // per-work-item token totals: { input, cached, total, steps }
+
+/** Lifecycle packages — "start anywhere, stop anywhere". Each is a window over the pipeline, expressed as
+ *  the engine's own workflow overrides. Only windows the engine can genuinely honour are offered. */
+export const PACKAGES: Record<string, { label: string; window: string; about: string; workflow: Record<string, unknown>; entry?: 'prd' | 'code'; brief?: string }> = {
+    full: { label: 'Full lifecycle', window: 'Idea → measured', about: 'Every stage and every gate, including the post-ship stage that proposes what to build next.', workflow: {} },
+    idea_to_production: { label: 'Idea → production', window: 'Idea → Deploy', about: 'Stops once the change is shipped. You measure and decide what is next yourselves.', workflow: { skipGtm: true } },
+    // Entry-later packages are chosen PER WORK ITEM (they only make sense when that item brings its own work).
+    design_to_production: { label: 'Design → production', window: 'Your PRD + design → Deploy', entry: 'prd', about: 'You bring the PRD and the design (attach or paste them). The pipeline records your PRD as written — no PRD or design gate — then builds, tests and ships it.',
+        workflow: { skipGtm: true, autoApproveStages: ['prd', 'ux'] },
+        brief: 'THE HUMAN HAS ALREADY WRITTEN AND APPROVED THE PRD (and design) — it is in the request and the attached reference files. In the PRD stage, record it faithfully as the PRD artifact: do not re-scope it, do not add or drop requirements, do not ask to re-approve it. Build exactly that.' },
+    code_to_production: { label: 'Code → production', window: 'Your branch → Deploy', entry: 'code', about: 'You bring the code on a branch. The pipeline builds on that branch: runs and adds tests, fixes only what fails, and opens the pull request at your gate.',
+        workflow: { skipGtm: true, autoApproveStages: ['prd', 'ux'] },
+        brief: 'THE CHANGE IS ALREADY WRITTEN — it is on the branch you are starting from. Do NOT rewrite, redesign or re-scope it. Your job is to verify and ship it: read what the branch changes, run the existing tests, add the regression tests it is missing, fix ONLY what is broken, and prepare the pull request. If a PRD stage runs, describe what the branch already does.' },
+    design_first: { label: 'Design-led', window: 'Idea → Deploy, design always', about: 'Every feature goes through the UX stage and its design gate, even when it could reuse existing screens.', workflow: { skipGtm: true, requireUx: true } },
+};
+
+// Two actions on the same work item arriving together (a double-click, the API and the console) must not both
+// pass the "nothing is running" check. Serialise the check-and-create per work item.
+const starting = new Map<string, Promise<unknown>>();
+export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workItemId: string, action: RunAction = { type: 'start' }, onRun?: (created: boolean) => void): Promise<Run> {
+    // Serialised per WORKSPACE (not per work item): the "is there a free slot / is this item already running" checks
+    // and the creation of the run row happen one start at a time, so two simultaneous starts cannot both pass.
+    const key = ctx.tenantId;
+    const prev = starting.get(key) || Promise.resolve();
+    let open!: () => void; const gate = new Promise<void>((r) => { open = r; });
+    const mine = prev.then(() => gate);
+    starting.set(key, mine);
+    await prev;
+    let made = false, told = false;
+    const done = (created: boolean) => { made = made || created; open(); if (starting.get(key) === mine) starting.delete(key); if (!told && (created || finished)) { told = true; onRun?.(made); } };
+    let finished = false;
+    try { return await dispatchRunLocked(deps, ctx, workItemId, action, () => done(true)); }
+    finally { finished = true; done(false); }
+}
+async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workItemId: string, action: RunAction, created: () => void): Promise<Run> {
     const wi = await ctx.getWorkItem(workItemId);
     if (!wi) throw new Error(`work item not found in tenant: ${workItemId}`);
     const repo = await ctx.getRepo(wi.repoId);
@@ -55,15 +118,40 @@ export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workIt
         throw new Error(`concurrency cap reached (${config.maxConcurrentRuns} active runs for this tenant)`);
     }
 
-    const run = await ctx.createRun({ workItemId, state: 'queued', costTokens: 0 });
+    // One step at a time per work item: a second human action while a step is running would fork its state.
+    if (active.some((r) => r.workItemId === workItemId)) throw new Error('this work item is already running — wait for the current step to finish');
+    const engineItem = action.type === 'start' ? undefined : await deps.store.docGet(ctx.tenantId, ENGINE_DOC, workItemId);
+    if (action.type !== 'start' && !engineItem) throw new Error('this work item has no saved state to continue from — submit it again');
+    const governance = (await deps.store.docGet<{ autoApproveStages?: string[]; lifecyclePackage?: string }>(ctx.tenantId, SETTINGS_DOC, 'governance')) || {};
+    const rules = (await deps.store.docList<{ text: string; enabled?: boolean }>(ctx.tenantId, RULES_DOC, { limit: 200 }))
+        .map((r) => r.data).filter((r) => r && r.enabled !== false && r.text).map((r) => r.text).reverse();   // oldest first
+    const meta = await deps.store.docGet<{ attachments?: Array<{ id: string }>; workflow?: Record<string, unknown>; startBranch?: string; guidance?: string }>(ctx.tenantId, META_DOC, workItemId);
+    // A package's standing instruction travels as guidance for every stage — NOT inside the request, where it
+    // would be mistaken for requirements the change itself must satisfy.
+    if (meta?.guidance) rules.push(meta.guidance);
+    // A work item that chose its own package uses exactly that; otherwise the workspace's package applies.
+    const tenantPkg = PACKAGES[governance.lifecyclePackage || 'full'];
+    const workflow = meta?.workflow ?? (tenantPkg && !tenantPkg.entry ? tenantPkg.workflow : {});
+    const attachments: JobAttachment[] = [];
+    for (const a of (meta?.attachments || []).slice(0, 8)) {
+        const d = await deps.store.docGet<JobAttachment>(ctx.tenantId, ATTACH_DOC, a.id);
+        if (d?.dataBase64) attachments.push({ name: d.name, mimeType: d.mimeType, dataBase64: d.dataBase64 });
+    }
+
+    const run = await ctx.createRun({ workItemId, state: 'queued', costTokens: 0, action: action.type });
+    created();   // the run row exists: a concurrent action now sees it and is refused
     let seq = 0;
     const emit = async (type: string, payload?: Record<string, unknown>): Promise<void> => {
+        // The engine's checkpoints are STATE, not history: persist the latest document, don't log it.
+        if (type === 'engine.checkpoint') { if (payload?.item) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, payload.item); return; }
+        if (type === 'context.spine') { if (payload?.spine) { await deps.store.docPut(ctx.tenantId, CONTEXT_DOC, repo.id, payload.spine); void embedFor(deps, ctx.tenantId).then((cfg) => syncVectors(deps.store, ctx.tenantId, repo.id, payload.spine as any, cfg)).catch(() => undefined); } return; }
         await ctx.appendEvent({ runId: run.id, seq: seq++, ts: new Date().toISOString(), type, payload });
     };
 
+    let metered = false;
     try {
         await ctx.updateRun(run.id, { state: 'running' });
-        await emit('run.started', { repo: repo.fullName });
+        await emit('run.started', { repo: repo.fullName, action: action.type });
 
         // 1) repo-scoped, short-lived GitHub token (the sandbox clones with THIS, nothing broader).
         const installs = await ctx.listInstallations();
@@ -75,6 +163,12 @@ export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workIt
 
         // 2) JIT tenant secrets (plaintext only here; injected into the sandbox, never persisted).
         const secrets = await deps.secrets.bundleForRun(ctx);
+
+        // A run on the PLATFORM's model key is paid for by the platform: it needs credits in the wallet. A workspace
+        // using its own key is never blocked here.
+        if (deps.credits && !secrets.MODEL_API_KEY && !secrets.ANTHROPIC_API_KEY && deps.credits.platformKey() && (await deps.credits.balance(ctx.tenantId)) <= 0) {
+            throw new Error('this workspace is out of credits — top up in Settings → Billing, or add your own model key in Settings → Models');
+        }
 
         // 3) isolated sandbox for this run.
         const sandbox = await deps.sandbox.create({
@@ -88,18 +182,75 @@ export async function dispatchRun(deps: DispatchDeps, ctx: TenantContext, workIt
         let out: EngineRunOutput;
         try {
             // 4) the (ported AIDLC) engine runs inside the isolation boundary.
-            out = await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit });
+            out = await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit, action, engineItem, autoApproveStages: governance.autoApproveStages || [], rules, workflow, attachments, startBranch: meta?.startBranch, spine: await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id),
+                // By-meaning ranking, when configured. It can only add to the keyword ranking; any failure is just "none".
+                semanticPaths: await semanticPaths(deps.store, ctx.tenantId, repo.id, [wi.title, wi.rawRequest, action.type === 'message' || action.type === 'revise' ? action.text : ''].filter(Boolean).join('\n'), 30, await embedFor(deps, ctx.tenantId)).catch(() => []) });
         } finally {
             await sandbox.destroy(); // secrets die with the sandbox, always
             await emit('sandbox.destroyed');
         }
 
+        // A sandbox reports its own token count. For runs on the platform's key, the proxy counted independently —
+        // never bill less than that.
+        out.costTokens = Math.max(out.costTokens || 0, deps.proxiedTokens?.(run.id) || 0);
         await deps.meter.record({ tenantId: ctx.tenantId, runId: run.id, kind: 'tokens', quantity: out.costTokens });
+        metered = true;
         await deps.meter.record({ tenantId: ctx.tenantId, runId: run.id, kind: 'run', quantity: 1 });
-        await emit('run.finished', { state: out.state, prUrl: out.prUrl, costTokens: out.costTokens });
+        if (out.engineItem) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, out.engineItem);
+        // Input tokens are the number the context index exists to hold flat; keep them per work item.
+        if (out.inputTokens || out.costTokens) {
+            const t = (await deps.store.docGet<{ input: number; cached: number; total: number; steps: number }>(ctx.tenantId, TOKENS_DOC, workItemId)) || { input: 0, cached: 0, total: 0, steps: 0 };
+            await deps.store.docPut(ctx.tenantId, TOKENS_DOC, workItemId, { input: t.input + (out.inputTokens || 0), cached: t.cached + (out.cachedTokens || 0), total: t.total + (out.costTokens || 0), steps: t.steps + 1 });
+        }
+        await emit('run.finished', { state: out.state, prUrl: out.prUrl, costTokens: out.costTokens, stage: out.stage, inputTokens: out.inputTokens || 0, cachedTokens: out.cachedTokens || 0 });
         return await ctx.updateRun(run.id, { state: out.state, prUrl: out.prUrl, costTokens: out.costTokens, stage: out.stage });
     } catch (e: any) {
         await emit('run.error', { error: e?.message || String(e) });
-        return await ctx.updateRun(run.id, { state: 'failed' });
+        // A step that failed still used the model: meter it (and never less than the proxy itself counted).
+        const spent = metered ? 0 : Math.max(Number(e?.spent?.costTokens) || 0, deps.proxiedTokens?.(run.id) || 0);   // already billed if the failure came after metering
+        if (spent > 0) {
+            await deps.meter.record({ tenantId: ctx.tenantId, runId: run.id, kind: 'tokens', quantity: spent }).catch(() => undefined);
+            const t = (await deps.store.docGet<{ input: number; cached: number; total: number; steps: number }>(ctx.tenantId, TOKENS_DOC, workItemId)) || { input: 0, cached: 0, total: 0, steps: 0 };
+            await deps.store.docPut(ctx.tenantId, TOKENS_DOC, workItemId, { input: t.input + (Number(e?.spent?.inputTokens) || 0), cached: t.cached + (Number(e?.spent?.cachedTokens) || 0), total: t.total + spent, steps: t.steps + 1 }).catch(() => undefined);
+        }
+        return await ctx.updateRun(run.id, metered ? { state: 'failed' } : { state: 'failed', costTokens: spent });
     }
+}
+
+/** Build or refresh a repository's context index in a sandbox — no work item, no model. Called when a
+ *  repository is connected (and on demand), so the first run on it already starts grounded. It is not a
+ *  pipeline step: it has no run record and does not count against the workspace's concurrency limit. */
+const indexing = new Set<string>();
+export const CONTEXT_STATUS_DOC = 'context_status';
+export async function indexRepo(deps: DispatchDeps, ctx: TenantContext, repoId: string): Promise<{ ok: boolean; error?: string }> {
+    const repo = await ctx.getRepo(repoId);
+    if (!repo) return { ok: false, error: 'repository not found' };
+    const lock = `${ctx.tenantId}/${repoId}`;
+    if (indexing.has(lock)) return { ok: true };   // already indexing
+    indexing.add(lock);
+    const status = (state: string, error?: string) => deps.store.docPut(ctx.tenantId, CONTEXT_STATUS_DOC, repo.id, { state, at: new Date().toISOString(), error });
+    const runId = `idx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    try {
+        await status('indexing');
+        const tenant = await deps.store.getTenant(ctx.tenantId);
+        const config = await resolveConfig(deps.store, ctx.tenantId, tenant?.modelBilling);
+        const emit = async (type: string, payload?: Record<string, unknown>): Promise<void> => {
+            if (type === 'context.spine' && payload?.spine) { await deps.store.docPut(ctx.tenantId, CONTEXT_DOC, repo.id, payload.spine); void embedFor(deps, ctx.tenantId).then((cfg) => syncVectors(deps.store, ctx.tenantId, repo.id, payload.spine as any, cfg)).catch(() => undefined); }
+        };
+        const inst = (await ctx.listInstallations()).find((i) => i.id === repo.installationId);
+        if (!inst) throw new Error('the GitHub connection for this repository was removed');
+        const cloneToken = inst.kind === 'app' ? await deps.github.mintRepoToken(inst.installationId, repo.fullName) : '';
+        const secrets = await deps.secrets.bundleForRun(ctx);
+        const sandbox = await deps.sandbox.create({ tenantId: ctx.tenantId, runId, repoFullName: repo.fullName, branch: repo.defaultBranch, cloneToken, secrets, egressAllowlist: config.egressAllowlist, timeoutMs: 10 * 60 * 1000 });
+        try {
+            const run = { id: runId, tenantId: ctx.tenantId, workItemId: '', state: 'running', costTokens: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as Run;
+            await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit, mode: 'index', spine: await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id), indexRepo: { fullName: repo.fullName, defaultBranch: repo.defaultBranch } });
+        } finally { await sandbox.destroy(); }
+        if (!(await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id))) throw new Error('the repository was read but no index came back');
+        await status('ready');
+        return { ok: true };
+    } catch (e: any) {
+        await status('failed', String(e?.message || e).slice(0, 300)).catch(() => undefined);
+        return { ok: false, error: e?.message || String(e) };
+    } finally { indexing.delete(lock); }
 }

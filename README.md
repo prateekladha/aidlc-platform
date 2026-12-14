@@ -1,6 +1,6 @@
-# AIDLC — autonomous software delivery, held at a human gate
+# Sliploop — autonomous software delivery, held at a human gate
 
-AIDLC turns a plain-English request — *"add a health-check endpoint with a test"* — into a **reviewed pull
+Sliploop turns a plain-English request — *"add a health-check endpoint with a test"* — into a **reviewed pull
 request**. A pipeline of specialist AI agents writes the spec, the design, the code and the tests, runs them
 in isolation, and **stops for a human to approve every step that matters**. Nothing merges on its own.
 
@@ -31,6 +31,22 @@ a loop, not a line.
   platform's secrets), reports back over a run-scoped token, and is deleted when it ends.
 - **GitHub App onboarding** — install the app, pick from the repositories you granted it, and each run gets
   a short-lived token scoped to that one repository. Sign in with Google or GitHub, or email + password.
+- **Gates that hold** — the pipeline stops at the PRD, pull-request and merge gates and waits for a person.
+  Each human action is one step in a fresh sandbox; the work item's state and its branch are persisted and
+  picked back up. Restricted gates can need an owner/admin, 1–3 different approvers, and no self-approval.
+- **Talk to it** — message a stage, answer its questions, edit the PRD yourself, revise a stage and re-run
+  everything after it, defer a requirement on the record.
+- **Workspace rules, a model per stage, lifecycle packages** — configured in Settings; an append-only audit
+  log records who did what.
+- **Run from anywhere** — web console, `sliploop` CLI, REST API (`POST /v1/runs`), CI (a failed workflow run
+  can open a gated fix by itself), a Slack slash command, an MCP server (`/mcp`), schedules, and production
+  signals (`POST /v1/signals`). Slack and Teams channels are told when a person is needed.
+- **Start anywhere** — bring your own PRD and design, or your own code on a branch; attach reference files.
+- **Closes the loop** — your product reports metrics (`POST /v1/metrics`); Analytics tracks them against
+  their targets, attributes cost, and proposes the next change back onto the PRD gate.
+- **Screens** — Tasks, Run console, PRD studio, Auto-fix, Analytics, New product (creates the repository),
+  Settings (team, models, governance, rules, schedules, integrations, API keys, billing, audit log).
+  See `/docs` on a running instance, including what is not built.
 - **Multi-tenant control plane** — strict tenant isolation at the data layer, envelope-encrypted secrets
   (injected just-in-time, destroyed with the run), usage metering and prepaid-credit billing, persisted on a
   managed cloud database.
@@ -75,3 +91,11 @@ Traefik + cert-manager for HTTPS · GitHub Actions CI/CD.
 *Status: early, actively built. The security-critical core (tenant isolation, secrets, gating, per-run
 isolation) is real and tested. Run isolation is container-level (one pod per run); microVM isolation is a
 typed seam on the roadmap.*
+
+## License
+
+Sliploop is free software, released under the [GNU Affero General Public License v3.0](LICENSE)
+(AGPL-3.0-only). You may use, study, modify and self-host it. If you run a modified version as a network
+service, you must make your modified source available to its users under the same license.
+
+Copyright © 2026 Prateek Ladha and contributors.

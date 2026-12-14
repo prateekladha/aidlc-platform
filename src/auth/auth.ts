@@ -66,7 +66,7 @@ export function verifyToken(token?: string, secret = authSecret()): Claims | nul
     } catch { return null; }
 }
 
-const USER_ROLES = new Set(['owner', 'admin', 'member']);
+const USER_ROLES = new Set(['owner', 'admin', 'manager', 'member']);
 
 /** Verify a USER session token. The same HMAC also signs narrower tokens (a sandboxed runner's callback
  *  token, OAuth `state`) — those carry other roles and must never be accepted as a user session. */

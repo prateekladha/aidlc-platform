@@ -12,6 +12,8 @@ const PORT = Number(process.env.PORT) || 8787;
     const app = createApp({ store });
     const reaped = await app.reapInterruptedRuns().catch((e) => { console.error('[boot] could not reap interrupted runs:', e?.message || e); return 0; });
     if (reaped) console.log(`[boot] marked ${reaped} interrupted run(s) as failed`);
+    // Scheduled work: check once a minute for anything due.
+    setInterval(() => { app.tickSchedules(Date.now(), { awaitPoll: false }).catch((e) => console.error('[schedule] tick failed:', e?.message || e)); }, 60_000).unref();
     app.server.listen(PORT, () => console.log(`aidlc-platform on http://localhost:${PORT}  (sandbox: ${app.sandboxKind}, engine: ${app.engineKind})`));
     const stop = () => { app.server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 5000).unref(); };
     process.on('SIGTERM', stop); process.on('SIGINT', stop);

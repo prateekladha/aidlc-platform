@@ -59,6 +59,15 @@ export interface SupervisorDeps {
     sinks?: TracerSinks;
     /** Quality-critic layer: score + bounded-revise each stage's output (default on). */
     qualityOn?: boolean;
+    /** A model per stage: return the model a given stage should run on, or undefined to use `model`. */
+    modelFor?: (stage: Stage) => Model | undefined;
+    /** The team's standing rules ("correct it once, it holds across every run") — injected into EVERY
+     *  stage's brief, so each agent follows them without being told again. */
+    rules?: string[];
+    /** The repository's code map from the context index — stable text placed at the head of every brief. */
+    contextMap?: string;
+    /** Reference material the human attached (already rendered as text) — appended to every stage's brief. */
+    reference?: string;
 }
 
 // Normalize a feature key to a safe, stable Arango _key: lowercase kebab-case, alnum + dashes.
@@ -126,7 +135,7 @@ export class Supervisor implements Orchestrator {
 
             const ports = this.portsFor(wi);
             const stageRunId = `${workItemId}:${stage}:r${wi.repairAttempts || 0}`;
-            const ctx = this.ctx(ports, tracer, stageRunId);
+            const ctx = this.ctx(ports, tracer, stageRunId, stage);
 
             // Conditional skip (UX when no new design needed — unless authoring forced a design pass).
             if (stage === 'ux' && wi.prd?.designNeed !== 'new-design' && wi.workflow?.requireUx !== true) {
@@ -492,7 +501,7 @@ export class Supervisor implements Orchestrator {
         const box = await ports.sandbox.create(wi.id, this.repoOf(wi), base);
         let wiBox = await this.deps.store.update(workItemId, { sandbox: box });
         tracer.emit(ev.stageStarted(stage, stageRunId));
-        const ctx = this.ctx(ports, tracer, stageRunId);
+        const ctx = this.ctx(ports, tracer, stageRunId, stage);
 
         const finish = (r: Omit<WorkerResult, 'workItemId' | 'stage' | 'sandbox'>): WorkerResult => {
             tracer.emit({ type: 'worker.finished', level: 'info', actor: 'worker', stage, stageRunId, payload: { outcome: r.outcome } });
@@ -776,8 +785,9 @@ export class Supervisor implements Orchestrator {
         if (wi.sandbox && ports.sandbox.adopt) ports.sandbox.adopt(wi.sandbox);
         return ports;
     }
-    private ctx(ports: AidlcServicePorts, tracer?: Tracer, stageRunId?: string): StageCtx {
-        return { model: this.deps.model, ports, log: this.deps.log, tz: this.deps.config.tz, sink: tracer, stageRunId };
+    private ctx(ports: AidlcServicePorts, tracer?: Tracer, stageRunId?: string, stage?: Stage): StageCtx {
+        const model = (stage && this.deps.modelFor?.(stage)) || this.deps.model;
+        return { model, ports, log: this.deps.log, tz: this.deps.config.tz, sink: tracer, stageRunId };
     }
     private repoOf(wi: WorkItem): string {
         return wi.targetRepo || this.deps.targetRepo;
@@ -801,7 +811,13 @@ export class Supervisor implements Orchestrator {
         return `\nFEATURE LINEAGE — "${f.name}" has these prior change requests (oldest→newest). Build on the LATEST; do not contradict or duplicate:\n${chain}\n`;
     }
 
+    /** The repository map goes FIRST: it is the same text for every stage of every run on this repository, so it
+     *  falls inside the provider's cached prompt prefix instead of being paid for again each call. */
     private async buildBrief(wi: WorkItem, stage: Stage): Promise<string> {
+        const core = await this.buildBriefCore(wi, stage);
+        return this.deps.contextMap ? `${this.deps.contextMap}\n\n${core}` : core;
+    }
+    private async buildBriefCore(wi: WorkItem, stage: Stage): Promise<string> {
         const J = (o: unknown) => JSON.stringify(o, null, 2);
         const answered = (wi.questions || []).filter((r) => r.stage === stage && r.answeredAt);
         const clarifyPart = answered.length
@@ -813,7 +829,12 @@ export class Supervisor implements Orchestrator {
             ? `\nHUMAN MESSAGES (the person is directing you — incorporate these, latest wins):\n${userMsgs.slice(-6).map((c) => `- ${c.text}${c.attachments?.length ? ` [see ${c.attachments.length} attached file(s)]` : ''}`).join('\n')}\n`
             : '';
         const attachPart = (wi.attachments?.length) ? `\n(${wi.attachments.length} attached file(s) are provided as images/PDFs alongside this brief — read them.)\n` : '';
-        const clarifyBlock = clarifyPart + convPart + attachPart;
+        const rules = (this.deps.rules || []).map((r) => String(r).trim()).filter(Boolean);
+        const rulesPart = rules.length
+            ? `\nWORKSPACE RULES (standing instructions from this team — follow every one; they hold across every run and outrank your defaults):\n${rules.slice(0, 40).map((r) => `- ${r}`).join('\n')}\n`
+            : '';
+        const refPart = this.deps.reference ? `\n${this.deps.reference}\n` : '';
+        const clarifyBlock = clarifyPart + convPart + attachPart + refPart + rulesPart;
         // Dev/Fix/re-planned-PRD get the feature's prior change chain so they build on the latest state.
         const lineage = (stage === 'dev' || stage === 'fix' || stage === 'prd') ? await this.featureHistoryBlock(wi) : '';
         const box = wi.sandbox;
@@ -838,9 +859,9 @@ export class Supervisor implements Orchestrator {
             case 'dev':
                 return `${sandboxLine}\nPRD:\n${J(wi.prd)}\nDesign:\n${J(wi.design ?? 'n/a')}\n${lineage}${repairBlock}${clarifyBlock}Implement the acceptance criteria in the sandbox, reuse existing conventions/components, build on the latest state of this feature (don't re-implement or contradict prior changes), self-verify with sandbox.run, then output the DevResult JSON.`;
             case 'testing':
-                return `${sandboxLine}\nSurface: ${wi.triage?.surface || 'be'} · Kind: ${wi.triage?.kind || 'change'} · Risk: ${(wi.triage?.risk || ['standard']).join(',')} · Files: ${(wi.dev?.filesTouched || []).join(', ') || '(see sandbox)'}\nChanges summary: ${wi.dev?.diffSummary || '(see sandbox)'}\nVerify what THIS change dictates: typecheck (testing.verify), then RUN the dev's new/related test(s) with sandbox.run (a test that isn't executed proves nothing), and exercise the affected behaviour — API/DB/query/cache as applicable.${(wi.triage?.surface === 'fe' || wi.triage?.surface === 'cross') ? ` This is a FRONTEND change — ALSO run testing.browserSession ONCE (previewUrl is auto-provided${wi.preview?.url ? `: ${wi.preview.url}` : ''}) against the affected route(s).` : ''}\nName exactly what you verified in the summary, then output the verdict JSON.`;
+                return `${sandboxLine}\nSurface: ${wi.triage?.surface || 'be'} · Kind: ${wi.triage?.kind || 'change'} · Risk: ${(wi.triage?.risk || ['standard']).join(',')} · Files: ${(wi.dev?.filesTouched || []).join(', ') || '(see sandbox)'}\nChanges summary: ${wi.dev?.diffSummary || '(see sandbox)'}\nVerify what THIS change dictates: typecheck (testing.verify), then RUN the dev's new/related test(s) with sandbox.run (a test that isn't executed proves nothing), and exercise the affected behaviour — API/DB/query/cache as applicable.${(wi.triage?.surface === 'fe' || wi.triage?.surface === 'cross') ? ` This is a FRONTEND change — ALSO run testing.browserSession ONCE against the affected route(s)${wi.preview?.url ? `, with previewUrl ${wi.preview.url}` : ' — pass sandboxId, startCommand (how this repository serves the app) and port, and the app is started in the sandbox for the test'}.` : ''}\n${clarifyBlock}Name exactly what you verified in the summary, then output the verdict JSON.`;
             case 'deploy':
-                return `Changes verified green. Branch: ${wi.dev?.branch}. Diff summary: ${wi.dev?.diffSummary}. Prepare the PR with deploy.openPr (body = an evidence pack: problem, acceptance criteria, files touched, test verdict). Output the PR JSON.`;
+                return `Changes verified green. Branch: ${wi.dev?.branch}. Diff summary: ${wi.dev?.diffSummary}. Prepare the PR with deploy.openPr (body = an evidence pack: problem, acceptance criteria, files touched, test verdict).\n${clarifyBlock}Output the PR JSON.`;
             case 'analytics':
                 return `Feature:\n${J(wi.prd)}\n${clarifyBlock}Define the success metric + events to instrument. Output the JSON.`;
             case 'gtm':

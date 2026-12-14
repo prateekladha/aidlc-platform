@@ -320,7 +320,9 @@ export interface CodePort {
     designSystemLookup(query: string): Promise<Array<{ component: string; path: string; usage: string }>>;
 }
 
-export interface SandboxInfo { sandboxId: string; worktree: string; branch: string; repoRoot: string }
+export interface SandboxInfo { sandboxId: string; worktree: string; branch: string; repoRoot: string;
+    /** The commit the work had reached when the last step ended — what a later sandbox must find on the branch. */
+    head?: string }
 export interface SandboxPort {
     create(workItemId: string, repoRoot: string, baseBranch: string): Promise<SandboxInfo>;
     readFile(sandboxId: string, path: string): Promise<string>;
@@ -329,6 +331,8 @@ export interface SandboxPort {
     run(sandboxId: string, cmd: string): Promise<{ exitCode: number; stdout: string; stderr: string }>;
     diff(sandboxId: string): Promise<string>;
     teardown(sandboxId: string): Promise<void>;
+    /** Where the sandbox's files are on this machine (local ports only) — for starting a preview server in it. */
+    worktreeOf?(sandboxId: string): string;
     /** Rehydrate a sandbox descriptor the supervisor persisted on the work item (cross-process resume). */
     adopt?(info: SandboxInfo): void;
     /** Commit staged changes and push the work branch to origin (git-backed ports only; local ports no-op). */

@@ -75,7 +75,11 @@ class LocalSandboxPort implements SandboxPort {
         const worktree = path.join(SANDBOX_ROOT, sandboxId);
         const branch = `aidlc/${sandboxId}`; // unique per run (the in-memory store resets ids to wi_1)
         // Create a worktree on a fresh branch off baseBranch. Falls back to current HEAD if baseBranch missing.
-        const r = await sh(repoRoot, `git worktree add -b ${branch} "${worktree}" ${baseBranch}`, 120_000);
+        // The base comes from the repository's settings (its default branch) or a user-named start branch: a ref name, never shell text.
+        // It is passed in single quotes; refuse only what could end the quote, look like an option, or is not a ref.
+        const okRef = !baseBranch || (baseBranch.length <= 250 && !/['\s\\\u0000-\u001f]/.test(baseBranch) && !baseBranch.startsWith('-') && !baseBranch.includes('..'));
+        if (!okRef) throw new Error('sandbox.create: unexpected base branch name');
+        const r = baseBranch ? await sh(repoRoot, `git worktree add -b ${branch} "${worktree}" '${baseBranch}'`, 120_000) : { exitCode: 1, stdout: '', stderr: 'no base branch given' };
         if (r.exitCode !== 0) {
             const r2 = await sh(repoRoot, `git worktree add -b ${branch} "${worktree}"`, 120_000);
             if (r2.exitCode !== 0) throw new Error(`sandbox.create failed: ${r.stderr || r2.stderr}`);
@@ -95,6 +99,7 @@ class LocalSandboxPort implements SandboxPort {
     adopt(info: SandboxInfo): void {
         if (info?.sandboxId) this.boxes.set(info.sandboxId, info);
     }
+    worktreeOf(id: string): string { return this.box(id).worktree; }
     private box(id: string): SandboxInfo {
         const b = this.boxes.get(id);
         if (b) return b;

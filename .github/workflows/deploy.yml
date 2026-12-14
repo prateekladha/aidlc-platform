@@ -4,7 +4,7 @@ name: Deploy
 #   OCIR_USER       bmsf4adv5ypr/dt-selfcare-ci
 #   OCIR_TOKEN      auth token for dt-selfcare-ci (manage repos)
 #   KUBECONFIG_B64  base64 of a kubeconfig scoped to a deploy ServiceAccount in the aidlc namespace
-# Variables (optional): AIDLC_ENABLE_GITHUB_APP, AIDLC_ENABLE_GOOGLE_SIGNIN = "true" to switch an integration on.
+# Variables (optional): AIDLC_ENABLE_GITHUB_APP, AIDLC_ENABLE_GOOGLE_SIGNIN, AIDLC_ENABLE_EMBEDDINGS = "true" to switch an integration on.
 on:
   push:
     branches: [main]
@@ -21,12 +21,20 @@ jobs:
       # One multi-arch image (amd64 + arm64): the cluster runs on a free Ampere A1 (arm64) node.
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      # Exposes the Actions cache endpoint + token to the build step, which the `type=gha` cache needs.
+      - uses: crazy-max/ghaction-github-runtime@v3
 
       - name: Build + push image to OCIR (amd64 + arm64)
         run: |
           echo "${{ secrets.OCIR_TOKEN }}" | docker login ap-mumbai-1.ocir.io -u "${{ secrets.OCIR_USER }}" --password-stdin
           IMG=ap-mumbai-1.ocir.io/bmsf4adv5ypr/dt-selfcare/aidlc
+          # Layer cache in the GitHub Actions cache: the heavy layers (system packages, dependencies, Chromium)
+          # are rebuilt only when their inputs change. Unchanged layers keep the same digest, so the cluster
+          # node pulls only what changed instead of the whole ~2 GB image on every deploy.
+          # ignore-error: a cache that cannot be written must never fail a deploy.
           docker buildx build --platform linux/amd64,linux/arm64 -f deploy/k8s/Dockerfile \
+            --cache-from type=gha,scope=aidlc-image \
+            --cache-to type=gha,scope=aidlc-image,mode=max,ignore-error=true \
             -t "$IMG:${{ github.sha }}" -t "$IMG:latest" --push .
 
       - uses: azure/setup-helm@v4
@@ -34,15 +42,31 @@ jobs:
       - name: Helm upgrade on OKE
         env:
           KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          PLATFORM_ADMINS: ${{ vars.AIDLC_PLATFORM_ADMINS }}
+          TEAM_PLAN_INR: ${{ vars.AIDLC_TEAM_PLAN_INR }}
+          EMBEDDINGS_BASE_URL: ${{ vars.AIDLC_EMBEDDINGS_BASE_URL }}
+          EMBEDDINGS_MODEL: ${{ vars.AIDLC_EMBEDDINGS_MODEL }}
+          FREE_RUNS_PER_DAY: ${{ vars.AIDLC_FREE_RUNS_PER_DAY }}
+          PUBLIC_DOMAIN: ${{ vars.AIDLC_DOMAIN }}
         run: |
           mkdir -p "$HOME/.kube"
           echo "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
           export KUBECONFIG="$HOME/.kube/config"
           # Optional integrations are switched on with repo variables (Settings → Variables), AFTER their
           # secrets are in the vault — see deploy/INTEGRATIONS.md.
+          # The public host name. BEFORE setting the AIDLC_DOMAIN repo variable: point DNS at the load balancer, and
+          # update the Google OAuth redirect URI and the GitHub App's callback + webhook URLs to the new host.
+          DOMAIN_ARGS=(); if [ -n "$PUBLIC_DOMAIN" ]; then DOMAIN_ARGS=(--set-string "domain=${PUBLIC_DOMAIN//,/\\,}"); fi
           helm upgrade --install aidlc deploy/helm/aidlc -n aidlc --create-namespace \
+            "${DOMAIN_ARGS[@]}" \
             --set image.tag="${{ github.sha }}" \
             --set integrations.github=${{ vars.AIDLC_ENABLE_GITHUB_APP == 'true' }} \
             --set integrations.google=${{ vars.AIDLC_ENABLE_GOOGLE_SIGNIN == 'true' }} \
-            --wait --timeout 6m
+            --set integrations.embeddings=${{ vars.AIDLC_ENABLE_EMBEDDINGS == 'true' }} \
+            --set-string "app.extraEnv.AIDLC_PLATFORM_ADMINS=${PLATFORM_ADMINS//,/\\,}" \
+            --set-string "app.extraEnv.AIDLC_TEAM_PLAN_INR=${TEAM_PLAN_INR//,/}" \
+            --set-string "app.extraEnv.AIDLC_EMBEDDINGS_BASE_URL=${EMBEDDINGS_BASE_URL//,/}" \
+            --set-string "app.extraEnv.AIDLC_EMBEDDINGS_MODEL=${EMBEDDINGS_MODEL//,/}" \
+            --set-string "app.extraEnv.AIDLC_FREE_RUNS_PER_DAY=${FREE_RUNS_PER_DAY//,/}" \
+            --wait --timeout 15m
           kubectl -n aidlc rollout status deploy/aidlc --timeout=180s

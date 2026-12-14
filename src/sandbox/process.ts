@@ -25,6 +25,7 @@ const PASS_ENV = [
     'AIDLC_SANDBOX_CMD_TIMEOUT_MS', 'AIDLC_SANDBOX_NPM_CI', 'AIDLC_QUALITY_BAR', 'AIDLC_MAX_QUALITY_REVISIONS',
     'AIDLC_CODE_READ_MAX', 'AIDLC_HARD_WRITE_CAP', 'AIDLC_FORCE_WRITE_AFTER', 'AIDLC_FAKE_STEP_MS',
     'AGENT_MAX_CONTEXT_MSGS', 'AGENT_MODEL_ESCALATION',
+    'AIDLC_CONTEXT', 'PLAYWRIGHT_BROWSERS_PATH', 'PIP_BREAK_SYSTEM_PACKAGES', 'PIP_NO_CACHE_DIR',   // what the image sets for browser tests and Python installs
 ];
 
 export function scrubbedEnv(dir: string, jobFile: string, parent: NodeJS.ProcessEnv = process.env): Record<string, string> {
@@ -80,18 +81,27 @@ class ProcessSandbox implements Sandbox {
         return fs.readFileSync(this.resolve(p), 'utf8');
     }
 
-    async runJob(job: RunJob, emit: JobEmit): Promise<JobOutput> {
+    async runJob(full: RunJob, emit: JobEmit): Promise<JobOutput> {
         if (this.destroyed) throw new Error('sandbox destroyed');
         const { hub } = this.o;
-        const { token, done } = hub.register(job.runId, job.tenantId, emit, job.secrets, Math.ceil(this.spec.timeoutMs / 1000) + 60);
+        const { engineItem, attachments, spine, ...slim } = full;   // large parts travel over the callback, not the job file
+        const { token, done } = hub.register(full.runId, full.tenantId, emit, full.secrets, Math.ceil(this.spec.timeoutMs / 1000) + 60);
+        hub.setInput(full.runId, { engineItem, attachments, spine });
+        const job = slim as RunJob;
         const jobFile = path.join(this.dir, 'job.json');
-        fs.writeFileSync(jobFile, JSON.stringify({ job, callback: { url: `${cbUrl(this.o.callbackBaseUrl)}/internal/runs/${job.runId}`, token } }), { mode: 0o600 });
-
-        const appDir = this.o.appDir || process.cwd();
-        const tsxCli = require.resolve('tsx/cli');
-        const child = spawn(process.execPath, [tsxCli, path.join(appDir, 'src', 'runs', 'runner.ts')], {
-            cwd: appDir, env: scrubbedEnv(this.dir, jobFile), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-        });
+        let child: ReturnType<typeof spawn>;
+        try {
+            const base = `${cbUrl(this.o.callbackBaseUrl)}/internal/runs/${job.runId}`;
+            fs.writeFileSync(jobFile, JSON.stringify({ bootstrap: { url: base, code: hub.bootstrap(job.runId, { job, callback: { url: base, token } }) } }), { mode: 0o600 });
+            const appDir = this.o.appDir || process.cwd();
+            const tsxCli = require.resolve('tsx/cli');
+            child = spawn(process.execPath, [tsxCli, path.join(appDir, 'src', 'runs', 'runner.ts')], {
+                cwd: appDir, env: scrubbedEnv(this.dir, jobFile), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+            });
+        } catch (e) { hub.release(job.runId); throw e; }   // nothing was started: do not leave the run registered
+        // Attach BEFORE any await: a spawn failure (EAGAIN, EMFILE, missing cwd) is emitted on the next tick, and an
+        // 'error' with no listener is an uncaught exception that would take the whole control plane down.
+        child.on('error', (e) => hub.fail(job.runId, new Error(`could not start the runner: ${e.message}`)));
         this.child = child;
         await emit('sandbox.created', { kind: 'process' });
         let tail = '';
@@ -102,7 +112,6 @@ class ProcessSandbox implements Sandbox {
             hub.fail(job.runId, new Error(`run exceeded its ${Math.round(this.spec.timeoutMs / 60000)} minute limit and was stopped`));
             this.kill();
         }, this.spec.timeoutMs);
-        child.on('error', (e) => hub.fail(job.runId, new Error(`could not start the runner: ${e.message}`)));
         child.on('exit', (code, signal) => {
             // The runner normally reports a result before exiting; give that request a moment to land.
             setTimeout(() => hub.fail(job.runId, new Error(`runner exited (${signal || `code ${code}`}) without reporting a result${tail ? `: ${tail.trim().slice(-400)}` : ''}`)), 1500);
@@ -111,6 +120,8 @@ class ProcessSandbox implements Sandbox {
     }
 
     private kill(): void {
+        // A preview server the run started lives in its own process group: stop those too.
+        try { for (const l of fs.readFileSync(path.join(this.dir, '.preview-pids'), 'utf8').split('\n')) { const pid = Number(l); if (pid > 1) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } } } } catch { /* none */ }
         const c = this.child;
         if (!c || c.exitCode != null || c.pid == null) return;
         try { process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* already gone */ } }

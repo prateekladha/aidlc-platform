@@ -152,10 +152,13 @@ class K8sJobSandbox implements Sandbox {
         return { phase: String(pod.status?.phase || 'Unknown'), reason: [reason, msg].filter(Boolean).join(': ').slice(0, 300) };
     }
 
-    async runJob(job: RunJob, emit: JobEmit): Promise<JobOutput> {
+    async runJob(full: RunJob, emit: JobEmit): Promise<JobOutput> {
         const { api, o } = this;
         const ns = api.namespace;
-        const { token, done } = o.hub.register(job.runId, job.tenantId, emit, job.secrets, Math.ceil(this.spec.timeoutMs / 1000) + 120);
+        const { engineItem, attachments, spine, ...slim } = full;   // large parts travel over the callback: a Secret is capped at 1 MiB
+        const { token, done } = o.hub.register(full.runId, full.tenantId, emit, full.secrets, Math.ceil(this.spec.timeoutMs / 1000) + 120);
+        o.hub.setInput(full.runId, { engineItem, attachments, spine });
+        const job = slim as RunJob;
         try {
             // 1) the Job (its pod waits in ContainerCreating until the job Secret exists)
             const j = await api.request('POST', `/apis/batch/v1/namespaces/${ns}/jobs`, this.manifest()).catch((e) => { throw new SandboxStartError(`kubernetes API unreachable: ${e.message}`); });
@@ -168,7 +171,9 @@ class K8sJobSandbox implements Sandbox {
                     name: this.name, labels: { app: 'aidlc-runner', 'aidlc/run': this.name },
                     ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', name: this.name, uid: j.json?.metadata?.uid, blockOwnerDeletion: false, controller: false }],
                 },
-                stringData: { 'job.json': JSON.stringify({ job, callback: { url: `${cbUrl(o.callbackBaseUrl)}/internal/runs/${job.runId}`, token } }) },
+                // The Secret holds only a one-time code. The runner trades it for the job (keys, tokens) over the callback
+                // as it starts; code that runs later in the pod finds a spent code in the mounted file.
+                stringData: { 'job.json': JSON.stringify({ bootstrap: { url: `${cbUrl(o.callbackBaseUrl)}/internal/runs/${job.runId}`, code: o.hub.bootstrap(job.runId, { job, callback: { url: `${cbUrl(o.callbackBaseUrl)}/internal/runs/${job.runId}`, token } }) } }) },
             });
             if (s.status >= 300) throw new SandboxStartError(`could not create the run's secret (${s.status}): ${String(s.json?.message || '').slice(0, 300)}`);
 
@@ -183,9 +188,11 @@ class K8sJobSandbox implements Sandbox {
                 ? new Error(`the run's sandbox stopped unexpectedly${why ? ` (${why})` : ''}`)
                 : new SandboxStartError(`the run's sandbox failed to start${why ? ` (${why})` : ''}`));
             const watch = (async () => {
+                const hardStop = Date.now() + this.spec.timeoutMs + 120_000;   // the step's own limit, plus grace — whatever the cluster API is doing
                 while (!stop) {
                     await new Promise((z) => setTimeout(z, o.pollMs ?? 3000));
                     if (stop) return;
+                    if (Date.now() > hardStop) { o.hub.fail(job.runId, new Error(`run exceeded its ${Math.round(this.spec.timeoutMs / 60000)} minute limit and was stopped`)); return; }
                     let st: { phase: string; reason: string }; let jobFailed = '';
                     try {
                         const jr = await api.request('GET', `/apis/batch/v1/namespaces/${ns}/jobs/${this.name}`);

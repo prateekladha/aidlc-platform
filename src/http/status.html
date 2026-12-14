@@ -1,0 +1,56 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Status · Sliploop</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b0f16;--surface:#121823;--surface-2:#182030;--border:#232d3d;--fg:#eef2f7;--muted:#a3afc0;--faint:#748196;--accent:#7CF29B;--accent-ink:#9df5b5;--ink:#06321d;--warn:#f0b35a;--crit:#ff8a8a;--font-d:"Space Grotesk",system-ui,sans-serif;--font-b:Inter,system-ui,sans-serif;--font-m:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--surface:#fff;--surface-2:#eef1f5;--border:#dfe4ec;--fg:#141a23;--muted:#56606e;--faint:#808a98;--accent:#16a34a;--accent-ink:#15803d;--ink:#fff;--warn:#b45309;--crit:#c0392b}}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--font-b);-webkit-font-smoothing:antialiased}
+a{color:var(--accent-ink);text-decoration:none}a:hover{text-decoration:underline}
+.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.top .in{max-width:1080px;margin:0 auto;padding:13px 20px;display:flex;align-items:center;gap:18px}
+.brand{display:flex;align-items:center;gap:9px;font-family:var(--font-d);font-weight:700;font-size:17px;color:var(--fg)}.brand:hover{text-decoration:none}
+.logo{width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--ink);display:grid;place-items:center;font-weight:700}
+.top nav{display:flex;gap:16px;margin-left:8px;font-size:13.5px;flex-wrap:wrap}.top nav a{color:var(--muted)}.top nav a.on,.top nav a:hover{color:var(--fg);text-decoration:none}
+.sp{flex:1}.btn{display:inline-block;font:600 13.5px var(--font-b);padding:8px 15px;border-radius:9px;border:1px solid var(--border);color:var(--fg);background:var(--surface);cursor:pointer}
+.btn:hover{text-decoration:none;border-color:var(--accent)}.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--ink)}
+.wrap{max-width:1080px;margin:0 auto;padding:34px 20px 80px}
+h1{font:700 34px/1.15 var(--font-d);letter-spacing:-.6px;margin:0 0 10px}h2{font:600 22px/1.25 var(--font-d);margin:44px 0 12px;letter-spacing:-.3px}h3{font:600 16px var(--font-d);margin:26px 0 8px}
+p{margin:0 0 12px;color:var(--muted)}p b,li b{color:var(--fg)}.lead{font-size:17px;max-width:68ch}
+ul,ol{color:var(--muted);padding-left:20px;margin:0 0 14px}li{margin:5px 0}
+code{font-family:var(--font-m);font-size:.88em;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:1px 5px;color:var(--fg)}
+pre{font:13px/1.6 var(--font-m);background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:14px 16px;overflow-x:auto;margin:0 0 16px;color:var(--fg)}pre code{background:none;border:0;padding:0}
+table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:top}th{color:var(--faint);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}td{color:var(--muted)}td:first-child{color:var(--fg);font-weight:500}
+.tw{overflow-x:auto}.ok{color:var(--accent-ink);font-weight:600}.no{color:var(--warn);font-weight:600}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px}
+.foot{border-top:1px solid var(--border);padding:22px 20px;text-align:center;color:var(--faint);font-size:13px}.foot a{color:var(--muted);margin:0 8px}
+@media(max-width:720px){h1{font-size:27px}.top nav{display:none}.wrap{padding-top:24px}}
+</style></head><body>
+<div class="top"><div class="in"><a class="brand" href="/"><span class="logo">S</span>Sliploop</a><nav><a href="/#h-loop">Product</a><a href="/#s-pricing">Pricing</a><a href="/docs">Docs</a><a href="/status" class="on">Status</a><a href="/contact">Contact</a></nav><span class="sp"></span><a class="btn" href="/signin">Sign in</a><a class="btn pri" href="/signin?mode=signup">Start free</a></div></div>
+<div class="wrap" style="max-width:720px">
+<h1>System status</h1>
+<p class="lead" id="headline">Checking…</p>
+<div class="card"><style>.row{display:flex;justify-content:space-between;gap:14px;padding:11px 0;border-bottom:1px solid var(--border)}.row:last-child{border-bottom:0}.row span{color:var(--muted)}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;background:var(--faint)}.dot.up{background:var(--accent)}.dot.down{background:var(--crit)}.dot.off{background:var(--warn)}</style>
+<div id="rows"></div></div>
+<p style="margin-top:14px;font-size:13px">Checked live from your browser against this deployment. <span id="when"></span></p>
+</div>
+<script>
+function row(name,state,detail){ return '<div class="row"><b><i class="dot '+state+'"></i>'+name+'</b><span>'+detail+'</span></div>'; }
+async function check(){
+  var rows='', ok=true, t0=Date.now();
+  try{ var h=await (await fetch('/healthz',{cache:'no-store'})).json(); var ms=Date.now()-t0;
+    rows+=row('API',h.ok?'up':'down',h.ok?'operational · '+ms+' ms':'not responding'); ok=ok&&h.ok;
+    rows+=row('Run isolation',/k8s-job/.test(h.sandbox||'')?'up':'off',/k8s-job/.test(h.sandbox||'')?'one pod per run':'process sandbox');
+    rows+=row('Pipeline engine',h.engine==='aidlc'?'up':'off',h.engine==='aidlc'?'live':'scripted demo engine');
+  }catch(e){ rows+=row('API','down','unreachable'); ok=false; }
+  try{ var p=await (await fetch('/v1/auth/providers',{cache:'no-store'})).json();
+    rows+=row('Sign-in · email','up','available'); rows+=row('Sign-in · Google',p.google?'up':'off',p.google?'available':'not enabled'); rows+=row('Sign-in · GitHub',p.github?'up':'off',p.github?'available':'not enabled');
+  }catch(e){}
+  try{ var v=await (await fetch('/version',{cache:'no-store'})).json(); rows+=row('Deployed build','up',new Date(v.build).toLocaleString()); }catch(e){}
+  document.getElementById('rows').innerHTML=rows;
+  document.getElementById('headline').textContent=ok?'All systems operational.':'The API is not responding.';
+  document.getElementById('when').textContent='Last checked '+new Date().toLocaleTimeString()+'.';
+}
+check(); setInterval(check,30000);
+</script><div class="foot">Sliploop — autonomous software delivery, held at a human gate.<br><a href="/">Home</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a></div>
+</body></html>

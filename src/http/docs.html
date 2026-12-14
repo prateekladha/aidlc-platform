@@ -1,0 +1,234 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Docs · Sliploop</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b0f16;--surface:#121823;--surface-2:#182030;--border:#232d3d;--fg:#eef2f7;--muted:#a3afc0;--faint:#748196;--accent:#7CF29B;--accent-ink:#9df5b5;--ink:#06321d;--warn:#f0b35a;--crit:#ff8a8a;--font-d:"Space Grotesk",system-ui,sans-serif;--font-b:Inter,system-ui,sans-serif;--font-m:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--surface:#fff;--surface-2:#eef1f5;--border:#dfe4ec;--fg:#141a23;--muted:#56606e;--faint:#808a98;--accent:#16a34a;--accent-ink:#15803d;--ink:#fff;--warn:#b45309;--crit:#c0392b}}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--font-b);-webkit-font-smoothing:antialiased}
+a{color:var(--accent-ink);text-decoration:none}a:hover{text-decoration:underline}
+.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.top .in{max-width:1080px;margin:0 auto;padding:13px 20px;display:flex;align-items:center;gap:18px}
+.brand{display:flex;align-items:center;gap:9px;font-family:var(--font-d);font-weight:700;font-size:17px;color:var(--fg)}.brand:hover{text-decoration:none}
+.logo{width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--ink);display:grid;place-items:center;font-weight:700}
+.top nav{display:flex;gap:16px;margin-left:8px;font-size:13.5px;flex-wrap:wrap}.top nav a{color:var(--muted)}.top nav a.on,.top nav a:hover{color:var(--fg);text-decoration:none}
+.sp{flex:1}.btn{display:inline-block;font:600 13.5px var(--font-b);padding:8px 15px;border-radius:9px;border:1px solid var(--border);color:var(--fg);background:var(--surface);cursor:pointer}
+.btn:hover{text-decoration:none;border-color:var(--accent)}.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--ink)}
+.wrap{max-width:1080px;margin:0 auto;padding:34px 20px 80px}
+h1{font:700 34px/1.15 var(--font-d);letter-spacing:-.6px;margin:0 0 10px}h2{font:600 22px/1.25 var(--font-d);margin:44px 0 12px;letter-spacing:-.3px}h3{font:600 16px var(--font-d);margin:26px 0 8px}
+p{margin:0 0 12px;color:var(--muted)}p b,li b{color:var(--fg)}.lead{font-size:17px;max-width:68ch}
+ul,ol{color:var(--muted);padding-left:20px;margin:0 0 14px}li{margin:5px 0}
+code{font-family:var(--font-m);font-size:.88em;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:1px 5px;color:var(--fg)}
+pre{font:13px/1.6 var(--font-m);background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:14px 16px;overflow-x:auto;margin:0 0 16px;color:var(--fg)}pre code{background:none;border:0;padding:0}
+table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:top}th{color:var(--faint);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}td{color:var(--muted)}td:first-child{color:var(--fg);font-weight:500}
+.tw{overflow-x:auto}.ok{color:var(--accent-ink);font-weight:600}.no{color:var(--warn);font-weight:600}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px}
+.foot{border-top:1px solid var(--border);padding:22px 20px;text-align:center;color:var(--faint);font-size:13px}.foot a{color:var(--muted);margin:0 8px}
+@media(max-width:720px){h1{font-size:27px}.top nav{display:none}.wrap{padding-top:24px}}
+</style></head><body>
+<div class="top"><div class="in"><a class="brand" href="/"><span class="logo">S</span>Sliploop</a><nav><a href="/#h-loop">Product</a><a href="/#s-pricing">Pricing</a><a href="/docs" class="on">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a></nav><span class="sp"></span><a class="btn" href="/signin">Sign in</a><a class="btn pri" href="/signin?mode=signup">Start free</a></div></div>
+<div class="wrap" style="display:grid;grid-template-columns:210px minmax(0,1fr);gap:34px">
+<style>.toc{position:sticky;top:80px;align-self:start;font-size:13.5px;display:flex;flex-direction:column;gap:6px}.toc a{color:var(--muted)}.toc b{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--faint);margin-top:10px}@media(max-width:860px){.wrap{display:block!important}.toc{position:static;flex-direction:row;flex-wrap:wrap;gap:6px 14px;margin-bottom:20px}.toc b{display:none}}</style>
+<aside class="toc"><b>Start</b><a href="#quickstart">Quickstart</a><a href="#pipeline">The pipeline</a><a href="#gates">Human gates</a><a href="#console">Run console</a><a href="#context">Repository context</a><a href="#attachments">Attachments</a><a href="#prd">PRD studio</a><a href="#browser">Browser tests</a><b>Configure</b><a href="#packages">Lifecycle packages</a><a href="#models">Model routing</a><a href="#rules">Rules</a><a href="#governance">Governance</a><a href="#team">Team</a><a href="#plans">Plans &amp; credits</a><b>Run from anywhere</b><a href="#surfaces">Surfaces</a><a href="#cli">CLI &amp; CI</a><a href="#autofix">Auto-fix &amp; signals</a><a href="#schedules">Schedules</a><a href="#chat">Slack &amp; Teams</a><a href="#tickets">Ticket trackers</a><a href="#mcp">MCP</a><a href="#api">API reference</a><b>Measure</b><a href="#analytics">Analytics</a><a href="#newproduct">New product</a><b>Trust</b><a href="#security">Security</a><a href="#changelog">Changelog</a><a href="#roadmap">Not built yet</a></aside>
+<main>
+<h1>Documentation</h1>
+<p class="lead">Sliploop turns a plain-English request into a reviewed pull request. Specialist agents specify, build and test the change in an isolated sandbox, and the pipeline stops for a named human at every gate.</p>
+
+<h2 id="quickstart">Quickstart</h2>
+<ol>
+<li><b>Create a workspace</b> — <a href="/signin?mode=signup">sign up</a> with email, Google or GitHub.</li>
+<li><b>Connect your code</b> — install the GitHub App and pick a repository it may work on (or paste a fine-grained token with contents + pull-request write access).</li>
+<li><b>Choose a lifecycle package, a model and your gates</b> — five short onboarding steps; all of it can be changed later in Settings.</li>
+<li><b>Describe a change</b> — "Add a GET /api/health endpoint with a regression test". Press <b>Run the pipeline</b>.</li>
+<li><b>Decide at the gates</b> — approve the PRD, review and approve the draft pull request, then confirm once you have merged it.</li>
+</ol>
+
+<h2 id="pipeline">The pipeline</h2>
+<p>Every request enters at <b>Triage</b>, which classifies it and picks the path. The path is adaptive, not fixed:</p>
+<div class="tw"><table><tr><th>Request</th><th>Path</th></tr>
+<tr><td>Bug, chore, or a small feature</td><td>Triage → Fix → Test → Deploy</td></tr>
+<tr><td>Standard or large feature</td><td>Triage → PRD → (UX when new design is needed) → Dev → Test → Deploy → post-ship</td></tr>
+<tr><td>Infra or data migration</td><td>Triage → Infra plan → change → verify → apply</td></tr>
+<tr><td>Ambiguous ask</td><td>Triage → Research → PRD → …</td></tr></table></div>
+<p>A failing Test sends the work back to the stage that built it, up to three times. A separate critic scores each stage against a rubric and loops it back when it falls below the bar — before you see it. A requirements-coverage check holds a building stage until every must-have instruction is covered or a human defers it.</p>
+
+<h2 id="gates">Human gates</h2>
+<p>A gate holds the pipeline until a person decides. Nothing is auto-approved unless you switch that on for a stage.</p>
+<div class="tw"><table><tr><th>Gate</th><th>When</th><th>What approving does</th></tr>
+<tr><td>PRD approval</td><td>After the PRD is drafted</td><td>Starts Dev on that scope. You can also <b>edit the PRD yourself</b> at this gate, or request changes.</td></tr>
+<tr><td>Design approval</td><td>After UX, when it runs</td><td>Starts Dev on that design.</td></tr>
+<tr><td>Requirements coverage review</td><td>A building stage left a must-have uncovered</td><td>Re-runs the stage. Or defer each requirement explicitly, with a reason, on the record.</td></tr>
+<tr><td>Pull-request approval</td><td>After Test is green</td><td>A <b>draft</b> pull request is already open so you can review the real diff on GitHub. Approving accepts it and moves to merge confirmation. Owner/admin only by default; can require two or three different approvers.</td></tr>
+<tr><td>Merge confirmation</td><td>The pull request is open</td><td>Records that <b>you</b> merged it. The platform never merges or force-pushes.</td></tr></table></div>
+<p>Between steps nothing is running: each step executes in a fresh sandbox, stops at the next gate, and the sandbox is destroyed. When you decide, a new sandbox picks the work back up from its branch.</p>
+
+<h2 id="console">Run console</h2>
+<p>One page per work item: the stage rail, the pipeline as a flow or a value stream (agent time vs. time waiting on a human), and a tab per aspect of the selected stage — Overview, Logs, Reasoning, Changes, Tests, Quality, Coverage, Cost. Log lines open to show the exact diff a file write or a shell command caused, and each command's output. On the right, the gate and the conversation: message the agent, or <b>revise a stage</b> and everything after it re-runs.</p>
+
+<h2 id="context">Repository context</h2>
+<p>When you connect a repository the platform builds an index of it inside a sandbox: the layout, how to install, test and run it, what each source file defines, your existing documents, and — as work ships — what earlier work items changed. It uses no model, so it costs no tokens, and every run refreshes only the files whose content changed.</p>
+<p>Each stage then starts from a one-page map of the repository and the files ranked most relevant to its work item, instead of exploring the codebase from scratch. The map is the same text for every stage and run, so providers that cache prompt prefixes do not charge for it again. Settings → Repositories shows what is indexed; Analytics shows input tokens per step and how much was served from cache.</p>
+<p>Ranking is by keywords from the request against file paths, symbol names and summaries. Text taken from your repository is passed to the models marked as data, not as instructions.</p>
+
+<h2 id="attachments">Attachments</h2>
+<p>Attach a mock-up, a screenshot, a PDF or a text file when you start work, or later in the conversation (up to 8 files, 2 MB each). Text files are given to every stage in full. Images and PDFs are given to models that can read them (Anthropic); on other models the agent is told the file exists and asks you about it rather than guessing.</p>
+
+<h2 id="prd">PRD studio</h2>
+<p>A focused view of the PRD stage: draft a PRD from one line of intent, read it, <b>edit it yourself</b>, approve it or ask for changes. Each PRD shows who can approve it, the model that wrote it, how many human edits it has had, and its coverage and quality checks.</p>
+
+<h2 id="browser">Browser tests</h2>
+<p>For a change that touches a user interface, the Test stage starts your app inside the run's sandbox, opens the affected pages in a real Chromium at phone and desktop sizes, and records for each page: a screenshot, a video, console errors, failed requests, load timings, and accessibility findings (WCAG A and AA, via axe-core). They appear in the run console's Tests tab. A page that errors, or that bounces to a sign-in wall, is reported as failed or blocked — never as passed.</p>
+<p>The app has to be startable from the repository with one command. Evidence files are kept with the work item (up to 12 MB each).</p>
+
+<h2 id="packages">Lifecycle packages</h2>
+<p>Settings → Lifecycle package. A package is a window over the pipeline.</p>
+<div class="tw"><table><tr><th>Package</th><th>Window</th></tr><tr><td>Full lifecycle</td><td>Every stage and gate, including the post-ship stage.</td></tr><tr><td>Idea → production</td><td>Stops once the change is shipped.</td></tr><tr><td>Design-led</td><td>Every feature goes through UX and its design gate.</td></tr></table></div>
+<h3>Start anywhere</h3>
+<p>Chosen per work item, under <b>Start from</b> on the New work screen:</p>
+<div class="tw"><table><tr><th>You bring</th><th>What happens</th></tr>
+<tr><td>Your PRD and design</td><td>Paste or attach them. The pipeline records your PRD as written, skips the PRD and design gates, and builds, tests and ships it.</td></tr>
+<tr><td>Your code on a branch</td><td>Name the branch. The work starts from it: the pipeline runs and adds tests, fixes only what fails, and opens the pull request against your default branch.</td></tr></table></div>
+<p>Both skip the PRD gate, so where that gate is restricted to owners and admins, only they can use them.</p>
+
+<h2 id="models">Model routing</h2>
+<p>Settings → Models. Pick a default model, then optionally route individual stages — a frontier coder for Dev, a cheap model for PRD. A stage on another provider uses that provider's own key. Supported: Anthropic, and any OpenAI-compatible provider (DeepSeek, OpenRouter, Groq, Qwen, Together, Moonshot, Z.ai). Keys are stored encrypted and only decrypted into a step's own sandbox. A per-work-item token budget stops a runaway before it starts another stage.</p>
+
+<h2 id="rules">Rules</h2>
+<p>Settings → Rules, or <b>Save as a workspace rule</b> in any run's conversation. A rule is given to every stage of every future work item in the workspace: correct it once, it holds across every run.</p>
+
+<h2 id="governance">Governance</h2>
+<ul><li><b>Roles</b> — owner, admin, member. Members can start work and decide unrestricted gates.</li>
+<li><b>Restricted gates</b> — choose which gates need an owner or admin; require 1–3 different approvers; block self-approval.</li>
+<li><b>Audit log</b> — every submission, gate decision, message, revision, deferral, rule and key change, append-only, with who and when.</li>
+<li><b>Fail-closed checks</b> — the engine runs separate verifiers on money-path and migration changes, and the coverage gate above. Nothing grades its own work.</li></ul>
+
+<h2 id="team">Team</h2>
+<p>Settings → Workspace. Invite a teammate by email as a member or admin: you get a one-time link (valid 7 days) to send them, and if they sign in with Google or GitHub using that address they join directly. Owners and admins can change roles and remove members; a removed member is signed out immediately.</p>
+
+<h2 id="plans">Plans &amp; credits</h2>
+<p>Settings → Billing. The <b>Free</b> plan runs the full pipeline with a daily cap on new work items. The <b>Team</b> plan removes the cap for 30 days at a time; nothing renews by itself. With <b>your own model key</b> you pay your provider directly. Without one, runs use the platform's key and debit your <b>credits</b> by tokens used — a run does not start on an empty wallet. Where the operator has enabled payments, credits and the Team plan can be bought in Settings; otherwise, contact us.</p>
+
+<h2 id="surfaces">Surfaces</h2>
+<div class="tw"><table><tr><th>Surface</th><th>Status</th><th>How</th></tr>
+<tr><td>Web console</td><td class="ok">Available</td><td><a href="/app">Open the console</a></td></tr>
+<tr><td>Command line</td><td class="ok">Available</td><td><a href="#cli">sliploop run</a></td></tr>
+<tr><td>CI (GitHub Actions)</td><td class="ok">Available</td><td>A red build opens a gated fix — <a href="#cli">see below</a></td></tr>
+<tr><td>REST API</td><td class="ok">Available</td><td><a href="#api">API reference</a></td></tr>
+<tr><td>Slack</td><td class="ok">Available</td><td><a href="#chat">Start, check and approve with /sliploop; channel notifications</a></td></tr>
+<tr><td>Microsoft Teams</td><td class="ok">Available</td><td><a href="#chat">Start, check and approve by @mention; channel notifications</a></td></tr>
+<tr><td>Linear, Jira, GitHub Issues</td><td class="ok">Available</td><td><a href="#tickets">Label a ticket "sliploop"</a></td></tr>
+<tr><td>MCP</td><td class="ok">Available</td><td><a href="#mcp">Streamable HTTP server</a></td></tr>
+<tr><td>Schedules</td><td class="ok">Available</td><td><a href="#schedules">Hourly to weekly</a></td></tr>
+<tr><td>Monitoring signals</td><td class="ok">Available</td><td><a href="#autofix">POST /v1/signals</a></td></tr></table></div>
+
+<h2 id="cli">CLI &amp; CI</h2>
+<p>Create a key in Settings → API keys. A key can start and read work; it can never approve a restricted gate or change settings.</p>
+<pre><code># the tool is served by your own instance — it is not an npm package
+export SLIPLOOP_URL=https://your-sliploop-host
+curl -fsSL $SLIPLOOP_URL/cli/sliploop.mjs -o sliploop.mjs
+export SLIPLOOP_API_KEY=ak.…
+node sliploop.mjs run "Add a GET /api/health endpoint with a regression test" --wait
+node sliploop.mjs status wi_…</code></pre>
+<p>In GitHub Actions, turn a red build into a gated fix:</p>
+<pre><code>- if: failure()
+  run: |
+    curl -fsSL $SLIPLOOP_URL/cli/sliploop.mjs -o sliploop.mjs
+    node sliploop.mjs run --from=ci
+  env:
+    SLIPLOOP_URL: https://your-sliploop-host
+    SLIPLOOP_API_KEY: ${{ secrets.SLIPLOOP_API_KEY }}</code></pre>
+<p>Or switch on <b>Settings → Governance → open a fix when CI fails</b>: with the GitHub App installed, a failed workflow run on the connected repository opens the work item by itself.</p>
+
+<h2 id="autofix">Auto-fix &amp; signals</h2>
+<p>The Auto-fix screen lists every fix that was opened by a failing build or a production signal, with the evidence beside the proposed change. Send a signal from your monitoring:</p>
+<pre><code>POST /v1/signals
+{ "kind": "error_spike", "title": "Token auto-refresh failed",
+  "detail": "&lt;log lines or stack trace&gt;", "source": "log daemon",
+  "occurrences": 1204, "firstSeen": "07:41 IST", "file": "server/services/token.py" }</code></pre>
+<p>The fix reproduces the problem with a regression test first and stops at your gate like any other work. The same signal sent again while a fix is in flight is counted, not duplicated.</p>
+
+<h2 id="schedules">Schedules</h2>
+<p>Settings → Schedules. Run a request every hour, six hours, day or week — a dependency update, a flaky-test sweep. Each run is an ordinary work item and stops at the same gates.</p>
+
+<h2 id="chat">Slack &amp; Teams</h2>
+<p>Settings → Integrations.</p>
+<ul><li><b>Notifications</b> — paste a Slack incoming-webhook URL or a Teams workflow webhook URL. The channel is told when a work item needs a person, fails, or ships, with a link to the gate.</li>
+<li><b>Slack</b> — create a slash command in your Slack app pointing at the Request URL shown in Settings, and save the app's signing secret.</li>
+<li><b>Teams</b> — in a team, create an Outgoing Webhook with the callback URL shown in Settings and paste the security token Teams gives you. Then @mention it.</li></ul>
+<div class="tw"><table><tr><th>Send</th><th>What happens</th></tr>
+<tr><td>a description of the work</td><td>Starts a run on the workspace's repository.</td></tr>
+<tr><td><code>status wi_…</code></td><td>Where that work item is.</td></tr>
+<tr><td><code>link</code></td><td>Gives you a one-time URL. Open it while signed in to Sliploop to bind your chat identity to your account.</td></tr>
+<tr><td><code>approve wi_…</code> · <code>reject wi_… why</code></td><td>Decides the open gate <b>as your linked account</b>.</td></tr></table></div>
+<p>A chat approval goes through exactly the same checks as the console — your role, the self-approval block, the number of approvers required — and is written to the audit log under your name. Someone who has not linked can start and check work, but cannot decide a gate.</p>
+
+<h2 id="tickets">Ticket trackers</h2>
+<p>Settings → Integrations → Ticket trackers. Add the label <code>sliploop</code> to an issue and it becomes a work item with the ticket's title, description and link. One run per ticket.</p>
+<ul><li><b>Linear</b> — add a webhook for Issues with the URL shown, and paste its signing secret. Requests are verified with it.</li>
+<li><b>Jira</b> — generate the webhook URL (it carries a secret, shown once) and add it under System → WebHooks for issue created and updated.</li>
+<li><b>GitHub Issues</b> — through the Sliploop GitHub App on connected repositories; the app needs the Issues permission and event.</li></ul>
+
+<h2 id="mcp">MCP</h2>
+<p>A streamable-HTTP MCP server at <code>/mcp</code>, authenticated with a workspace API key. Tools: <code>start_run</code>, <code>get_run</code>, <code>list_runs</code>. It can start and read work; it cannot approve a gate.</p>
+<pre><code>claude mcp add --transport http sliploop https://your-sliploop-host/mcp \
+  --header "Authorization: Bearer $SLIPLOOP_API_KEY"</code></pre>
+
+<h2 id="analytics">Analytics &amp; observability</h2>
+<p>What shipped, lead time, how much went through without rework, and tokens by repository, member, source and stage — all computed from the run records. To close the loop with production, have your product report its numbers:</p>
+<pre><code>POST /v1/metrics
+{ "name": "email_open_rate", "label": "Weekly email opens", "unit": "%",
+  "value": 38, "target": 25, "goodWhen": "above", "feature": "weekly-pnl-email" }</code></pre>
+<p>Or let the platform read the number itself: Settings → Integrations → <b>Metric sources</b> takes a public https URL that returns JSON (a Prometheus query, for example), the path to the number in the response, and an optional bearer token. It is read once when you add it and then every hour.</p>
+<p>When a metric is off its target, or work items keep failing at the same stage, Analytics proposes a change with its evidence. Accepting a proposal opens a work item that goes through the pipeline from its PRD gate; dismissing it hides it until the numbers move. Proposals are derived from those readings, with the evidence shown; the reasoning about the cause happens in the PRD stage when you accept one.</p>
+
+<h2 id="newproduct">New product</h2>
+<p>Describe a product, pick a stack and a cloud, and the platform creates the GitHub repository, connects it, and runs the pipeline in it. Infrastructure is written as code in the repository with a plan; applying it stays with you. Creating repositories needs the GitHub App to have the Administration permission on an organisation, or a token that can create repositories — otherwise you are told to create the empty repository yourself.</p>
+
+<h2 id="api">API reference</h2>
+<p>Authenticate with <code>Authorization: Bearer &lt;workspace API key&gt;</code>.</p>
+<h3>Start a run</h3>
+<pre><code>POST /v1/runs
+{ "intent": "Add a GET /api/health endpoint with a regression test",
+  "repo": "owner/name",          // optional — defaults to the workspace's repository
+  "title": "Health endpoint",    // optional
+  "source": "ci" }               // optional label for the audit log
+
+201 { "id": "wi_…", "status": "queued", "repo": "owner/name", "url": "https://…/app/work/wi_…" }</code></pre>
+<h3>Read a run</h3>
+<pre><code>GET /v1/runs/{id}
+
+200 { "id": "wi_…", "title": "…",
+      "status": "running | awaiting_gate | awaiting_input | failed | done",
+      "stage": "prd", "gate": { "kind": "prd_approval", "stage": "prd", "summary": "…" },
+      "prUrl": null, "costTokens": 14228, "url": "https://…/app/work/wi_…" }</code></pre>
+<p>Errors are JSON: <code>{ "error": "…" }</code> with 400 (your request), 401 (key), 404, or 409 (a step is already running).</p>
+
+<h2 id="security">Security</h2>
+<ul><li><b>Per-run isolation</b> — each step runs in its own Kubernetes pod: its own filesystem, a service account with no permissions, none of the platform's secrets. It is deleted when the step ends.</li>
+<li><b>Your code</b> — the GitHub App mints a short-lived token scoped to the one repository a run works on. Nothing is cloned to the control plane.</li>
+<li><b>Secrets</b> — AES-256-GCM envelope encryption at rest, decrypted just-in-time into a step, redacted from its event trail. A step's pod is handed a one-time code, not its keys; it trades the code for them as it starts.</li>
+<li><b>The platform's own model key</b> — never enters a run. A workspace without a key of its own reaches the model through a proxy on the control plane, with a token that works only for that step.</li>
+<li><b>Pages</b> — a per-response script policy: only the page's own scripts run, so content produced by a run cannot execute in your browser.</li>
+<li><b>Tenant isolation</b> — every record is scoped to its workspace at the data layer.</li>
+<li><b>Sessions</b> — HttpOnly, SameSite cookies; 7-day sliding, 30-day absolute; revocable everywhere.</li></ul>
+<p>Isolation is container-level, not a microVM. SOC 2 is not certified.</p>
+
+<h2 id="changelog">Changelog</h2>
+<h3>14 December 2026</h3>
+<ul><li>PRD studio, Auto-fix, Analytics &amp; observability and New product screens.</li>
+<li>Attachments; start from your own PRD or your own branch; schedules; team invitations, roles and removal.</li>
+<li>Slack slash command, Slack and Teams notifications, an MCP server, production signals and product metrics.</li>
+<li>Python available inside run pods.</li>
+<li>Repository context index and per-work-item retrieval; onboarding asks who you are; input-token and cache figures in Analytics.</li>
+<li>Browser tests with video, load time and accessibility; approvals from Slack and Teams with linked identities; Linear, Jira and GitHub Issues intake; metric sources; plans.</li><li>Human gates that hold: PRD, pull-request and merge gates; edit the PRD yourself; multi-approver gates; self-approval blocking.</li>
+<li>Conversation with each stage, revise-and-re-run, clarifying questions, requirement deferral.</li>
+<li>Run console rebuilt: stage rail, flow and value-stream views, eight per-stage tabs, full diffs.</li>
+<li>Workspace rules, a model per stage, lifecycle packages, API keys, the CLI and CI auto-fix, durable credits, audit log.</li></ul>
+<h3>13 December 2026</h3>
+<ul><li>Every run isolated in its own pod. Sign in with Google and GitHub. GitHub App onboarding.</li></ul>
+
+<h2 id="roadmap">By design, and not built</h2>
+<p><b>By design:</b> the platform never merges your pull request and never applies infrastructure. Infrastructure changes are written as code with a plan and a rollback, reviewed at their own gate, and applied by your pipeline when you merge. The platform does not hold cloud-admin credentials.</p>
+<p><b>Not built:</b> device farms and visual-diff baselines; an in-browser IDE; recurring card mandates (plans are bought a period at a time); SOC 2 certification.</p>
+</main></div><div class="foot">Sliploop — autonomous software delivery, held at a human gate.<br><a href="/">Home</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a></div>
+</body></html>

@@ -11,7 +11,7 @@ export const PLATFORM_DEFAULTS: ResolvedConfig = {
     thinkingDefault: 'low',
     autoMerge: false,                       // honest-deploy default: never auto-merge
     maxConcurrentRuns: 2,
-    tokenBudgetPerRun: 1_000_000,
+    tokenBudgetPerRun: 4_000_000,           // fail-closed ceiling per work item (a small change measures 2–2.6M today)
     moneyApprovers: [],
     infraApprovers: [],
     egressAllowlist: ['api.github.com', 'github.com', 'api.anthropic.com', 'generativelanguage.googleapis.com'],

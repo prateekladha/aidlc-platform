@@ -20,7 +20,7 @@ const BASE = (arg('base') || '').replace(/\/+$/, '');
 if (!/^https?:\/\//.test(BASE)) { console.error('usage: github-app-setup.mjs --base https://your-aidlc-host [--org ORG] [--name "App name"] [--out FILE]'); process.exit(2); }
 const ORG = arg('org');
 const OUT = arg('out');
-const NAME = arg('name') || `AIDLC Agent ${crypto.randomBytes(2).toString('hex')}`;   // App names are globally unique
+const NAME = arg('name') || `Sliploop Agent ${crypto.randomBytes(2).toString('hex')}`;   // App names are globally unique
 const GH = (process.env.GITHUB_WEB_URL || 'https://github.com').replace(/\/+$/, '');
 const API = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
 const PORT = Number(arg('port', '8976'));
@@ -36,8 +36,9 @@ const manifest = {
     callback_urls: [`${BASE}/auth/github/callback`],               // sign-in + post-install both land here
     request_oauth_on_install: true,                                // proves WHO installed it (see app.ts)
     hook_attributes: { url: `${BASE}/webhooks/github`, active: !/localhost|127\.0\.0\.1/.test(BASE) },
-    default_events: [],                                            // installation events are always delivered
-    default_permissions: { contents: 'write', pull_requests: 'write', metadata: 'read', emails: 'read' },
+    default_events: ['workflow_run', 'issues'],                              // a red CI run can open a gated fix (installation events are always delivered)
+    default_permissions: { contents: 'write', pull_requests: 'write', metadata: 'read', email_addresses: 'read', actions: 'read', issues: 'read', administration: 'write', members: 'read' },   // members (organisation, read): confirm the connecting person may create repositories there
+      // issues: label-to-run intake; administration: create a repository for a new product
 };
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

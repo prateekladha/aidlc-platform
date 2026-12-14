@@ -6,6 +6,11 @@ import type { WorkItem, WorkItemStore, StageState, Stage } from './types';
 export class InMemoryWorkItemStore implements WorkItemStore {
     private items = new Map<string, WorkItem>();
     private seq = 0;
+    /** Called after every create/update with the latest document — the runner checkpoints it durably. */
+    onChange?: (wi: WorkItem) => void;
+
+    /** Load a previously persisted work item (resuming a run in a fresh process). */
+    seed(wi: WorkItem): void { this.items.set(wi.id, { ...wi }); }
 
     async create(wi: Omit<WorkItem, 'id' | 'createdAt' | 'updatedAt'>): Promise<WorkItem> {
         this.seq += 1;
@@ -14,6 +19,7 @@ export class InMemoryWorkItemStore implements WorkItemStore {
         // runs of the same request never collide on an existing remote branch / open PR.
         const full: WorkItem = { ...wi, id: `wi_${Date.now().toString(36)}_${this.seq}`, createdAt: now, updatedAt: now };
         this.items.set(full.id, full);
+        this.onChange?.({ ...full });
         return { ...full };
     }
 
@@ -27,6 +33,7 @@ export class InMemoryWorkItemStore implements WorkItemStore {
         if (!cur) throw new Error(`work item not found: ${id}`);
         const next: WorkItem = { ...cur, ...patch, id: cur.id, createdAt: cur.createdAt, updatedAt: new Date().toISOString() };
         this.items.set(id, next);
+        this.onChange?.({ ...next });
         return { ...next };
     }
 

@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>AIDLC — autonomous, human-gated software delivery</title>
+<title>Sliploop — autonomous, human-gated software delivery</title>
 <meta name="description" content="One line of intent becomes a PRD, a design, built & tested code, a deploy, and the analytics that decide what to build next — a governed pipeline of specialist agents that stops for a human at every gate.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -1132,6 +1132,7 @@ a{color:inherit;text-decoration:none}
   #appshell .node .row1{flex-wrap:wrap}
 }
 .menu-toggle{display:none}
+#s-home section[id]{scroll-margin-top:72px}
 </style>
 <style>
 html,body{background:#0b0f14}
@@ -1170,18 +1171,18 @@ html,body{background:#0b0f14}
   <!-- sticky nav -->
   <nav class="knav">
     <div class="in">
-      <div class="brandlogo" data-go="home"><div class="logo">A</div><b>AIDLC</b></div>
+      <div class="brandlogo" data-to="#top"><div class="logo">S</div><b>Sliploop</b></div>
       <div class="nlinks">
-        <a data-go="home">Product</a>
-        <a data-go="home">Lifecycle</a>
-        <a data-go="home">Governance</a>
-        <a data-go="home">Models</a>
+        <a data-to="#h-loop">Product</a>
+        <a data-to="#h-packages">Lifecycle</a>
+        <a data-to="#h-gates">Governance</a>
+        <a data-to="#h-models">Models</a>
         <a data-scroll="s-pricing">Pricing</a>
-        <a data-go="home">Docs</a>
+        <a data-to="/docs">Docs</a>
       </div>
       <div class="sp"></div>
-      <button class="btn ghost sm" data-go="login">Sign in</button>
-      <button class="btn pri sm" data-go="onboard">Start free</button>
+      <button class="btn ghost sm" data-to="@login">Sign in</button>
+      <button class="btn pri sm" data-to="@signup">Start free</button>
     </div>
   </nav>
 
@@ -1194,16 +1195,16 @@ html,body{background:#0b0f14}
           <h1 class="kh1">Ship the <span class="g">whole lifecycle</span>, autonomously.</h1>
           <p class="khsub">One line of intent becomes a PRD, a design, built &amp; tested code, a deploy, and the analytics that decide what to build next. A governed pipeline of specialist agents that stops for a human wherever it matters — and puts every token, diff and decision on the record.</p>
           <div class="khctas">
-            <button class="btn pri lg" data-go="onboard">Start free</button>
-            <button class="btn gh lg" data-go="tasks">See a live run →</button>
-            <span class="cli">$ aidlc run <b>"ship weekly P&amp;L email"</b><span class="cur"></span></span>
+            <button class="btn pri lg" data-to="@signup">Start free</button>
+            <button class="btn gh lg" data-to="/app/tasks">See a live run →</button>
+            <span class="cli">$ sliploop run <b>"ship weekly P&amp;L email"</b><span class="cur"></span></span>
           </div>
         </div>
         <aside class="khnew">
           <div class="nt"><span class="d"></span> What's new</div>
-          <a data-go="tasks">Claude Opus 4.8 on Dev<span>Frontier coder drives the build stage</span></a>
-          <a data-go="gtm">Analytics closes the loop<span>Prod signals propose the next PRD</span></a>
-          <a data-go="onboard">Lifecycle packages<span>Start mid-pipeline, stop early</span></a>
+          <a data-to="/docs#models">Claude Opus 4.8 on Dev<span>Frontier coder drives the build stage</span></a>
+          <a data-to="/docs#pipeline">Analytics closes the loop<span>Prod signals propose the next PRD</span></a>
+          <a data-to="#h-packages">Lifecycle packages<span>Start mid-pipeline, stop early</span></a>
         </aside>
       </div>
     </div>
@@ -1216,7 +1217,7 @@ html,body{background:#0b0f14}
           <span class="scan"></span>
           <div class="kbar">
             <span class="dots"><i></i><i></i><i></i></span>
-            <span class="url">app.aidlc.dev / run #118 · <b>weekly-pnl-email</b></span>
+            <span class="url">sliploop.dev / run #118 · <b>weekly-pnl-email</b></span>
             <span class="bic"><span>⟲</span><span>⤢</span><span>▢</span></span>
           </div>
           <div class="kapp">
@@ -1264,7 +1265,7 @@ html,body{background:#0b0f14}
                     <div class="gt">Dev opened PR #42 — merge to ship?</div>
                     <div class="kdiff2"><span class="c">services/pnl_email.py</span><br><span class="ln">41</span><span class="m">- cta = url_for("home")</span><br><span class="ln">41</span><span class="p">+ cta = deep_link(pnl_view, period)</span></div>
                     <div class="row"><span class="kminibadge g">✓ 18 / 18 tests</span><span class="kminibadge a">Q 86</span><span class="kminibadge g">✓ no secrets</span></div>
-                    <div class="kgbtn"><button class="btn good sm" data-go="console">Approve &amp; merge</button><button class="btn sm" data-go="console" style="color:#fff;border-color:#2d3a4d;background:#11261a">Request changes</button></div>
+                    <div class="kgbtn"><button class="btn good sm" data-to="/app/tasks">Approve &amp; merge</button><button class="btn sm" data-to="/app/tasks" style="color:#fff;border-color:#2d3a4d;background:#11261a">Request changes</button></div>
                   </div>
                 </div></div>
               </div>
@@ -1292,7 +1293,7 @@ html,body{background:#0b0f14}
   </div>
 
   <!-- flow diagram -->
-  <section class="ksec ctr">
+  <section id="h-loop" class="ksec ctr">
     <div class="kwrap">
       <div class="kkick">The building blocks</div>
       <h2>A loop you direct, as autonomously as you like.</h2>
@@ -1306,7 +1307,7 @@ html,body{background:#0b0f14}
         <div class="kflowrow">
           <div class="kcol">
             <div class="kcn"><b>01</b> Intake</div>
-            <div class="knode"><div class="nh"><span class="gi">⌲</span> Signal</div><div class="nd">Intent, a ticket, a Slack thread, or a prod alert.</div><div class="ck"><span class="c">✓</span> Deduped &amp; sized</div></div>
+            <div class="knode"><div class="nh"><span class="gi">⌲</span> Signal</div><div class="nd">Intent, a ticket, a Slack message, a failing build, or a prod alert.</div><div class="ck"><span class="c">✓</span> Deduped &amp; sized</div></div>
           </div>
           <div class="kconn">→</div>
           <div class="kgrp">
@@ -1314,7 +1315,7 @@ html,body{background:#0b0f14}
             <div class="kcol"><div class="kcn"><b>02</b> Specify</div><div class="knode"><div class="nh">PRD</div><div class="nd">Requirements written &amp; gap-checked.</div><div class="gchip">⏸ EARS gate</div></div></div>
             <div class="kcol"><div class="kcn"><b>03</b> Design</div><div class="knode"><div class="nh">UX / UI</div><div class="nd">Screens &amp; flows in your design language.</div><div class="gchip">⏸ Design gate</div></div></div>
             <div class="kcol"><div class="kcn"><b>04</b> Build</div><div class="knode act"><div class="nh">Dev</div><div class="nd">Branch, code &amp; PR, in isolation.</div><div class="gchip">⏸ Merge gate</div></div></div>
-            <div class="kcol"><div class="kcn"><b>05</b> Verify</div><div class="knode"><div class="nh">Test</div><div class="nd">Unit, e2e video, perf &amp; a11y.</div><div class="ck"><span class="c">✓</span> All green to pass</div></div></div>
+            <div class="kcol"><div class="kcn"><b>05</b> Verify</div><div class="knode"><div class="nh">Test</div><div class="nd">Unit tests, browser video, load time &amp; a11y.</div><div class="ck"><span class="c">✓</span> All green to pass</div></div></div>
             <div class="kcol"><div class="kcn"><b>06</b> Ship</div><div class="knode"><div class="nh">Deploy</div><div class="nd">Preview → prod, your pipeline.</div><div class="gchip">⏸ RBAC gate</div></div></div>
           </div>
           <div class="kconn">→</div>
@@ -1329,18 +1330,18 @@ html,body{background:#0b0f14}
   </section>
 
   <!-- feature: human-gated -->
-  <section class="kwrap">
+  <section id="h-gates" class="kwrap">
     <div class="kfeat rev">
       <div>
         <div class="kkick">Human-gated by design</div>
         <h3>Every risky step stops for a named human.</h3>
-        <p>Approve a PRD, confirm a merge, authorize a deploy against an allowlist. Auto-merge is off by default, self-approval is blocked, and multi-level approvals route to the right role. Every decision lands in an append-only audit trail.</p>
+        <p>Approve a PRD, approve the pull request, confirm the merge. Auto-merge is off by default, self-approval is blocked, and multi-level approvals route to the right role. Every decision lands in an append-only audit trail.</p>
         <div class="kfeatlist">
           <div><span class="fi">◆</span> RBAC approvers, scoped per stage</div>
           <div><span class="fi">◆</span> Reversible via revert-PR — never force-push</div>
           <div><span class="fi">◆</span> Who / what / when, on an immutable log</div>
         </div>
-        <span class="kfeatlink" data-go="tasks">See the gate queue →</span>
+        <span class="kfeatlink" data-to="/app/tasks">See the gate queue →</span>
       </div>
       <div class="kfm">
         <div class="kgate" style="border-color:rgba(124,242,155,.5);background:linear-gradient(180deg,rgba(124,242,155,.1),transparent);animation:kbreath 2.8s infinite;box-shadow:var(--shadow-lg);padding:18px 20px">
@@ -1350,32 +1351,32 @@ html,body{background:#0b0f14}
             <div style="flex:1;text-align:center;border:1px solid var(--good);color:var(--good);border-radius:9px;padding:10px;font-size:12px">Dev review ✓<br><b style="color:#c5c9d2;font-weight:400">prateek · 2m ago</b></div>
             <div style="flex:1;text-align:center;border:1px solid var(--warn);color:var(--warn);border-radius:9px;padding:10px;font-size:12px">Admin approval ⏳<br><b style="color:#c5c9d2;font-weight:400">pending</b></div>
           </div>
-          <div class="row"><span class="kminibadge a">preview ✓</span><span class="kminibadge g">migrations: none</span><span class="kminibadge g">money verifier ✓</span></div>
-          <div class="kgbtn" style="margin-top:14px"><button class="btn sm" style="flex:1;background:var(--violet);border-color:var(--violet);color:#06321d" data-go="console">Authorize deploy</button><button class="btn sm" style="flex:1;color:#fff;border-color:#2d3a4d;background:#11261a" data-go="console">Hold</button></div>
+          <div class="row"><span class="kminibadge a">tests ✓</span><span class="kminibadge g">migrations: none</span><span class="kminibadge g">money verifier ✓</span></div>
+          <div class="kgbtn" style="margin-top:14px"><button class="btn sm" style="flex:1;background:var(--violet);border-color:var(--violet);color:#06321d" data-to="/app/tasks">Approve pull request</button><button class="btn sm" style="flex:1;color:#fff;border-color:#2d3a4d;background:#11261a" data-to="/app/tasks">Hold</button></div>
         </div>
       </div>
     </div>
   </section>
 
   <!-- feature: terminal / works how you do -->
-  <section class="kwrap">
+  <section id="h-ci" class="kwrap">
     <div class="kfeat">
       <div>
         <div class="kkick">Runs where work starts</div>
         <h3>A failing build turns into a fix.</h3>
-        <p>Trigger AIDLC from the console, from CI on a red build, from a Slack thread, on a schedule, or over the API. It reproduces the failure, finds the root cause, writes the smallest fix, and opens a PR behind your merge gate.</p>
+        <p>Trigger Sliploop from the console, from CI on a red build, from a Slack thread, on a schedule, or over the API. It reproduces the failure, finds the root cause, writes the smallest fix, and opens a PR behind your merge gate.</p>
         <div class="kfeatlist">
           <div><span class="fi">▸</span> Headless in CI/CD</div>
           <div><span class="fi">▸</span> From Slack &amp; Teams</div>
           <div><span class="fi">▸</span> On a schedule or a webhook</div>
         </div>
-        <span class="kfeatlink" data-go="fix">Run it in CI →</span>
+        <span class="kfeatlink" data-to="/docs#cli">Run it in CI →</span>
       </div>
       <div class="kfm">
         <div class="kterm">
-          <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><b>aidlc-cli · rockstar-radar · CI #1287</b></div>
+          <div class="tbar"><span class="dots"><i></i><i></i><i></i></span><b>sliploop-cli · rockstar-radar · CI #1287</b></div>
           <div class="ktbody">
-            <div class="ktline"><span class="ktgut n"></span><span><span class="ktprompt kt-p">›</span> aidlc run --from=ci <span class="kt-y">"Fix CI run 14829301"</span></span></div>
+            <div class="ktline"><span class="ktgut n"></span><span><span class="ktprompt kt-p">›</span> sliploop run --from=ci <span class="kt-y">"Fix CI run 14829301"</span></span></div>
             <div class="ktline"><span class="ktgut n"></span><span class="kt-w">I'll pull the failed job's log, reproduce it, then fix it.</span></div>
             <div class="ktline"><span class="ktgut v"></span><span><span class="kt-d">Shell</span> <span class="kt-b">gh run view 14829301 --log-failed</span> | grep FAIL
     <span class="kt-r">FAIL</span>  src/auth/refresh.test.ts</span></div>
@@ -1395,7 +1396,7 @@ html,body{background:#0b0f14}
   </section>
 
   <!-- feature: memory / corrections -->
-  <section class="kwrap">
+  <section id="h-rules" class="kwrap">
     <div class="kfeat rev">
       <div>
         <div class="kkick">It learns your rules</div>
@@ -1406,11 +1407,11 @@ html,body{background:#0b0f14}
           <div><span class="fi">◆</span> Shared team &amp; tenant knowledge</div>
           <div><span class="fi">◆</span> Corrections become reusable guidance</div>
         </div>
-        <span class="kfeatlink" data-go="settings">How memory works →</span>
+        <span class="kfeatlink" data-to="/docs#rules">How memory works →</span>
       </div>
       <div class="kfm">
         <div class="kmem">
-          <div class="mh"><span class="kav" style="width:20px;height:20px;border-radius:6px;font-size:9px">A</span> <span>AIDLC · Agent focus</span><span class="fd" style="margin-left:auto">payouts.ts</span></div>
+          <div class="mh"><span class="kav" style="width:20px;height:20px;border-radius:6px;font-size:9px">A</span> <span>Sliploop · Agent focus</span><span class="fd" style="margin-left:auto">payouts.ts</span></div>
           <div class="kmbody">
             <div class="ktool"><span>⊹</span><span class="tn">Write File</span><span class="fp">src/payouts.ts</span><span class="ok">✓</span></div>
             <div class="kmsg">Added <b>buildSplit()</b> to <b>src/payouts.ts</b>.</div>
@@ -1425,11 +1426,11 @@ html,body{background:#0b0f14}
   </section>
 
   <!-- bento capabilities -->
-  <section class="ksec ctr">
+  <section id="h-governed" class="ksec ctr">
     <div class="kwrap">
       <div class="kkick">Not a code generator</div>
       <h2>A governed delivery system, end to end.</h2>
-      <p class="kdek">Copilots write code. AIDLC specifies, designs, builds, tests, ships and measures — and refuses to skip the human where it matters.</p>
+      <p class="kdek">Copilots write code. Sliploop specifies, designs, builds, tests, ships and measures — and refuses to skip the human where it matters.</p>
       <div class="bento" style="text-align:left">
         <div class="b c3"><div class="ic">⛬</div><h3>Governance that holds</h3><p>Fail-closed verifiers on money and migrations, an EARS coverage gate, RBAC approvers and an append-only audit. Nothing grades its own work.</p><div class="bminirow"><span class="bpill g">money verifier</span><span class="bpill g">migration verifier</span><span class="bpill a">coverage gate</span><span class="bpill w">RBAC</span></div></div>
         <div class="b c3"><div class="ic">◍</div><h3>Watch every stage</h3><p>A typed event spine traces the run — live logs, the agent's reasoning &amp; tool calls, diffs, test video and spend. Watch it live, or replay it later.</p><div class="bdiff"><span class="c">▸ pytest -q</span><br><span class="p">18 passed in 2.4s</span><br><span class="c">▸ gh pr create → #42</span></div></div>
@@ -1441,11 +1442,11 @@ html,body{background:#0b0f14}
   </section>
 
   <!-- lifecycle packages -->
-  <section class="ksec ctr">
+  <section id="h-packages" class="ksec ctr">
     <div class="kwrap">
       <div class="kkick">Start anywhere · stop anywhere</div>
       <h2>Buy the slice of the lifecycle you need.</h2>
-      <p class="kdek">Already have a PRD, a design, or code that just needs testing and shipping? Pick a lifecycle package — AIDLC enters where your work ends and stops where you take over.</p>
+      <p class="kdek">Already have a PRD, a design, or code that just needs testing and shipping? Pick a lifecycle package — Sliploop enters where your work ends and stops where you take over.</p>
       <div class="kpkgs">
         <div class="kpkgc"><h4>Full lifecycle</h4><div data-pkg="full"></div><p>An idea in, a measured feature out. Every stage, every gate.</p></div>
         <div class="kpkgc"><h4>Design → production</h4><div data-pkg="design"></div><p>You bring the PRD and design. We build, test and ship it.</p></div>
@@ -1455,7 +1456,7 @@ html,body{background:#0b0f14}
   </section>
 
   <!-- surfaces -->
-  <section class="ksec ctr">
+  <section id="h-surfaces" class="ksec ctr">
     <div class="kwrap">
       <div class="kkick">Meet your team where they work</div>
       <h2>One pipeline, every surface.</h2>
@@ -1470,64 +1471,64 @@ html,body{background:#0b0f14}
           </div>
           <h4>Web console</h4>
           <p>Watch runs, clear gates, replay any stage.</p>
-          <button class="btn sm" data-go="tasks">Open console →</button>
+          <button class="btn sm" data-to="/app/tasks">Open console →</button>
         </div>
         <div class="ksurfc">
           <div class="ksurfprev">
-            <span class="kt-p">$</span> aidlc run --from=ci<br><span class="kt-d">reproducing CI #1287…</span><br><span class="kt-r">✕ 1 failing</span><br><span class="kt-g">+ fix written</span><br><span class="kt-g">✓ 20 passed</span><br><span class="kt-d">PR #318 opened</span>
+            <span class="kt-p">$</span> sliploop run --from=ci<br><span class="kt-d">reproducing CI #1287…</span><br><span class="kt-r">✕ 1 failing</span><br><span class="kt-g">+ fix written</span><br><span class="kt-g">✓ 20 passed</span><br><span class="kt-d">PR #318 opened</span>
           </div>
           <h4>Headless in CI</h4>
           <p>A red build becomes a PR, gated for merge.</p>
-          <button class="btn sm" data-go="fix">View the run →</button>
+          <button class="btn sm" data-to="/app/tasks">View the run →</button>
         </div>
         <div class="ksurfc">
           <div class="ksurfprev">
-            <div style="background:#11261a;border-radius:7px;padding:6px 8px;color:#c5c9d2">@aidlc ship the P&amp;L email fix</div>
+            <div style="background:#11261a;border-radius:7px;padding:6px 8px;color:#c5c9d2">@sliploop ship the P&amp;L email fix</div>
             <div style="color:#565b68;margin-top:8px">↳ opened run #118</div>
             <div style="color:#565b68">↳ Dev at a merge gate</div>
-            <div style="color:var(--violet-ink);margin-top:6px">▸ Approve in thread?</div>
+            <div style="color:var(--violet-ink);margin-top:6px">▸ approve wi_118</div>
           </div>
           <h4>Slack &amp; Teams</h4>
-          <p>Kick off and approve from a thread.</p>
-          <button class="btn sm" data-go="onboard">Connect →</button>
+          <p>Kick off and approve from Slack or Teams.</p>
+          <button class="btn sm" data-to="@signup">Connect →</button>
         </div>
         <div class="ksurfc">
           <div class="ksurfprev">
-            <span class="kt-y">POST</span> /v1/runs<br><span class="kt-d">{</span><br>&nbsp;&nbsp;"repo": <span class="kt-g">"rockstar-radar"</span>,<br>&nbsp;&nbsp;"intent": <span class="kt-g">"…"</span>,<br>&nbsp;&nbsp;"package": <span class="kt-g">"codeship"</span><br><span class="kt-d">}</span><br><span class="kt-p">→ 201</span> run #118
+            <span class="kt-y">POST</span> /v1/runs<br><span class="kt-d">{</span><br>&nbsp;&nbsp;"repo": <span class="kt-g">"rockstar-radar"</span>,<br>&nbsp;&nbsp;"intent": <span class="kt-g">"…"</span>,<br>&nbsp;&nbsp;"source": <span class="kt-g">"ci"</span><br><span class="kt-d">}</span><br><span class="kt-p">→ 201</span> run #118
           </div>
           <h4>REST + MCP API</h4>
           <p>Wire runs into your own tools.</p>
-          <button class="btn sm" data-go="home">API reference →</button>
+          <button class="btn sm" data-to="/docs#api">API reference →</button>
         </div>
       </div>
     </div>
   </section>
 
   <!-- principles -->
-  <section class="ksec ctr">
+  <section id="h-models" class="ksec ctr">
     <div class="kwrap">
       <div class="kkick">Built for how teams ship</div>
       <h2>Frontier models, your cloud, governed.</h2>
       <div class="ktrio">
-        <div><div class="ic">▣</div><h4>Any model, per stage</h4><p>Claude, DeepSeek, Qwen or GLM — route each stage to the model that fits, on your own keys. No lock-in.</p><a data-go="home">Model routing →</a></div>
-        <div><div class="ic">⛨</div><h4>Your code, your cloud</h4><p>Repo-scoped short-lived tokens, per-run isolation, JIT secrets that die with the run. Nothing of yours persists on us.</p><a data-go="home">Security →</a></div>
-        <div><div class="ic">⚖</div><h4>Governed by default</h4><p>Fail-closed verifiers, RBAC approvers, an append-only audit and per-tenant policy. SOC-2 on the roadmap.</p><a data-go="home">Governance →</a></div>
+        <div><div class="ic">▣</div><h4>Any model, per stage</h4><p>Claude, DeepSeek, Qwen or GLM — route each stage to the model that fits, on your own keys. No lock-in.</p><a data-to="/docs#models">Model routing →</a></div>
+        <div><div class="ic">⛨</div><h4>Your code, your cloud</h4><p>Repo-scoped short-lived tokens, per-run isolation, JIT secrets that die with the run. Your repository is cloned into a pod that is deleted when the step ends.</p><a data-to="/docs#security">Security →</a></div>
+        <div><div class="ic">⚖</div><h4>Governed by default</h4><p>Fail-closed verifiers, RBAC approvers, an append-only audit and per-tenant policy. SOC-2 on the roadmap.</p><a data-to="/docs#governance">Governance →</a></div>
       </div>
     </div>
   </section>
 
   <!-- comparison -->
-  <section class="ksec">
+  <section id="h-compare" class="ksec">
     <div class="kwrap">
       <div class="kkick">How we compare</div>
       <h2>Spec tools stop at code. We run to prod — and back.</h2>
       <div style="overflow-x:auto">
       <table class="cmp">
-        <tr><th>Capability</th><th>Spec-driven IDEs</th><th>AI coding copilots</th><th>AIDLC</th></tr>
+        <tr><th>Capability</th><th>Spec-driven IDEs</th><th>AI coding copilots</th><th>Sliploop</th></tr>
         <tr><td>Spec / EARS requirements</td><td class="y">Yes</td><td class="n">—</td><td class="y">Yes</td></tr>
         <tr><td>Full gated pipeline to deploy</td><td class="n">Partial</td><td class="n">—</td><td class="y">Yes</td></tr>
         <tr><td>Fail-closed money / migration verifiers</td><td class="n">—</td><td class="n">—</td><td class="y">Yes</td></tr>
-        <tr><td>Test with video + perf + a11y</td><td class="n">—</td><td class="n">—</td><td class="y">Yes</td></tr>
+        <tr><td>Browser tests with video, load time + accessibility</td><td class="n">—</td><td class="n">—</td><td class="y">Yes</td></tr>
         <tr><td>Analytics that proposes the next change</td><td class="n">—</td><td class="n">—</td><td class="y">Yes</td></tr>
         <tr><td>Per-stage model choice + spend metering</td><td class="n">—</td><td class="n">Partial</td><td class="y">Yes</td></tr>
       </table>
@@ -1548,7 +1549,7 @@ html,body{background:#0b0f14}
           <div class="pbrings">Your own infra <b>and</b> model</div>
           <div class="pprice">Free<small>Limited features + daily request caps</small></div>
           <ul><li>Full gated pipeline, capped runs/day</li><li>Runs on your cloud, your keys</li><li>Starter free credits to try a run</li></ul>
-          <div class="pcta"><button class="btn sm block" data-go="onboard">Start free</button></div>
+          <div class="pcta"><button class="btn sm block" data-to="@signup">Start free</button></div>
         </div>
         <div class="kpc">
           <div class="ptag">Paid · BYO-model</div>
@@ -1556,7 +1557,7 @@ html,body{background:#0b0f14}
           <div class="pbrings">Your infra, your model</div>
           <div class="pprice">Fixed<small>Monthly or annual subscription</small></div>
           <ul><li>Predictable, seat-style pricing</li><li>Per-stage model routing on your keys</li><li>No per-run usage surprises</li></ul>
-          <div class="pcta"><button class="btn sm block" data-go="onboard">Choose plan</button></div>
+          <div class="pcta"><button class="btn sm block" data-to="@signup">Choose plan</button></div>
         </div>
         <div class="kpc">
           <div class="ptag">Paid · managed-model</div>
@@ -1564,16 +1565,16 @@ html,body{background:#0b0f14}
           <div class="pbrings">Your infra, our model</div>
           <div class="pprice">Sub + usage<small>Subscription + per-credit usage</small></div>
           <ul><li>We carry model cost + margin</li><li>Abstracted credits — no token math</li><li>Pre-run estimate + per-stage spend caps</li></ul>
-          <div class="pcta"><button class="btn sm block" data-go="onboard">Choose plan</button></div>
+          <div class="pcta"><button class="btn sm block" data-to="@signup">Choose plan</button></div>
         </div>
         <div class="kpc feat">
           <span class="kpbadge">New</span>
           <div class="ptag">Paid · managed-infra</div>
           <div class="pnm">Fully managed</div>
-          <div class="pbrings">Just your code — run on <b>our</b> infra (AIDLC platform infra)</div>
+          <div class="pbrings">Just your code — run on <b>our</b> infra (Sliploop platform infra)</div>
           <div class="pprice">Sub + credits + infra<small>Metered infra / hosting, cost-plus</small></div>
           <ul><li>Zero cloud setup — we host compute, DB, deploy</li><li>Model ours, or bring your own</li><li>Fastest onboarding, full-stack ownership</li></ul>
-          <div class="pcta"><button class="btn pri sm block" data-go="onboard">Talk to us</button></div>
+          <div class="pcta"><button class="btn pri sm block" data-to="/contact?topic=sales">Talk to us</button></div>
         </div>
       </div>
       <p class="kpfoot">Credits are an abstracted unit of agent work — the estimated cost is shown <i>before</i> a run and the running cost <i>during</i> it. An admin can cap spend per stage.</p>
@@ -1581,15 +1582,15 @@ html,body{background:#0b0f14}
   </section>
 
   <!-- faq -->
-  <section class="ksec ctr">
+  <section id="h-faq" class="ksec ctr">
     <div class="kwrap">
       <div class="kkick">Common questions</div>
       <h2>Answers before you ask.</h2>
       <div class="kfaq">
-        <details class="kfq" open><summary>What is AIDLC? <span class="pl">+</span></summary><div class="ans">A standalone platform that runs the whole software lifecycle — PRD, UX, dev, test, deploy and analytics — as a pipeline of specialist agents that stops for a human at every gate. It's not a code generator: it specifies, designs, builds, verifies, ships and measures, then proposes the next change from production signals.</div></details>
-        <details class="kfq"><summary>Does my code or data leave my cloud? <span class="pl">+</span></summary><div class="ans">No. Runs use repo-scoped, short-lived tokens and per-run isolation. Your model keys are fetched just-in-time and die with the run. We never persist your source, secrets or data.</div></details>
+        <details class="kfq" open><summary>What is Sliploop? <span class="pl">+</span></summary><div class="ans">A standalone platform that runs the whole software lifecycle — PRD, UX, dev, test, deploy and analytics — as a pipeline of specialist agents that stops for a human at every gate. It's not a code generator: it specifies, designs, builds, verifies, ships and measures, then proposes the next change from production signals.</div></details>
+        <details class="kfq"><summary>Does my code or data leave my cloud? <span class="pl">+</span></summary><div class="ans">Your repository is cloned into an isolated pod for the length of one step, with a short-lived token scoped to that one repository, and deleted with the pod. Your model keys are stored encrypted, decrypted only into that pod, and redacted from its logs. We keep the run record you see in the console — events, diffs and files you attach — not a copy of your repository.</div></details>
         <details class="kfq"><summary>Which models can I use? <span class="pl">+</span></summary><div class="ans">Claude, DeepSeek, Qwen, GLM and other OpenAI-compatible providers — on your own keys. You can route each stage to a different model: a frontier coder for Dev, a cheap model for PRD and the critic, a specialist for Test.</div></details>
-        <details class="kfq"><summary>Can I start in the middle of the lifecycle? <span class="pl">+</span></summary><div class="ans">Yes. Pick a lifecycle package: bring your own PRD, design or code, and AIDLC enters where your work ends and stops where you take over. Some clients stop before Deploy; some skip Analytics.</div></details>
+        <details class="kfq"><summary>Can I start in the middle of the lifecycle? <span class="pl">+</span></summary><div class="ans">Yes. Bring your own PRD and design and the pipeline builds, tests and ships them without re-writing your spec. Bring your own code on a branch and it verifies and ships that. Or run the full loop from an idea, and choose whether it stops once the change ships.</div></details>
         <details class="kfq"><summary>How do humans stay in control? <span class="pl">+</span></summary><div class="ans">Auto-merge is off by default and self-approval is blocked. Each risky step routes to a named role — PRD approval, merge confirmation, RBAC deploy — and every decision is written to an append-only audit trail. Deploys are reversible by revert-PR; nothing force-pushes.</div></details>
       </div>
     </div>
@@ -1601,8 +1602,8 @@ html,body{background:#0b0f14}
       <h2>See it run on your repo.</h2>
       <p>Connect a repository, pick a lifecycle package, and watch the first gate come to you.</p>
       <div class="kctabtns">
-        <button class="btn lg w" data-go="onboard">Start free</button>
-        <button class="btn lg o" data-go="login">Book a walkthrough</button>
+        <button class="btn lg w" data-to="@signup">Start free</button>
+        <button class="btn lg o" data-to="/contact">Book a walkthrough</button>
       </div>
     </div>
   </div>
@@ -1612,43 +1613,45 @@ html,body{background:#0b0f14}
     <div class="kwrap">
       <div class="kfootgrid">
         <div class="fcol fbrand">
-          <div class="brandlogo" data-go="home"><div class="logo">A</div><b style="color:#fff">AIDLC</b></div>
+          <div class="brandlogo" data-to="#top"><div class="logo">S</div><b style="color:#fff">Sliploop</b></div>
           <p>Autonomous, human-gated software delivery — the whole lifecycle, on the record.</p>
           <div class="kfootsoc"><i>⎇</i><i>in</i><i>X</i><i>▶</i></div>
         </div>
-        <div class="fcol"><h6>Product</h6><a data-go="tasks">Overview</a><a data-go="console">Run console</a><a data-go="prd">PRD studio</a><a data-go="gtm">Analytics</a><a data-scroll="s-pricing">Pricing</a></div>
-        <div class="fcol"><h6>Lifecycle</h6><a data-go="onboard">Packages</a><a data-go="home">Intake</a><a data-go="home">Governance</a><a data-go="home">Models</a><a data-go="settings">Security</a></div>
-        <div class="fcol"><h6>Resources</h6><a data-go="home">Docs</a><a data-go="home">Changelog</a><a data-go="home">API</a><a data-go="home">Status</a><a data-go="home">Guides</a></div>
-        <div class="fcol"><h6>Company</h6><a data-go="home">About</a><a data-go="home">Careers</a><a data-go="home">Blog</a><a data-go="home">Contact</a></div>
+        <div class="fcol"><h6>Product</h6><a data-to="/app/tasks">Overview</a><a data-to="/app/tasks">Run console</a><a data-to="/app/prd">PRD studio</a><a data-to="/app/analytics">Analytics</a><a data-scroll="s-pricing">Pricing</a></div>
+        <div class="fcol"><h6>Lifecycle</h6><a data-to="#h-packages">Packages</a><a data-to="#h-surfaces">Intake</a><a data-to="#h-gates">Governance</a><a data-to="#h-models">Models</a><a data-to="/docs#security">Security</a></div>
+        <div class="fcol"><h6>Resources</h6><a data-to="/docs">Docs</a><a data-to="/docs#changelog">Changelog</a><a data-to="/docs#api">API</a><a data-to="/status">Status</a><a data-to="/docs#quickstart">Guides</a></div>
+        <div class="fcol"><h6>Company</h6><a data-to="/contact">Contact</a></div>
       </div>
       <div class="kfootbot">
-        <span>© 2026 AIDLC · clickable wireframe — not a live product</span>
-        <span class="lg"><a data-go="home">Terms</a><a data-go="home">Privacy</a><a data-go="home">Security</a><a data-go="home">DPA</a><a data-go="home">English ⌄</a></span>
+        <span>© 2026 Sliploop · clickable wireframe — not a live product</span>
+        <span class="lg"><a data-to="/docs#security">Security</a></span>
       </div>
     </div>
   </footer>
 </section>
 <script>
-// A signed-in visitor sees "Open app" instead of "Sign in" (the server tells us; no flash, no guessing).
-if (window.__BOOT__ && window.__BOOT__.signedIn) {
-  document.querySelectorAll('[data-go="login"]').forEach(function(b){ if (b.textContent.trim() === 'Sign in') b.textContent = 'Open app'; });
+// Every link on this page goes somewhere real. data-to is a path, an in-page #anchor, or @login / @signup
+// (which become "open the app" for a signed-in visitor — the server tells us via __BOOT__).
+var IN = !!(window.__BOOT__ && window.__BOOT__.signedIn);
+if (IN) document.querySelectorAll('[data-to="@login"]').forEach(function(b){ if (b.textContent.trim() === 'Sign in') b.textContent = 'Open app'; });
+function dest(t){ return t === '@login' ? (IN ? '/app' : '/signin') : t === '@signup' ? (IN ? '/app' : '/signin?mode=signup') : t; }
+document.querySelectorAll('[data-to]').forEach(function(el){
+  var t = dest(el.getAttribute('data-to'));
+  if (el.tagName === 'A') el.setAttribute('href', t); else { el.setAttribute('role', 'link'); el.tabIndex = el.tabIndex < 0 ? 0 : el.tabIndex; }
+  el.style.cursor = 'pointer';
+});
+function follow(el, e){
+  var t = dest(el.getAttribute('data-to'));
+  if (t === '#top') { e.preventDefault(); window.scrollTo({top:0, behavior:'smooth'}); return; }
+  if (t.charAt(0) === '#') { var x = document.getElementById(t.slice(1)); if (x) { e.preventDefault(); x.scrollIntoView({behavior:'smooth'}); history.replaceState(null, '', t); } return; }
+  if (el.tagName !== 'A') location.href = t;      // anchors navigate by themselves (so open-in-new-tab works)
 }
-// Nav: marketing CTAs route to the real product. onboard/login -> /signin; app surfaces -> /app (auth-gated).
 document.addEventListener('click', function(e){
-  var g = e.target.closest('[data-go]');
-  if (g) {
-    var d = g.getAttribute('data-go');
-    var inn = window.__BOOT__ && window.__BOOT__.signedIn;   // set by the server from the session cookie
-    if (inn && (d === 'login' || d === 'onboard')) location.href = '/app';
-    else if (d === 'login') location.href = '/signin';
-    else if (d === 'onboard') location.href = '/signin?mode=signup';
-    else if (d === 'home') window.scrollTo({top:0, behavior:'smooth'});
-    else location.href = '/app';
-    return;
-  }
+  var g = e.target.closest('[data-to]'); if (g) return follow(g, e);
   var s = e.target.closest('[data-scroll]');
   if (s) { var el = document.getElementById(s.getAttribute('data-scroll')); if (el) el.scrollIntoView({behavior:'smooth'}); }
 });
+document.addEventListener('keydown', function(e){ if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-to]:not(a):not(button)')) follow(e.target, e); });
 // Lifecycle-package mini-chains (reuse the wireframe's .chain atom).
 var STAGES = ['PRD','UX','Dev','Test','Deploy','Analytics'];
 var PKG = { full:['on','on','on','on','on','on'], design:['you','you','on','on','on','off'], codeship:['you','you','you','on','on','off'] };

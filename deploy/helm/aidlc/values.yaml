@@ -43,6 +43,7 @@ secrets:
 integrations:
   github: false            # the platform GitHub App: onboarding + "Continue with GitHub"
   google: false            # "Continue with Google"
+  embeddings: false        # retrieval by meaning for the repository index (Voyage voyage-code-3 unless overridden)
 
 # Vault secret names per integration (also the file names the app reads).
 optionalSecrets:
@@ -56,6 +57,8 @@ optionalSecrets:
   google:
     - GOOGLE_OAUTH_CLIENT_ID
     - GOOGLE_OAUTH_CLIENT_SECRET
+  embeddings:
+    - AIDLC_EMBEDDINGS_API_KEY
 
 externalSecrets:
   enabled: true            # false = bring your own `aidlc-secrets` Secret (local clusters, tests)
@@ -64,9 +67,11 @@ externalSecrets:
 # control plane's secrets). process = a scrubbed child process inside the control-plane pod.
 sandbox:
   provider: k8s-job
-  # If the cluster cannot START a run's pod (RBAC missing, image pull, no capacity) the run falls back to
-  # the process sandbox and says so in its event trail. `none` = fail the run instead.
-  fallback: process
+  # If the cluster cannot START a run's pod (RBAC missing, image pull, no capacity) the run FAILS with that
+  # reason. Do not set this to `process` on a shared deployment: a step would then run as a child of the
+  # control plane, in its pod and under its user — where the repository's own code could read the control
+  # plane's secrets (database, encryption key, the platform's model key).
+  fallback: none
   runner:
     resources:
       requests: { cpu: 100m, memory: 256Mi }
@@ -79,6 +84,14 @@ rbac:
   create: false
 
 app:
+  # Optional, non-secret settings passed straight to the app (empty = unset). The deploy workflow fills
+  # these from repository variables of the same name.
+  extraEnv:
+    AIDLC_PLATFORM_ADMINS: ""      # comma-separated operator emails who can read walkthrough requests
+    AIDLC_TEAM_PLAN_INR: ""        # price of the Team plan for 30 days; empty = "contact us"
+    AIDLC_FREE_RUNS_PER_DAY: ""    # daily work-item cap on the free plan (default 20)
+    AIDLC_EMBEDDINGS_BASE_URL: ""  # platform embeddings endpoint (empty + a key in the vault = Voyage)
+    AIDLC_EMBEDDINGS_MODEL: ""     # e.g. codestral-embed
   replicas: 1
   port: 8787
   resources:

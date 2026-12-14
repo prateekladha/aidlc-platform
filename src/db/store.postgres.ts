@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS runs          (id text PRIMARY KEY, tenant_id text, w
 CREATE TABLE IF NOT EXISTS run_events    (id text PRIMARY KEY, tenant_id text, run_id text, seq int, data jsonb);
 CREATE TABLE IF NOT EXISTS secrets       (id text PRIMARY KEY, tenant_id text, name text, created_at text, data jsonb, UNIQUE (tenant_id, name));
 CREATE TABLE IF NOT EXISTS tenant_configs(tenant_id text PRIMARY KEY, updated_at text, data jsonb);
+CREATE TABLE IF NOT EXISTS tenant_docs   (tenant_id text, kind text, k text, updated_at text, data jsonb, PRIMARY KEY (tenant_id, kind, k));
 CREATE INDEX IF NOT EXISTS ix_users_t  ON users(tenant_id);
 CREATE INDEX IF NOT EXISTS ix_inst_t   ON installations(tenant_id);
 CREATE INDEX IF NOT EXISTS ix_inst_gh  ON installations(gh_install_id);
@@ -84,7 +85,7 @@ export class PostgresDataStore implements DataStore {
     async getUser(tenantId: string, id: string): Promise<User | null> { return one<User>(await this.q('SELECT data FROM users WHERE id=$1 AND tenant_id=$2', [id, tenantId])); }
     async getUserByEmail(email: string): Promise<User | null> { return one<User>(await this.q(`SELECT data FROM users WHERE lower(data->>'email')=lower($1) LIMIT 1`, [email.trim()])); }
     async listUsers(tenantId: string): Promise<User[]> { return rows<User>(await this.q('SELECT data FROM users WHERE tenant_id=$1', [tenantId])); }
-    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User> {
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User> {
         const cur = await this.getUser(tenantId, id);
         if (!cur) throw new Error(`user not found in tenant: ${id}`);
         const next = { ...cur, ...patch, id: cur.id, tenantId: cur.tenantId, email: cur.email } as User;
@@ -167,6 +168,21 @@ export class PostgresDataStore implements DataStore {
     async listSecrets(tenantId: string): Promise<SecretRecord[]> { return rows<SecretRecord>(await this.q('SELECT data FROM secrets WHERE tenant_id=$1', [tenantId])); }
 
     // config overrides
+    async docGet<T = unknown>(tenantId: string, kind: string, key: string): Promise<T | null> {
+        return one<T>(await this.q('SELECT data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k=$3', [tenantId, kind, key]));
+    }
+    async docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void> {
+        await this.q(`INSERT INTO tenant_docs(tenant_id,kind,k,updated_at,data) VALUES($1,$2,$3,$4,$5)
+                      ON CONFLICT (tenant_id,kind,k) DO UPDATE SET updated_at=EXCLUDED.updated_at, data=EXCLUDED.data`, [tenantId, kind, key, new Date().toISOString(), JSON.stringify(data)]);
+    }
+    async docDelete(tenantId: string, kind: string, key: string): Promise<void> {
+        await this.q('DELETE FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k=$3', [tenantId, kind, key]);
+    }
+    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>> {
+        const l = Math.min(1000, Math.max(1, opts?.limit ?? 200));
+        const r: any = await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} LIMIT $3`, [tenantId, kind, l]);
+        return (r.rows || []).map((x: any) => ({ key: String(x.k), data: (typeof x.data === 'string' ? JSON.parse(x.data) : x.data) as T }));
+    }
     async getConfigRow(tenantId: string): Promise<TenantConfigRow | null> { return one<TenantConfigRow>(await this.q('SELECT data FROM tenant_configs WHERE tenant_id=$1', [tenantId])); }
     async setConfigRow(row: TenantConfigRow): Promise<TenantConfigRow> {
         const full: TenantConfigRow = { ...row, updatedAt: now() } as TenantConfigRow;

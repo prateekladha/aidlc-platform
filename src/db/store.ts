@@ -23,7 +23,7 @@ export interface DataStore {
     getUser(tenantId: string, id: string): Promise<User | null>;
     getUserByEmail(email: string): Promise<User | null>;   // global (sign-in): email is unique across tenants
     listUsers(tenantId: string): Promise<User[]>;
-    updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User>;
+    updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User>;
     // installations
     createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation>;
     getInstallationByGh(installationId: number): Promise<Installation | null>; // global — webhook resolves → tenant
@@ -53,6 +53,14 @@ export interface DataStore {
     // config overrides
     getConfigRow(tenantId: string): Promise<TenantConfigRow | null>;
     setConfigRow(row: TenantConfigRow): Promise<TenantConfigRow>;
+    // Tenant-scoped documents, grouped by `kind` — the engine's durable work-item state ('engine'), the
+    // append-only audit trail ('audit'), governance settings ('settings'), the credits wallet ('credits').
+    docGet<T = unknown>(tenantId: string, kind: string, key: string): Promise<T | null>;
+    docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void>;
+    /** Newest first (by key, descending) — keys for ordered kinds are time-sortable. */
+    docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>>;
+    /** Remove one document. Missing is not an error. */
+    docDelete(tenantId: string, kind: string, key: string): Promise<void>;
 }
 
 export class InMemoryDataStore implements DataStore {
@@ -86,7 +94,7 @@ export class InMemoryDataStore implements DataStore {
         const full: User = { ...u, id: newId('usr'), createdAt: now() };
         this.users.set(full.id, full); return clone(full);
     }
-    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User> {
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User> {
         const u = this.users.get(id);
         if (!u || u.tenantId !== tenantId) throw new Error(`user not found in tenant: ${id}`);
         const next: User = { ...u, ...patch, id: u.id, tenantId: u.tenantId, email: u.email };
@@ -188,5 +196,21 @@ export class InMemoryDataStore implements DataStore {
     }
     async setConfigRow(row: TenantConfigRow): Promise<TenantConfigRow> {
         this.configs.set(row.tenantId, { ...row, updatedAt: now() }); return clone(this.configs.get(row.tenantId)!);
+    }
+
+    private docs = new Map<string, unknown>();
+    private dk = (t: string, kind: string, key: string) => `${t}\u0000${kind}\u0000${key}`;
+    async docGet<T = unknown>(tenantId: string, kind: string, key: string): Promise<T | null> {
+        const v = this.docs.get(this.dk(tenantId, kind, key)); return v === undefined ? null : (clone(v) as T);
+    }
+    async docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void> {
+        this.docs.set(this.dk(tenantId, kind, key), clone(data));
+    }
+    async docDelete(tenantId: string, kind: string, key: string): Promise<void> { this.docs.delete(`${tenantId}\u0000${kind}\u0000${key}`); }
+    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>> {
+        const prefix = `${tenantId}\u0000${kind}\u0000`;
+        return [...this.docs.entries()].filter(([k]) => k.startsWith(prefix))
+            .map(([k, v]) => ({ key: k.slice(prefix.length), data: clone(v) as T }))
+            .sort((a, b) => ((a.key < b.key ? 1 : -1) * (opts?.asc ? -1 : 1))).slice(0, Math.min(1000, Math.max(1, opts?.limit ?? 200)));
     }
 }

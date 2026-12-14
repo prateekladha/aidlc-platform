@@ -49,6 +49,11 @@ spec:
             - { name: AIDLC_RUNNER_MEMORY_REQUEST, value: {{ .Values.sandbox.runner.resources.requests.memory | quote }} }
             - { name: AIDLC_RUNNER_MEMORY_LIMIT, value: {{ .Values.sandbox.runner.resources.limits.memory | quote }} }
             {{- end }}
+            {{- range $k, $v := .Values.app.extraEnv }}
+            {{- if $v }}
+            - { name: {{ $k }}, value: {{ $v | quote }} }
+            {{- end }}
+            {{- end }}
             {{- if .Values.domain }}
             - { name: APP_PUBLIC_BASE_URL, value: "{{ ternary "https" "http" .Values.tls.enabled }}://{{ .Values.domain }}" }
             {{- end }}

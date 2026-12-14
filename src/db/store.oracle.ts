@@ -11,7 +11,9 @@ import type {
 } from '../types';
 
 const now = (): string => new Date().toISOString();
-const J = (o: any) => ({ val: o, type: oracledb.DB_TYPE_JSON });        // bind a JS object to a JSON column
+// JSON round-trip first: it drops `undefined` fields exactly as the other stores do. Without it the driver
+// stores them as JSON null, and a field that was never set reads back as null instead of missing.
+const J = (o: any) => ({ val: o === undefined ? null : JSON.parse(JSON.stringify(o)), type: oracledb.DB_TYPE_JSON });        // bind a JS object to a JSON column
 const dataOf = <T>(r: any): T => { const d = r?.DATA; return (typeof d === 'string' ? JSON.parse(d) : d) as T; };
 const rowsData = <T>(rs: any[]): T[] => rs.map((r) => dataOf<T>(r));
 const first = <T>(rs: any[]): T | null => (rs[0] ? dataOf<T>(rs[0]) : null);
@@ -27,6 +29,7 @@ const SCHEMA: string[] = [
     `CREATE TABLE IF NOT EXISTS run_events    (id VARCHAR2(64) PRIMARY KEY, tenant_id VARCHAR2(64), run_id VARCHAR2(64), seq NUMBER, data JSON)`,
     `CREATE TABLE IF NOT EXISTS secrets       (id VARCHAR2(64) PRIMARY KEY, tenant_id VARCHAR2(64), name VARCHAR2(255), created_at VARCHAR2(40), data JSON, CONSTRAINT uq_secret UNIQUE (tenant_id, name))`,
     `CREATE TABLE IF NOT EXISTS tenant_configs(tenant_id VARCHAR2(64) PRIMARY KEY, updated_at VARCHAR2(40), data JSON)`,
+    `CREATE TABLE IF NOT EXISTS tenant_docs   (tenant_id VARCHAR2(64), kind VARCHAR2(40), k VARCHAR2(200), updated_at VARCHAR2(40), data JSON, CONSTRAINT pk_tenant_docs PRIMARY KEY (tenant_id, kind, k))`,
     `CREATE INDEX IF NOT EXISTS ix_users_t  ON users(tenant_id)`,
     `CREATE INDEX IF NOT EXISTS ix_inst_t   ON installations(tenant_id)`,
     `CREATE INDEX IF NOT EXISTS ix_inst_gh  ON installations(gh_install_id)`,
@@ -78,7 +81,7 @@ export class OracleDataStore implements DataStore {
     async getUser(tenantId: string, id: string): Promise<User | null> { return first<User>(await this.q('SELECT data FROM users WHERE id=:id AND tenant_id=:t', { id, t: tenantId })); }
     async getUserByEmail(email: string): Promise<User | null> { return first<User>(await this.q(`SELECT data FROM users WHERE LOWER(JSON_VALUE(data, '$.email'))=LOWER(:em) FETCH FIRST 1 ROW ONLY`, { em: email.trim() })); }
     async listUsers(tenantId: string): Promise<User[]> { return rowsData<User>(await this.q('SELECT data FROM users WHERE tenant_id=:t', { t: tenantId })); }
-    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion'>>): Promise<User> {
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User> {
         const cur = await this.getUser(tenantId, id);
         if (!cur) throw new Error(`user not found in tenant: ${id}`);
         const next = { ...cur, ...patch, id: cur.id, tenantId: cur.tenantId, email: cur.email } as User;
@@ -161,6 +164,28 @@ export class OracleDataStore implements DataStore {
     }
     async getSecret(tenantId: string, name: string): Promise<SecretRecord | null> { return first<SecretRecord>(await this.q('SELECT data FROM secrets WHERE tenant_id=:t AND name=:nm', { t: tenantId, nm: name })); }
     async listSecrets(tenantId: string): Promise<SecretRecord[]> { return rowsData<SecretRecord>(await this.q('SELECT data FROM secrets WHERE tenant_id=:t', { t: tenantId })); }
+
+    // tenant-scoped documents (engine state, audit, settings, credits) — MERGE upsert by (tenant, kind, key)
+    async docGet<T = unknown>(tenantId: string, kind: string, key: string): Promise<T | null> {
+        return first<T>(await this.q('SELECT data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k=:k', { t: tenantId, kd: kind, k: key }));
+    }
+    async docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void> {
+        await this.q(
+            `MERGE INTO tenant_docs d USING (SELECT :t AS tenant_id, :kd AS kind, :k AS k FROM dual) x
+             ON (d.tenant_id = x.tenant_id AND d.kind = x.kind AND d.k = x.k)
+             WHEN MATCHED THEN UPDATE SET updated_at = :ua, data = :data
+             WHEN NOT MATCHED THEN INSERT (tenant_id,kind,k,updated_at,data) VALUES (:t,:kd,:k,:ua,:data)`,
+            { t: tenantId, kd: kind, k: key, ua: now(), data: J(data) },
+        );
+    }
+    async docDelete(tenantId: string, kind: string, key: string): Promise<void> {
+        await this.q('DELETE FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k=:k', { t: tenantId, kd: kind, k: key });
+    }
+    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>> {
+        const l = Math.min(1000, Math.max(1, opts?.limit ?? 200));
+        const rs = await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} FETCH FIRST :l ROWS ONLY`, { t: tenantId, kd: kind, l });
+        return rs.map((r) => ({ key: String(r.K), data: dataOf<T>(r) }));
+    }
 
     // config overrides — MERGE upsert by tenant
     async getConfigRow(tenantId: string): Promise<TenantConfigRow | null> { return first<TenantConfigRow>(await this.q('SELECT data FROM tenant_configs WHERE tenant_id=:t', { t: tenantId })); }

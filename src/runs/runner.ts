@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import { executeJob, type RunJob } from './job';
+import { setArtifactSink } from '../engine/orchestrator/artifacts';
 
 interface JobFile { job: RunJob; callback: { url: string; token: string } }
 
@@ -29,32 +30,76 @@ async function post(cb: JobFile['callback'], path: string, body: unknown): Promi
 async function main(): Promise<number> {
     const file = process.env.AIDLC_JOB_FILE;
     if (!file) { console.error('runner: AIDLC_JOB_FILE is not set'); return 2; }
-    const { job, callback } = JSON.parse(fs.readFileSync(file, 'utf8')) as JobFile;
-    try { fs.unlinkSync(file); } catch { /* read-only mount (k8s secret volume) — it dies with the pod */ }
+    const onDisk = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<JobFile> & { bootstrap?: { url: string; code: string } };
+    try { fs.unlinkSync(file); } catch { /* read-only mount (k8s secret volume) — it holds only a one-time code */ }
+    // The file holds a one-time code. Trade it for the job now, before any repository code runs in this sandbox.
+    let job!: RunJob, callback!: JobFile['callback'];
+    if (onDisk.bootstrap) {
+        let got: JobFile | null = null;
+        for (let attempt = 0; attempt < 5 && !got; attempt++) {
+            try { const r = await fetch(`${onDisk.bootstrap.url}/bootstrap`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: onDisk.bootstrap.code }), signal: AbortSignal.timeout(15_000) });
+                if (r.ok) got = (await r.json()) as JobFile; else if (r.status === 401 || r.status === 410) break; } catch { /* retry */ }
+            if (!got) await new Promise((z) => setTimeout(z, 400 * 2 ** attempt));
+        }
+        if (!got) { console.error('runner: could not collect the job from the control plane'); return 2; }
+        job = got.job; callback = got.callback;
+    } else { job = onDisk.job as RunJob; callback = onDisk.callback as JobFile['callback']; }
 
-    // Events are queued and flushed strictly in order, in small batches.
+    // Screenshots / test video / reports go to the control plane over the same run-scoped callback.
+    setArtifactSink(async (a) => {
+        try {
+            const r = await fetch(`${callback.url}/artifacts`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${callback.token}` },
+                body: JSON.stringify({ name: a.name, contentType: a.contentType, dataBase64: a.data.toString('base64') }) });
+            return r.ok ? (await r.json()) as { ref: string; url: string } : null;
+        } catch { return null; }
+    });
+
+    // The large parts of the job (saved engine document, attached files) come over the callback.
+    try {
+        const r = await fetch(`${callback.url}/input`, { headers: { Authorization: `Bearer ${callback.token}` } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        Object.assign(job, await r.json());
+    } catch (e: any) { await post(callback, '/result', { error: `could not load this step's inputs from the control plane: ${e?.message || e}` }); return 1; }
+
+    // No model key of its own: model calls go to the control plane's proxy, authorised by this run's token.
+    if (job.modelViaProxy) { job.config = { ...job.config, modelBaseURL: `${callback.url}/model` }; job.secrets = { ...job.secrets, MODEL_API_KEY: callback.token }; }
+
+    // Events are queued and flushed strictly in order, in batches the control plane accepts whole.
     let queue: Array<{ type: string; payload?: Record<string, unknown> }> = [];
     let flushing: Promise<void> = Promise.resolve();
     let alive = true;
+    // The engine's document is STATE, not history: only the newest matters, and it must never be dropped.
+    let pendingState: unknown = null, stateOk = true;
     const flush = (): Promise<void> => {
         flushing = flushing.then(async () => {
-            if (!queue.length || !alive) return;
-            const batch = queue; queue = [];
-            if (!(await post(callback, '/events', { events: batch }))) alive = false;
+            while (queue.length && alive) {
+                const batch = queue.splice(0, 200);
+                if (!(await post(callback, '/events', { events: batch }))) alive = false;   // history is lost from here; state below is still attempted
+            }
+            if (pendingState) { const item = pendingState; pendingState = null; stateOk = await post(callback, '/state', { item }); }
         });
         return flushing;
     };
     const timer = setInterval(() => { void flush(); }, 300);
-    const emit = (type: string, payload?: Record<string, unknown>): void => { queue.push({ type, payload }); };
+    const emit = (type: string, payload?: Record<string, unknown>): void => {
+        if (type === 'engine.checkpoint') { if (payload?.item) pendingState = payload.item; return; }
+        queue.push({ type, payload });
+    };
 
     let code = 0;
     try {
         const output = await executeJob(job, emit);
+        if (output.engineItem) pendingState = output.engineItem;
         clearInterval(timer); await flush();
-        await post(callback, '/result', { output });
+        // The refreshed context index. Losing it only means the next step re-reads more files, so it never fails the step.
+        if (output.spine) await post(callback, '/context', { spine: output.spine });
+        // If the final document did not reach the control plane, the stored state is behind what this step did.
+        // Say so, rather than report a clean stop that the next action would build on.
+        if (!stateOk) await post(callback, '/result', { error: 'this step finished, but its final state could not be saved — run the action again', spent: { costTokens: output.costTokens, inputTokens: output.inputTokens, cachedTokens: output.cachedTokens } });
+        else { const { engineItem: _sent, spine: _spine, ...rest } = output; await post(callback, '/result', { output: rest }); }
     } catch (e: any) {
         clearInterval(timer); await flush();
-        await post(callback, '/result', { error: String(e?.message || e) });
+        await post(callback, '/result', { error: String(e?.message || e), spent: e?.spent });
         code = 1;
     }
     return code;

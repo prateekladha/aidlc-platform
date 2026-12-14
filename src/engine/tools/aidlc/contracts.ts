@@ -44,6 +44,37 @@ export const codeDesignSystemLookup = tool('code.designSystemLookup', 'read', fa
     obj({ query: str }, ['query']),
     (a, p) => p.code.designSystemLookup(S(a, 'query')));
 
+// ── what a step changed ───────────────────────────────────────────────────────
+// After every write and every command we take a snapshot of the worktree and diff it against the previous
+// snapshot, so the run page can show EXACTLY what that step changed — including edits made by shell
+// commands (sed, perl, formatters), not just explicit file writes. Snapshots use a private git index
+// (GIT_INDEX_FILE) so the repository's real index and working tree are never touched.
+export interface StepChange { diff: string; files: Array<{ path: string; added: number; removed: number }>; omitted?: string }
+const lastTree = new Map<string, string>();   // sandboxId → tree hash of the previous snapshot
+const SHADOW = 'GIT_INDEX_FILE="$(git rev-parse --absolute-git-dir)/aidlc-shadow-index"; export GIT_INDEX_FILE; ';
+// Not a cap on code diffs — a guard for a step that rewrites megabytes (e.g. vendoring a dependency
+// tree), where the file list is shown instead. The transport carries events up to a few MB each.
+const MAX_STEP_DIFF_BYTES = 4 * 1024 * 1024;
+
+async function stepChange(p: AidlcServicePorts, sandboxId: string): Promise<StepChange | null> {
+    try {
+        const snap = await p.sandbox.run(sandboxId, `${SHADOW}[ -f "$GIT_INDEX_FILE" ] || git read-tree HEAD; git add -A . >/dev/null 2>&1; git write-tree`);
+        const tree = String(snap.stdout || '').trim().split('\n').pop() || '';
+        if (!/^[0-9a-f]{40,64}$/.test(tree)) return null;
+        let prev = lastTree.get(sandboxId);
+        if (!prev) prev = String((await p.sandbox.run(sandboxId, 'git rev-parse "HEAD^{tree}"')).stdout || '').trim();
+        lastTree.set(sandboxId, tree);
+        if (!/^[0-9a-f]{40,64}$/.test(prev) || prev === tree) return null;
+        const stat = String((await p.sandbox.run(sandboxId, `git diff --numstat -M ${prev} ${tree}`)).stdout || '');
+        const files = stat.split('\n').filter(Boolean).map((l) => { const [a, r, ...rest] = l.split('\t'); return { path: rest.join('\t'), added: Number(a) || 0, removed: Number(r) || 0 }; });
+        if (!files.length) return null;
+        const d = await p.sandbox.run(sandboxId, `git diff --no-color --no-ext-diff -M ${prev} ${tree}`);
+        const diff = String(d.stdout || '');
+        if (Buffer.byteLength(diff) > MAX_STEP_DIFF_BYTES) return { diff: '', files, omitted: `this step changed ${files.length} file(s), ${Math.round(Buffer.byteLength(diff) / 1024 / 1024)} MB of diff — too large to show inline` };
+        return { diff, files };
+    } catch { return null; }   // not a git worktree, or git unavailable — the step still succeeds
+}
+
 // ── sandbox.* — ephemeral worktree ops (never prod) ──────────────────────────
 export const sandboxReadFile = tool('sandbox.readFile', 'read', false,
     'Read a file from the sandbox worktree.',
@@ -60,7 +91,11 @@ export const sandboxWriteFile = tool('sandbox.writeFile', 'write', true,
             return { ok: false, output: { error: `refused: "${path}" looks like a secret/credential file — never create those. Use existing config/env instead.` } };
         }
         const r = await p.sandbox.writeFile(S(a, 'sandboxId'), path, S(a, 'content'));
-        ctx.sink?.emit({ type: 'file.written', level: 'info', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId, payload: { path, bytes: S(a, 'content').length } });
+        // Show what this write actually CHANGED (a full diff against the file's previous state).
+        const content = S(a, 'content');
+        const ch = await stepChange(p, S(a, 'sandboxId'));
+        const mine = ch?.files.find((f) => f.path === path || f.path.endsWith(`=> ${path}`));
+        ctx.sink?.emit({ type: 'file.written', level: 'info', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId, payload: { path, bytes: content.length, lines: content.split('\n').length, diff: ch?.diff ?? null, files: ch?.files ?? [], added: mine?.added ?? 0, removed: mine?.removed ?? 0, unchanged: !ch, omitted: ch?.omitted } });
         return r;
     });
 
@@ -78,7 +113,10 @@ export const sandboxRun = tool('sandbox.run', 'write', false,
         const r = await p.sandbox.run(S(a, 'sandboxId'), cmd);
         // Stream the command's output into the run-page log (truncated — full logs go to GCS later).
         const out = (r.stdout || '') + (r.stderr ? `\n${r.stderr}` : '');
-        if (out.trim()) ctx.sink?.emit({ type: 'sandbox.output', level: r.exitCode === 0 ? 'debug' : 'warn', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId, payload: { cmd, exitCode: r.exitCode, chunk: out.length > 4000 ? out.slice(-4000) : out } });
+        // Always emitted (even with no output) so the run page knows the command's exit code — and, if the
+        // command edited files (sed, perl, a formatter…), exactly what it changed.
+        const ch = await stepChange(p, S(a, 'sandboxId'));
+        ctx.sink?.emit({ type: 'sandbox.output', level: r.exitCode === 0 ? 'debug' : 'warn', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId, payload: { cmd, exitCode: r.exitCode, chunk: out.length > 4000 ? out.slice(-4000) : out, truncated: out.length > 4000, diff: ch?.diff ?? null, files: ch?.files ?? [], omitted: ch?.omitted } });
         // Return the TAIL of each stream to the model (errors surface at the end), not the whole thing — a
         // verbose build/tsc would otherwise bloat the context and get re-sent every turn (token blow-up).
         const cap = (s: string | undefined, n = 4000) => { const v = String(s || ''); return v.length > n ? `… (${v.length - n} chars truncated)\n${v.slice(-n)}` : v; };
@@ -92,19 +130,72 @@ export const testingVerify = tool('testing.verify', 'read', false,
     (a, p) => p.testing.verify(S(a, 'sandboxId'), (a.commands as string[]) || undefined));
 
 export const testingBrowserSession = tool('testing.browserSession', 'read', false,
-    'Run the PRD journeys in a REAL browser across viewports — captures screenshots, console, network, video + Lighthouse to the run-page Tests session. Use for UI features when a preview URL is available (else rely on testing.verify).',
-    obj({ journeys: arr(obj({ name: str, path: str }, ['name'])), viewports: arr(str), previewUrl: str }, ['journeys']),
+    'Run the PRD journeys in a REAL browser across viewports — captures screenshots, video, console, network, accessibility (WCAG A/AA) and page-load performance to the run-page Tests session. There is no hosted preview: START THE APP IN THE SANDBOX by passing sandboxId + startCommand (the command that serves it, e.g. "npm run dev -- --port 4173" or "python -m http.server 4173") + port. The app is started, tested on localhost, and stopped.',
+    obj({ journeys: arr(obj({ name: str, path: str }, ['name'])), viewports: arr(str), previewUrl: str, sandboxId: str, startCommand: str, port: { type: 'number' } }, ['journeys']),
     async (a, p, ctx) => {
-        const previewUrl = S(a, 'previewUrl') || process.env.AIDLC_PREVIEW_URL || '';
         const workItemId = String(ctx.stageRunId || '').split(':')[0] || 'wi';
         const viewports = Array.isArray(a.viewports) && a.viewports.length ? (a.viewports as any[]).map(String) : ['mobile', 'desktop'];
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { runBrowserSession } = require('../../orchestrator/ports.playwright');
-        return runBrowserSession(
+        const session = (previewUrl: string) => runBrowserSession(
             { workItemId, previewUrl, viewports, journeys: (a.journeys as any[]) || [], stage: ctx.stage, stageRunId: ctx.stageRunId },
             (e: any) => ctx.sink?.emit(e),
         );
+        const given = S(a, 'previewUrl') || process.env.AIDLC_PREVIEW_URL || '';
+        const sandboxId = S(a, 'sandboxId'), startCommand = S(a, 'startCommand'), port = Number(a.port) || 0;
+        if (given || !sandboxId || !startCommand) return session(given);
+        return withPreviewServer(p, sandboxId, startCommand, port, (e: any) => ctx.sink?.emit({ ...e, stage: ctx.stage, stageRunId: ctx.stageRunId }), session);
     });
+
+type NotAvailable = { available: false; passed: 0; failed: 0; blocked: 0; details: string };
+const notAvailable = (details: string): NotAvailable => ({ available: false, passed: 0, failed: 0, blocked: 0, details });
+/** Does anything answer HTTP on this local port? Tries IPv4 and IPv6 (dev servers often bind only `localhost` → ::1). */
+async function answering(port: number): Promise<string | null> {
+    for (const host of ['127.0.0.1', '[::1]']) {
+        try { const r = await fetch(`http://${host}:${port}/`, { signal: AbortSignal.timeout(1500), redirect: 'manual' }); if (r.status > 0) return `http://${host}:${port}`; } catch { /* not this one */ }
+    }
+    return null;
+}
+
+/** Start the app inside the sandbox, wait until it answers on localhost, run `fn`, and ALWAYS stop it — the
+ *  whole process tree. The server is started directly (not through the agent's one-shot command runner, which
+ *  refuses long-running commands) in its own process group, so stopping it also stops whatever it spawned. */
+export async function withPreviewServer<T>(p: { sandbox: { worktreeOf?(sandboxId: string): string } }, sandboxId: string, startCommand: string, port: number, emit: (e: any) => void, fn: (previewUrl: string) => Promise<T>): Promise<T | NotAvailable> {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return notAvailable('pass the port the app listens on: a whole number from 1024 to 65535');
+    let cwd = ''; try { cwd = p.sandbox.worktreeOf ? p.sandbox.worktreeOf(sandboxId) : ''; } catch { /* unknown sandbox */ }
+    if (!cwd) return notAvailable('a preview server can only be started in a local sandbox with a known working directory');
+    // Something already on the port would be tested INSTEAD of this change. Refuse rather than report on the wrong app.
+    if (await answering(port)) return notAvailable(`port ${port} is already in use by something else — choose another port and pass it to the start command`);
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { spawn } = require('node:child_process'), fsm = require('node:fs'), osm = require('node:os'), pathm = require('node:path');
+    const logFile = pathm.join(osm.tmpdir(), `preview-${process.pid}-${port}.log`);
+    let out = -1, child: any = null, exited: number | null = null;
+    const tail = (): string => { try { return String(fsm.readFileSync(logFile, 'utf8')).slice(-1200) || '(no output)'; } catch { return '(no output)'; } };
+    const killGroup = (sig: NodeJS.Signals) => { if (!child?.pid) return; try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* already gone */ } } };
+    const onExit = () => killGroup('SIGKILL');   // if this process is stopped (a run timeout), the server must not outlive it
+    const stop = async (): Promise<void> => {
+        process.removeListener('exit', onExit);
+        if (child?.pid) { killGroup('SIGTERM'); await new Promise((z) => setTimeout(z, 400)); killGroup('SIGKILL'); }
+        try { const f = pathm.join(process.env.HOME || osm.tmpdir(), '.preview-pids'); fsm.writeFileSync(f, String(fsm.readFileSync(f, 'utf8')).split('\n').filter((l: string) => l && l !== String(child?.pid)).join('\n') + '\n'); } catch { /* no list */ }   // it is stopped: nothing should signal that id later
+        try { if (out >= 0) fsm.closeSync(out); fsm.unlinkSync(logFile); } catch { /* best effort */ }
+    };
+    try {
+        out = fsm.openSync(logFile, 'w');
+        child = spawn('sh', ['-c', startCommand], { cwd, detached: true, stdio: ['ignore', out, out], env: { ...process.env, PORT: String(port), CI: '1', BROWSER: 'none' } });
+        child.on('exit', (c: number | null) => { exited = c ?? 1; }); child.on('error', () => { exited = 1; });
+        process.once('exit', onExit);
+        // If this process is killed outright (a step timeout) it cannot clean up: leave the group id where the sandbox can find it.
+        try { fsm.appendFileSync(pathm.join(process.env.HOME || osm.tmpdir(), '.preview-pids'), `${child.pid}\n`); } catch { /* best effort */ }
+        emit({ type: 'sandbox.command', level: 'info', actor: 'worker', payload: { cmd: `${startCommand}   # preview server on :${port}` } });
+        let url: string | null = null; const deadline = Date.now() + 60_000;   // a wall-clock limit, whatever each probe costs
+        // A launcher that exits 0 may have handed off to a background server that is still coming up: keep looking.
+        // One that exits non-zero has failed: stop waiting.
+        while (!url && Date.now() < deadline) { url = await answering(port); if (url || (exited !== null && exited !== 0)) break; await new Promise((z) => setTimeout(z, 1000)); }
+        if (!url) return notAvailable(exited !== null ? `the start command exited (code ${exited}) and nothing is listening on port ${port}. Output: ${tail()}` : `the app did not start listening on port ${port} within 60s. Output: ${tail()}`);
+        return await fn(url);
+    } catch (e: any) { return notAvailable(`could not start the app: ${String(e?.message || e).slice(0, 200)}`); }
+    finally { await stop(); }
+}
 
 export const testingLighthouse = tool('testing.lighthouse', 'read', false,
     'Run Lighthouse budgets per viewport (backbone; v1 may report skipped).',

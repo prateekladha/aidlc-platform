@@ -15,7 +15,7 @@ import { mintAppJwt, verifyWebhookSignature, tenantForInstallation, LEAST_PRIV_P
 import { onboardTenant, connectInstallation, whitelistRepo, storeSecret, submitWorkItem, costSummary, signup, login } from '../service';
 import { hashPassword, verifyPassword, signToken, verifyToken, bearer } from '../auth/auth';
 import type { DispatchDeps, Engine } from '../runs/dispatch';
-import { parseJsonLoose } from '../engine/orchestrator/dispatcher';
+import { parseJsonLoose, salvagePrArtifact } from '../engine/orchestrator/dispatcher';
 import { sanitizeConversation, sanitizeToolName } from '../engine/model/openai-compat';
 import { PostgresDataStore } from '../db/store.postgres';
 import { newDb } from 'pg-mem';
@@ -182,6 +182,26 @@ it('json-repair: parses a deploy artifact with literal newlines inside a string 
     assert.strictEqual(v.prTitle, 'Add endpoint');
     assert.ok(v.prBody.includes('Line two'), 'multi-line body preserved');
 });
+it('deploy salvage: a PR description wrapped in broken JSON is recovered, not thrown away', async () => {
+    // 1) unescaped double quotes inside the Markdown body (the production failure)
+    const quoted = '{"prTitle":"feat(server): emit X-Request-ID on every response","prBody":"# Evidence Pack\\n\\n## 1. Problem\\n\\nThe API returns {"status": "ok"} with no "X-Request-ID" header, so errors cannot be traced.\\n\\n- adds `RequestIDMiddleware`\\n"}';
+    assert.strictEqual(parseJsonLoose(quoted), null, 'generic JSON repair cannot parse this');
+    const a = salvagePrArtifact(quoted)!;
+    assert.strictEqual(a.prTitle, 'feat(server): emit X-Request-ID on every response');
+    assert.ok(a.prBody.startsWith('# Evidence Pack\n\n## 1. Problem'), 'escaped newlines become real ones');
+    assert.ok(a.prBody.includes('{"status": "ok"} with no "X-Request-ID" header'), 'the quoted text survives intact');
+    assert.ok(a.prBody.endsWith('- adds `RequestIDMiddleware`'), 'the closing "} is not part of the body');
+    // 2) a reply cut off mid-body (no closing quote or brace)
+    const cut = salvagePrArtifact('{"prTitle":"fix: default page to 1","prBody":"## What\\n\\nDefaults the page parameter to 1 when it is missing. Adds a regression te')!;
+    assert.strictEqual(cut.prTitle, 'fix: default page to 1'); assert.ok(cut.prBody.endsWith('Adds a regression te'));
+    // 3) fenced, fields in the other order
+    const rev = salvagePrArtifact('```json\n{"prBody":"## Summary\\n\\nAdds a "health" route and its test.","prTitle":"feat: health route"}\n```')!;
+    assert.strictEqual(rev.prTitle, 'feat: health route'); assert.strictEqual(rev.prBody, '## Summary\n\nAdds a "health" route and its test.');
+    // 4) nothing recoverable → still null (the stage fails honestly)
+    assert.strictEqual(salvagePrArtifact('I could not write a description.'), null);
+    assert.strictEqual(salvagePrArtifact('{"prTitle":"x","prBody":""}'), null);
+});
+
 it('json-repair: handles ```json fences, surrounding prose, and trailing commas', async () => {
     const v = parseJsonLoose<any>('Here you go:\n```json\n{"a":1,"b":[1,2,],}\n```\nthanks');
     assert.ok(v && v.a === 1 && Array.isArray(v.b) && v.b.length === 2, 'fenced + trailing-comma JSON parses');

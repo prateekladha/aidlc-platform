@@ -50,6 +50,12 @@ export class TenantContext {
     }
     listEvents(runId: string): Promise<RunEvent[]> { return this.store.listEvents(this.tenantId, runId); }
 
+    // ── tenant documents (engine state, audit trail, settings, credits) ──
+    docGet<T = unknown>(kind: string, key: string): Promise<T | null> { return this.store.docGet<T>(this.tenantId, kind, key); }
+    docPut<T = unknown>(kind: string, key: string, data: T): Promise<void> { return this.store.docPut<T>(this.tenantId, kind, key, data); }
+    docList<T = unknown>(kind: string, opts?: { limit?: number; asc?: boolean }) { return this.store.docList<T>(this.tenantId, kind, opts); }
+    docDelete(kind: string, key: string): Promise<void> { return this.store.docDelete(this.tenantId, kind, key); }
+
     // ── secrets (ciphertext records; plaintext handled by SecretProvider, never here) ──
     putSecret(s: Omit<SecretRecord, 'id' | 'createdAt' | 'tenantId'>): Promise<SecretRecord> {
         return this.store.putSecret({ ...s, tenantId: this.tenantId });

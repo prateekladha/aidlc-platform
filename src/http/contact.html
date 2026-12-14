@@ -1,0 +1,56 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Contact · Sliploop</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b0f16;--surface:#121823;--surface-2:#182030;--border:#232d3d;--fg:#eef2f7;--muted:#a3afc0;--faint:#748196;--accent:#7CF29B;--accent-ink:#9df5b5;--ink:#06321d;--warn:#f0b35a;--crit:#ff8a8a;--font-d:"Space Grotesk",system-ui,sans-serif;--font-b:Inter,system-ui,sans-serif;--font-m:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--surface:#fff;--surface-2:#eef1f5;--border:#dfe4ec;--fg:#141a23;--muted:#56606e;--faint:#808a98;--accent:#16a34a;--accent-ink:#15803d;--ink:#fff;--warn:#b45309;--crit:#c0392b}}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--font-b);-webkit-font-smoothing:antialiased}
+a{color:var(--accent-ink);text-decoration:none}a:hover{text-decoration:underline}
+.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.top .in{max-width:1080px;margin:0 auto;padding:13px 20px;display:flex;align-items:center;gap:18px}
+.brand{display:flex;align-items:center;gap:9px;font-family:var(--font-d);font-weight:700;font-size:17px;color:var(--fg)}.brand:hover{text-decoration:none}
+.logo{width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--ink);display:grid;place-items:center;font-weight:700}
+.top nav{display:flex;gap:16px;margin-left:8px;font-size:13.5px;flex-wrap:wrap}.top nav a{color:var(--muted)}.top nav a.on,.top nav a:hover{color:var(--fg);text-decoration:none}
+.sp{flex:1}.btn{display:inline-block;font:600 13.5px var(--font-b);padding:8px 15px;border-radius:9px;border:1px solid var(--border);color:var(--fg);background:var(--surface);cursor:pointer}
+.btn:hover{text-decoration:none;border-color:var(--accent)}.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--ink)}
+.wrap{max-width:1080px;margin:0 auto;padding:34px 20px 80px}
+h1{font:700 34px/1.15 var(--font-d);letter-spacing:-.6px;margin:0 0 10px}h2{font:600 22px/1.25 var(--font-d);margin:44px 0 12px;letter-spacing:-.3px}h3{font:600 16px var(--font-d);margin:26px 0 8px}
+p{margin:0 0 12px;color:var(--muted)}p b,li b{color:var(--fg)}.lead{font-size:17px;max-width:68ch}
+ul,ol{color:var(--muted);padding-left:20px;margin:0 0 14px}li{margin:5px 0}
+code{font-family:var(--font-m);font-size:.88em;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:1px 5px;color:var(--fg)}
+pre{font:13px/1.6 var(--font-m);background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:14px 16px;overflow-x:auto;margin:0 0 16px;color:var(--fg)}pre code{background:none;border:0;padding:0}
+table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:top}th{color:var(--faint);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}td{color:var(--muted)}td:first-child{color:var(--fg);font-weight:500}
+.tw{overflow-x:auto}.ok{color:var(--accent-ink);font-weight:600}.no{color:var(--warn);font-weight:600}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px}
+.foot{border-top:1px solid var(--border);padding:22px 20px;text-align:center;color:var(--faint);font-size:13px}.foot a{color:var(--muted);margin:0 8px}
+@media(max-width:720px){h1{font-size:27px}.top nav{display:none}.wrap{padding-top:24px}}
+</style></head><body>
+<div class="top"><div class="in"><a class="brand" href="/"><span class="logo">S</span>Sliploop</a><nav><a href="/#h-loop">Product</a><a href="/#s-pricing">Pricing</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact" class="on">Contact</a></nav><span class="sp"></span><a class="btn" href="/signin">Sign in</a><a class="btn pri" href="/signin?mode=signup">Start free</a></div></div>
+<div class="wrap" style="max-width:680px">
+<h1>Book a walkthrough</h1>
+<p class="lead">Tell us about your team and what you ship. We'll walk you through a run on your own repository.</p>
+<div class="card" id="formcard">
+<style>label{display:block;font-size:12px;font-weight:600;color:var(--faint);text-transform:uppercase;letter-spacing:.4px;margin:14px 0 6px}label:first-child{margin-top:0}
+input,textarea,select{width:100%;background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:10px 12px;color:var(--fg);font:inherit;font-size:14px}textarea{min-height:110px;resize:vertical}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}.err{color:var(--crit);font-size:13px;margin-top:10px;min-height:18px}</style>
+<label for="c-name">Your name</label><input id="c-name" autocomplete="name" maxlength="80">
+<label for="c-email">Work email</label><input id="c-email" type="email" autocomplete="email" maxlength="254">
+<label for="c-company">Company</label><input id="c-company" autocomplete="organization" maxlength="100">
+<label for="c-size">Engineering team size</label><select id="c-size"><option>1–5</option><option>6–20</option><option>21–100</option><option>100+</option></select>
+<label for="c-msg">What would you like to see?</label><textarea id="c-msg" maxlength="3000" placeholder="Your stack, where delivery slows down, what you'd want the pipeline to take on first…"></textarea>
+<div class="err" id="c-err"></div>
+<button class="btn pri" id="c-send" style="margin-top:6px">Request a walkthrough</button>
+</div>
+<div class="card" id="donecard" hidden><h2 style="margin-top:0">Thanks — request received.</h2><p>We have your details and will reply by email. In the meantime you can <a href="/signin?mode=signup">start free</a> or read the <a href="/docs">docs</a>.</p></div>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)};
+var t=new URLSearchParams(location.search).get('topic'); if(t==='sales'){ document.querySelector('h1').textContent='Talk to us'; }
+$('c-send').onclick=async function(){ var b=$('c-send'); $('c-err').textContent=''; b.disabled=true;
+  try{ var r=await fetch('/v1/contact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('c-name').value,email:$('c-email').value,company:$('c-company').value,teamSize:$('c-size').value,message:$('c-msg').value,topic:t||'walkthrough'})});
+    var j=await r.json().catch(function(){return{}}); if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+    $('formcard').hidden=true; $('donecard').hidden=false;
+  }catch(e){ $('c-err').textContent='✗ '+e.message; b.disabled=false; } };
+</script><div class="foot">Sliploop — autonomous software delivery, held at a human gate.<br><a href="/">Home</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a></div>
+</body></html>

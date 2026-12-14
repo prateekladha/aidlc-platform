@@ -39,7 +39,12 @@ export interface StageDispatcher {
 }
 
 // The human's attachments (submit + any conversation turn) → model file parts (gs:// URIs read directly).
-function collectFiles(wi: WorkItem): Array<{ mimeType: string; fileUri?: string; name?: string }> {
+// Files the platform hands a run inline (base64) — set once per runner process, which handles one job.
+let inlineFiles: Array<{ mimeType: string; dataBase64: string; name?: string }> = [];
+export function setInlineFiles(files: Array<{ mimeType: string; dataBase64: string; name?: string }>): void { inlineFiles = files.slice(0, 8); }
+
+function collectFiles(wi: WorkItem): Array<{ mimeType: string; fileUri?: string; dataBase64?: string; name?: string }> {
+    if (inlineFiles.length) return inlineFiles;
     const atts = [...(wi.attachments || []), ...((wi.conversation || []).flatMap((c) => c.attachments || []))];
     const seen = new Set<string>();
     return atts
@@ -82,6 +87,28 @@ function repairJson(s: string): string {
         }
     }
     return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+// The deploy artifact is {"prTitle","prBody"} where prBody is a long Markdown document. Weaker models
+// routinely break the JSON around it — unescaped quotes inside the body, or a reply cut off before the
+// closing brace — and no generic repair can tell where such a string was meant to end. But with only two
+// known fields, both are recoverable from the raw text. Losing a finished, tested change at the very last
+// step because its DESCRIPTION was malformed JSON is the wrong failure.
+export function salvagePrArtifact(text: string): { prTitle: string; prBody: string } | null {
+    if (!text) return null;
+    const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
+    const b = /"prBody"\s*:\s*"/.exec(t);
+    if (!b) return null;
+    const unesc = (v: string): string => v.replace(/\\(u[0-9a-fA-F]{4}|.)/gs, (_m, c: string) => (
+        c === 'n' ? '\n' : c === 't' ? '\t' : c === 'r' ? '' : c[0] === 'u' ? String.fromCharCode(parseInt(c.slice(1), 16)) : c));
+    const title = /"prTitle"\s*:\s*"((?:[^"\\\n]|\\.)*)"/.exec(t);
+    let body = t.slice(b.index + b[0].length);
+    // The body ends at the object's closing `"}` — or at `","prTitle":` if the fields came in the other
+    // order. A reply that was cut off has neither, and the whole remainder is the body.
+    body = body.replace(/"\s*,\s*"prTitle"\s*:[\s\S]*$/, '').replace(/"\s*\}\s*$/, '');
+    body = unesc(body).trim();
+    if (body.length < 20) return null;
+    return { prTitle: unesc(title?.[1] || '').trim().slice(0, 200), prBody: body };
 }
 
 const isBuilderStage = (stage: Stage): boolean => stage === 'dev' || stage === 'fix' || stage === 'infra_change';
@@ -132,6 +159,9 @@ export class LocalDispatcher implements StageDispatcher {
             if (result.status === 'done') {
                 let artifact = parseJsonLoose(result.text);
                 let salvageTokens = 0;
+                // A PR description with broken JSON around it is recovered directly — re-asking the model
+                // just reproduces the same malformed reply (and spends more tokens).
+                if (!artifact && stage === 'deploy') artifact = salvagePrArtifact(result.text);
                 // A long tool session sometimes ends in prose instead of the final JSON artifact. Nudge up to
                 // TWICE (escalating) before giving up — errors are instructions; give it a real chance to comply.
                 for (let attempt = 0; !artifact && attempt < 2; attempt++) {

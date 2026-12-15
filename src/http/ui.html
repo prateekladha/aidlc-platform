@@ -1175,6 +1175,19 @@ pre.out.code{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-ra
 .linkbtn{all:unset;cursor:pointer;font-size:11.5px;color:var(--accent-ink);margin-left:6px}.linkbtn:hover{text-decoration:underline}
 .rembox{margin-top:8px}.attrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.attrow .fchip{max-width:none}.attrow .fchip button{font-weight:600;color:var(--accent-ink)}
 .pdrepos{display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px 0}.pdrepo{font-size:13px;display:inline-flex;gap:6px;align-items:center}
+:root{--sk-hi:rgba(255,255,255,.55)}
+:root[data-theme="dark"]{--sk-hi:rgba(255,255,255,.06)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--sk-hi:rgba(255,255,255,.06)}}
+.sk{position:relative;overflow:hidden;background:var(--surface-2);border-radius:7px;display:block}
+.sk::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--sk-hi),transparent);animation:skmove 1.25s ease-in-out infinite}
+@keyframes skmove{100%{transform:translateX(100%)}}
+@media (prefers-reduced-motion:reduce){.sk::after{animation:none}}
+.skrow{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--border)}.skrow:last-child{border-bottom:0}
+.skwrap{padding:4px 0}.skline{height:11px;margin:9px 0}.skpill{height:26px;width:88px;border-radius:999px}
+.sktiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px}@media(max-width:700px){.sktiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.sktile{height:86px;border-radius:12px}
+#c-title.skt{color:transparent;background:var(--surface-2);border-radius:7px;min-width:220px;display:inline-block;position:relative;overflow:hidden}
+#c-title.skt::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--sk-hi),transparent);animation:skmove 1.25s ease-in-out infinite}
 .lbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}.lbar .lsearch{flex:1 1 240px;max-width:420px}.lbar .pills{margin:0}
 .lpager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px;font-size:12.5px;color:var(--muted)}
 .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none}.prlink:hover{text-decoration:underline}
@@ -1584,7 +1597,7 @@ body.noscroll{overflow:hidden}
           <div class="card stat"><div class="n mono" style="color:var(--crit)" id="st-failed">0</div><div class="l">Failed</div></div>
         </div>
         <div id="tq-bar"></div>
-        <div class="tasktable" id="tasktable"><div style="padding:30px;text-align:center;color:var(--muted)">Loading…</div></div>
+        <div class="tasktable" id="tasktable"></div>
         <div id="tq-pager"></div>
       </section>
 
@@ -1710,7 +1723,7 @@ body.noscroll{overflow:hidden}
       <!-- ANALYTICS -->
       <section class="screen" id="v-analytics" hidden>
         <div class="hintbar" style="margin-bottom:16px"><span>◍</span> <span>Analytics &amp; observability — what shipped, what it cost, what your product's numbers say, and the change to make next. A proposal you accept goes back onto the pipeline at its PRD gate.</span></div>
-        <div id="an-body"><div style="padding:30px;text-align:center;color:var(--muted)">Loading…</div></div>
+        <div id="an-body"></div>
       </section>
 
       <!-- NEW PRODUCT -->
@@ -1748,7 +1761,7 @@ body.noscroll{overflow:hidden}
         </div>
 <div class="card setcard" data-stab="workspace">
           <div class="section-h"><h2>Members</h2></div>
-          <div id="s-members"><div class="hint">Loading…</div></div>
+          <div id="s-members"></div>
           <div id="s-invitewrap">
             <h3 class="seth">Invite a teammate</h3>
             <div class="setrow"><input class="inp" id="s-invemail" type="email" placeholder="name@company.com" autocomplete="off"><select class="inp" id="s-invrole" style="flex:0 0 170px"><option value="member">Member</option><option value="manager">Approvals manager</option><option value="admin">Admin</option></select><button class="btn" id="s-invadd">Invite</button></div>
@@ -2056,7 +2069,7 @@ body.noscroll{overflow:hidden}
             <input class="inp" id="au-to" type="date" style="flex:0 0 150px" aria-label="To">
             <a class="btn sm" id="au-csv" href="#" download>⇩ Export CSV</a>
           </div>
-          <div id="s-audit"><div class="hint">Loading…</div></div>
+          <div id="s-audit"></div>
           <div class="lpager"><button class="btn sm" id="au-more" hidden>Load older entries</button></div>
         </div>
 
@@ -2293,6 +2306,18 @@ if(BOOT&&BOOT.securityNotice&&BOOT.user&&(BOOT.user.role==='owner'||BOOT.user.ro
 if($('emptyNewWork')) $('emptyNewWork').onclick=function(){ go('new'); };
 document.addEventListener('click',function(e){ if(e.target&&e.target.closest&&e.target.closest('[data-newwork]')) go('new'); });
 $('brandHome').onclick=function(){ go('tasks'); };
+// ---- loading placeholders: a shimmer shaped like what is coming (never painted over content that is only refreshing) ----
+var SK={
+  rows:function(n){ var h=''; for(var i=0;i<(n||5);i++) h+='<div class="skrow"><span class="sk" style="width:'+(44+((i*17)%38))+'%;height:13px"></span><span class="sk" style="width:70px;height:20px;border-radius:999px;margin-left:auto"></span><span class="sk" style="width:48px;height:11px"></span></div>'; return '<div aria-busy="true" aria-label="Loading">'+h+'</div>'; },
+  doc:function(){ var w=[92,84,96,70,88,60], h='<div class="card" aria-busy="true" aria-label="Loading"><span class="sk" style="width:46%;height:18px;margin-bottom:16px"></span>'; w.forEach(function(x){ h+='<span class="sk skline" style="width:'+x+'%"></span>'; }); return h+'</div>'; },
+  lines:function(n){ var h='<div class="skwrap" aria-busy="true" aria-label="Loading">'; for(var i=0;i<(n||4);i++) h+='<span class="sk skline" style="width:'+(60+((i*23)%38))+'%"></span>'; return h+'</div>'; },
+  tiles:function(){ return '<div aria-busy="true" aria-label="Loading"><div class="sktiles"><span class="sk sktile"></span><span class="sk sktile"></span><span class="sk sktile"></span><span class="sk sktile"></span></div><div class="card"><span class="sk" style="width:30%;height:16px;margin-bottom:14px"></span><span class="sk" style="height:140px"></span></div></div>'; },
+  rail:function(){ var h=''; ['Triage','PRD','Design','Build','Test','Deploy'].forEach(function(_,i){ h+='<div class="skrow" style="padding:10px 6px;border:0"><span class="sk" style="width:22px;height:22px;border-radius:50%"></span><span class="sk" style="width:'+(50+i*6)+'%;height:12px"></span></div>'; }); return '<div aria-busy="true" aria-label="Loading">'+h+'</div>'; },
+  tabs:function(){ return '<div style="display:flex;gap:8px" aria-hidden="true"><span class="sk skpill"></span><span class="sk skpill"></span><span class="sk skpill" style="width:70px"></span><span class="sk skpill" style="width:96px"></span></div>'; }
+};
+/** Fill an element with a placeholder only while it has nothing real in it. */
+function skIn(id,html){ var el=$(id); if(!el) return; if(!el.children.length||el.querySelector('[aria-busy="true"]')||/^\s*Loading…\s*$/.test(el.textContent)) el.innerHTML=html; }
+
 // ---- workspaces: one person, several workspaces (switch, create, leave, accept invitations) ----
 var WS={workspaces:[],invites:[]};
 async function loadWorkspaces(){
@@ -2415,6 +2440,7 @@ function showStab(t){
 }
 function loadSettings(tab){ var ok=function(t){ return t==='platform'?!!(BOOT&&BOOT.platformAdmin):STABS.some(function(x){return x[0]===t}); }; showStab(ok(tab)?tab:ok(STAB)?STAB:'workspace'); }
 function loadWorkspaceTab(){
+  skIn('s-members',SK.rows(3));
   var admin=isAdmin(), t=S.tenant||{};
   $('s-wsname').value=t.name||''; $('s-wsid').textContent=t.id||'—'; $('s-plan').textContent=t.plan||'—'; $('s-created').textContent=fmtDate(t.createdAt);
   $('s-wsname').disabled=$('s-wssave').disabled=!admin; setMsg('s-wsmsg',admin?'':'Only an owner or admin can change workspace settings',false);
@@ -2514,6 +2540,7 @@ async function loadRepoList(){
   if(toks.length) $('s-addtgo').onclick=function(){ saveAct($('s-addtgo'),'s-repomsg',async function(){ await api(T+S.tid+'/repos',{installationId:$('s-addtinst').value,fullName:$('s-addtrepo').value.trim(),defaultBranch:$('s-addtbranch').value.trim()||'main'}); await after(); },'Added — its context index is being built'); };
 }
 async function loadProducts(){
+  skIn('pd-list',SK.rows(2));
   var admin=isAdmin();
   try{ var d=await api(T+S.tid+'/product-catalog');
     $('pd-list').innerHTML=d.products.length?d.products.map(function(p){ return '<div class="kv"><span class="k" style="overflow-wrap:anywhere"><b>'+esc(p.name)+'</b> <span class="dim">· '+esc(p.repos.join(', ')||'no repositories')+'</span></span>'+(admin?'<span style="display:inline-flex;gap:6px"><button class="btn sm" data-pdedit="'+esc(p.id)+'">Edit</button><button class="btn sm danger" data-pddel="'+esc(p.id)+'">Remove</button></span>':'')+'</div>'; }).join(''):'<div class="hint" style="margin-top:0">No products yet.</div>';
@@ -2608,6 +2635,7 @@ $('s-ruleadd').onclick=function(){ saveAct($('s-ruleadd'),'s-rulemsg',async func
 // ── Memory ────────────────────────────────────────────────────────────────────────────────────────────
 var MM_OFF=0, MM_UNDO=null, MM_SCOPES={groups:[],products:[]};
 async function loadKnowledge(){
+  skIn('kn-list',SK.rows(2));
   try{ var st=$('kn-status').value, d=await api(T+S.tid+'/knowledge'+(st?'?status='+st:'')), c=d.counts||{};
     $('kn-counts').textContent=(c.active||0)+' active · '+(c.proposed||0)+' waiting'+(c.binned?' · '+c.binned+' in the bin':'');
     $('mm-kbudget').value=d.knowledgeTokens; $('mm-kbudget').disabled=!isAdmin();
@@ -2656,6 +2684,7 @@ function mmShowUndo(m){
   $('mm-undobtn').onclick=async function(){ this.disabled=true; try{ await mmAct(MM_UNDO,'restore'); el.textContent=''; loadMemory(); }catch(e){ setMsg('mm-undo',e.message,false); } };
 }
 async function loadMemory(){
+  skIn('mm-list',SK.rows(4));
   api(T+S.tid+'/memory/scopes').then(function(d){ MM_SCOPES=d; if(window.mmSyncAdd) window.mmSyncAdd(); }).catch(function(){});
   if(window.mmSyncAdd) window.mmSyncAdd(); loadKnowledge();
   var q=$('mm-q').value.trim(), stv=$('mm-status').value, lv=$('mm-level').value;
@@ -2764,6 +2793,7 @@ var AUDIT_LABEL={'workitem.stopped':'stopped a step','workitem.closed':'closed a
 var AU_NEXT=null;
 function auParams(){ var u=new URLSearchParams(); var q=$('au-q').value.trim(), a=$('au-action').value, f=$('au-from').value, t=$('au-to').value; if(q) u.set('q',q); if(a) u.set('action',a); if(f) u.set('from',f); if(t) u.set('to',t); return u; }
 async function loadAudit(more){
+  if(!more) skIn('s-audit',SK.rows(6));
   if(!isAdmin()){ $('s-audit').innerHTML='<div class="hint" style="margin-top:0">Only an owner or admin can read the audit log.</div>'; $('au-bar').hidden=true; return; }
   var row=function(e){ var x=e.detail||{}, bits=[];
       if(x.title) bits.push(x.title); if(x.gate) bits.push(gateLabel(x.gate)+' → '+x.decision+(x.approvals?' ('+x.approvals+')':'')); if(x.stage&&!x.gate) bits.push(sl(x.stage)); if(x.text) bits.push('“'+x.text+'”'); if(x.reqId) bits.push(x.reqId+': '+(x.reason||'')); if(x.name) bits.push(x.name); if(x.source) bits.push('via '+x.source);
@@ -2954,7 +2984,9 @@ $('n-pkg').onchange=pkgPick;
 // ---- PRD studio ----
 var PRD_SEL=null, PRD_EDIT=false, PRD_T=null, AF_T=null;
 async function loadPrd(wid){
+  if(wid&&wid!==PRD_SEL) $('pr-doc').innerHTML=SK.doc();   // another PRD was chosen: show its shape while it loads
   if(wid) PRD_SEL=wid;
+  skIn('pr-list',SK.rows(5)); skIn('pr-doc',SK.doc());
   try{ var st=lq('pr',{limit:20}), d0=await api(wiUrl({q:st.q,status:st.status,has:'prd',limit:st.limit,offset:st.offset})), items=d0.items||[];
     keepFocus('pr-q',function(){ $('pr-bar').innerHTML=listBar('pr','Search PRDs…',[['','All'],['waiting','Awaiting approval'],['done','Shipped']],d0.counts); });
     $('pr-pager').innerHTML=listPager('pr',d0.total); bindListBar('pr',function(){ loadPrd(); });
@@ -2995,6 +3027,7 @@ $('pr-go').onclick=async function(){ var t=$('pr-intent').value.trim(); if(t.len
 // ---- Auto-fix ----
 var AF_SEL=null;
 async function loadAutofix(){
+  skIn('af-list',SK.rows(4)); skIn('af-doc',SK.doc());
   $('af-curl').textContent='curl -X POST '+location.origin+'/v1/signals \\\n  -H "Authorization: Bearer $SLIPLOOP_API_KEY" -H "Content-Type: application/json" \\\n  -d \'{"kind":"error_spike","title":"Token auto-refresh failed","detail":"<log lines or stack trace>",\n       "source":"log daemon","occurrences":1204,"firstSeen":"07:41 IST","file":"server/services/token.py"}\'';
   api(T+S.tid+'/governance').then(function(d){ var hasApp=((S.gh&&S.gh.installations)||[]).some(function(i){return i.kind==='app'});
     $('af-ci').textContent=!d.governance.autoFixCi?'off':hasApp?'on':'on — but needs the GitHub App (connect it in Settings → Repositories)'; }).catch(function(){});
@@ -3036,6 +3069,7 @@ function spark(points,target){ if(points.length<2) return ''; var vs=points.map(
   return '<svg viewBox="0 0 100 34" preserveAspectRatio="none" role="img" aria-label="trend">'+(target==null?'':'<line x1="0" x2="100" y1="'+(30-((target-lo)/span)*26).toFixed(1)+'" y2="'+(30-((target-lo)/span)*26).toFixed(1)+'" stroke="var(--faint)" stroke-width="0.6" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>')+'<polyline fill="none" stroke="var(--accent)" stroke-width="1.6" vector-effect="non-scaling-stroke" points="'+vs.map(xy).join(' ')+'"/></svg>'; }
 function costTable(title,rows,keyLabel){ return '<div class="card" style="min-width:0"><div class="section-h"><h2>'+esc(title)+'</h2></div>'+(rows.length?'<table class="ctable"><tr><th>'+esc(keyLabel)+'</th><th class="n">Items</th><th class="n">Tokens</th><th class="n">Share</th></tr>'+rows.slice(0,8).map(function(r){ return '<tr><td>'+esc(SRC_LABEL[r.key]||r.key)+'</td><td class="n">'+r.items+'</td><td class="n">'+r.tokens.toLocaleString()+'</td><td class="n">'+r.share+'%</td></tr>'; }).join('')+'</table>':'<div class="hint" style="margin-top:0">No runs yet.</div>')+'</div>'; }
 async function loadAnalytics(){
+  skIn('an-body',SK.tiles());
   try{ var a=await api(T+S.tid+'/analytics'); if(VIEW!=='analytics') return; var d=a.delivery, c=a.cost;
     var tile=function(v,l,sub){ return '<div class="card stat"><div class="n mono">'+v+'</div><div class="l">'+esc(l)+(sub?'<br><span style="color:var(--faint)">'+esc(sub)+'</span>':'')+'</div></div>'; };
     var lead=d.leadTimeHours==null?'—':(d.leadTimeHours<1?Math.max(1,Math.round(d.leadTimeHours*60))+' min':d.leadTimeHours<48?d.leadTimeHours.toFixed(1)+' h':(d.leadTimeHours/24).toFixed(1)+' d');
@@ -3220,12 +3254,12 @@ async function loadPicker(){
     $('c-pick').innerHTML=h; $('c-pickempty').hidden=!!h;
     document.querySelectorAll('#c-pick .trow').forEach(function(r){ r.onclick=function(){ openWork(r.getAttribute('data-wid')); }; });
     if(running.length) pickTimer=setTimeout(function(){ if(VIEW==='console'&&!C) loadPicker(); },4000);
-  }catch(e){ if(e.message!=='session expired'){ $('c-pick').innerHTML=''; $('c-pickempty').hidden=false; } }
+  }catch(e){ if(e.message!=='session expired'){ $('c-pick').innerHTML=''; $('c-pickempty').hidden=false; $('c-title').classList.remove('skt'); } }
 }
 var TASK_FILTER='all', tasksTimer=null;
 var FILTERS=[['all','All',function(){return true}],['waiting','Waiting on you',function(w){return w.status==='awaiting_gate'||w.status==='awaiting_input'}],['progress','In progress',function(w){return w.status==='running'||w.status==='queued'||w.status==='paused'}],['done','Done',function(w){return w.status==='done'}],['failed','Failed',function(w){return w.status==='failed'}]];
 async function loadTasks(){
-  clearTimeout(tasksTimer);
+  clearTimeout(tasksTimer); skIn('tasktable',SK.rows(6));
   var st=lq('tq',{status:''});
   try{
     var seeded=BOOT&&BOOT.initial&&BOOT.initial.items; if(seeded) BOOT.initial.items=null;   // painted from the page itself the first time
@@ -3286,7 +3320,12 @@ async function openWork(wid,o){
   var mine=C={wid:wid,view:null,events:[],lastN:-1,es:null,sel:null,tab:'overview',pipe:'flow',follow:true,lastStage:'triage',feedStage:null,feedN:0,cmds:[],expandAll:false,timer:null,refetchT:null};
   $('c-empty').hidden=true; $('c-live').hidden=false; $('c-turn').hidden=true;
   $('c-title').textContent=(S.items[wid]&&S.items[wid].title)||(BOOT&&BOOT.initial&&BOOT.initial.work&&BOOT.initial.work.workItem&&BOOT.initial.work.workItem.id===wid&&BOOT.initial.work.workItem.title)||'Loading…'; $('c-meta').innerHTML=''; $('c-state').className='chip mut'; $('c-state').textContent='…';
+  $('c-title').classList.toggle('skt',$('c-title').textContent==='Loading…');   // unknown title: a shimmer bar, not the word
   ['c-rail','c-dag','c-tabbar','c-tabpane','c-gateslot','c-convo'].forEach(function(id){ $(id).innerHTML=''; });
+  // Until the work item arrives, show its shape — stages, tabs, a document — rather than an empty page.
+  $('c-rail').innerHTML=SK.rail(); $('c-dag').innerHTML='<span class="sk" style="height:40px;border-radius:10px" aria-hidden="true"></span>'; $('c-tabbar').innerHTML=SK.tabs(); $('c-tabpane').innerHTML=SK.doc(); $('c-convo').innerHTML=SK.lines(2);
+  if($('c-meta')) $('c-meta').innerHTML='<span class="sk" style="width:260px;height:12px" aria-hidden="true"></span>';
+  ['c-send','c-revise'].forEach(function(id){ if($(id)) $(id).disabled=true; }); if($('c-msg')) $('c-msg').disabled=true;   // re-enabled once the work item has loaded
   if(LAST_WID!==wid){ $('c-msg').value=''; CFILES.clear(); setMsg('c-msgerr',''); } LAST_WID=wid;
   // Per-work-item approvers: an admin's control, loaded only when opened.
   var gg=$('c-gg'); gg.hidden=!canGates(); gg.open=false; $('c-ggbody').innerHTML=''; setMsg('c-ggmsg','');
@@ -3295,10 +3334,10 @@ async function openWork(wid,o){
   try{
     // The first page load already carries this work item (and usually its trail): no second round trip, no blank screen.
     var ini=BOOT&&BOOT.initial&&BOOT.initial.work&&BOOT.initial.work.workItem&&BOOT.initial.work.workItem.id===wid?BOOT.initial:null; if(ini) BOOT.initial={view:ini.view};
-    if(ini&&!ini.events){ C.view=cleanData(ini.work); C.sel=C.view.stage||'triage'; C.tab=defaultTab(C.sel); renderAll(true); $('c-tabpane').innerHTML='<div class="empty">Loading the activity trail…</div>'; }
+    if(ini&&!ini.events){ C.view=cleanData(ini.work); C.sel=C.view.stage||'triage'; C.tab=defaultTab(C.sel); renderAll(true); $('c-title').classList.remove('skt'); $('c-tabpane').innerHTML=SK.lines(5); }
     var res=ini&&ini.events?[cleanData(ini.work),ini.events]:await Promise.all([ini?Promise.resolve(cleanData(ini.work)):api(T+S.tid+'/work-items/'+encodeURIComponent(wid)),api(T+S.tid+'/work-items/'+encodeURIComponent(wid)+'/events')]);
     if(C!==mine) return;
-    C.view=res[0]; ingest(res[1].events||[]); C.lastN=res[1].last;
+    C.view=res[0]; ingest(res[1].events||[]); C.lastN=res[1].last; $('c-title').classList.remove('skt');
     C.sel=C.view.stage||'triage'; C.tab=defaultTab(C.sel);
     renderAll(true); follow();
     C.timer=setInterval(function(){ if(C===mine) tickLive(); },1000);

@@ -1168,7 +1168,9 @@ pre.out.code{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-ra
 .wsinv{padding:8px;border:1px dashed var(--border);border-radius:8px;margin:4px 0;font-size:13px}.wsmsep{border-top:1px solid var(--border);margin:6px 0}
 #wsCreateBox{padding:4px 8px 8px}
 .invitebar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:10px 22px 0;padding:10px 14px;border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:10px;background:var(--surface);font-size:13px}
-#appshell.navhide .wsswitch{justify-content:center;padding:8px 0}#appshell.navhide .wsswitch .wsbadge{position:absolute;top:-4px;right:-4px}
+#appshell.navhide .wsswitch{justify-content:center}#appshell.navhide .wsswitch .wsbadge{position:absolute;top:0;right:8px}
+#railtip{position:fixed;z-index:80;pointer-events:none;background:var(--fg);color:var(--bg);font-size:12.5px;font-weight:600;line-height:1.2;padding:6px 9px;border-radius:7px;box-shadow:0 6px 18px rgba(0,0,0,.25);white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+#railtip::before{content:'';position:absolute;left:-4px;top:50%;margin-top:-4px;border:4px solid transparent;border-left:0;border-right-color:var(--fg)}
 @media(max-width:900px){.wsmenu{left:12px!important;right:12px;bottom:12px!important;top:auto!important;width:auto}}
 .linkbtn{all:unset;cursor:pointer;font-size:11.5px;color:var(--accent-ink);margin-left:6px}.linkbtn:hover{text-decoration:underline}
 .rembox{margin-top:8px}.attrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.attrow .fchip{max-width:none}.attrow .fchip button{font-weight:600;color:var(--accent-ink)}
@@ -1403,7 +1405,10 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
   #appshell.navhide .navcollapse{margin-left:0}
   /* minimised: an icon rail — every destination stays one click away, labels show on hover */
   #appshell.navhide{grid-template-columns:64px 1fr}
-  #appshell.navhide .bmeta,#appshell.navhide .nav .lbl,#appshell.navhide .nav .tx,#appshell.navhide .wallet,#appshell.navhide .upmeta,#appshell.navhide #signout .tx{display:none}
+  #appshell.navhide .bmeta,#appshell.navhide .nav .lbl,#appshell.navhide .nav .tx,#appshell.navhide .wallet,#appshell.navhide .upmeta,#appshell.navhide #signout .tx,#appshell.navhide .wsswitch .tx{display:none}
+  #appshell.navhide .wsswitch{border:0;background:none;padding:6px 0;margin-bottom:6px;width:100%;box-sizing:border-box}
+  #appshell.navhide .wsswitch:hover{background:var(--surface-2)}
+  #appshell.navhide .wsswitch .wsdot{width:30px;height:30px;border-radius:8px}
   #appshell.navhide .brand{justify-content:center;padding:16px 0!important}
   #appshell.navhide .nav{padding:12px 8px!important}
   #appshell.navhide .nav button{justify-content:center;padding:10px 0}
@@ -2121,13 +2126,36 @@ var NAV_KEY='aidlc_nav_hidden';
 function navPref(v){ try{ if(v===undefined) return localStorage.getItem(NAV_KEY)==='1'; localStorage.setItem(NAV_KEY,v?'1':'0'); }catch(e){} return false; }
 if(navPref()) shell.classList.add('navhide');
 // Desktop: the toggle lives in the navigation itself (« / »). Phone: the ☰ in the header opens it as a drawer.
-function navSync(){ var hid=shell.classList.contains('navhide'); $('navCollapse').textContent=hid?'»':'«'; $('navCollapse').title=hid?'Expand the navigation':'Minimise the navigation'; }
+function navSync(){ var hid=shell.classList.contains('navhide'); $('navCollapse').textContent=hid?'»':'«'; $('navCollapse').setAttribute('aria-label',hid?'Expand the navigation':'Minimise the navigation'); if(!hid) $('navCollapse').title='Minimise the navigation'; else $('navCollapse').removeAttribute('title'); }
 $('navCollapse').onclick=function(ev){ ev.stopPropagation(); navPref(shell.classList.toggle('navhide')); navSync(); };
 $('menuBtn').onclick=function(){ shell.classList.toggle('navopen'); };
 navSync();
 $('scrim').onclick=function(){shell.classList.remove('navopen');};
 $('userprof').onclick=function(){ STAB='account'; go('settings'); };
-document.querySelectorAll('#nav button').forEach(function(b){ var t=b.querySelector('.tx'); if(t&&!b.title) b.title=t.textContent; });   // labels on hover when the bar is minimised
+// Labels beside the icons while the bar is minimised: shown at once on hover or keyboard focus (a native title tooltip is
+// slow and easy to miss). Nothing shows when the bar is expanded and its labels are visible.
+(function(){
+  var tip=document.createElement('div'); tip.id='railtip'; tip.hidden=true; tip.setAttribute('role','tooltip'); document.body.appendChild(tip);
+  var label=function(el){
+    if(el.id==='wsSwitch') return (S.ws||'Workspace')+' · '+(roleName?roleName(S.role||''):'')+' — switch workspace';
+    if(el.id==='userprof') return (($('uname')&&$('uname').textContent)||'Your account')+' — your account';
+    if(el.id==='navCollapse') return 'Expand the navigation';
+    if(el.id==='signout') return 'Sign out';
+    if(el.id==='brandHome') return 'Tasks';
+    var t=el.querySelector&&el.querySelector('.tx'); return (t&&t.textContent.trim())||el.getAttribute('aria-label')||'';
+  };
+  var TARGETS='#nav button, #wsSwitch, #userprof, #signout, #navCollapse';
+  var show=function(el){ if(!shell.classList.contains('navhide')||window.matchMedia('(max-width:900px)').matches) return; var t=label(el); if(!t) return;
+    tip.textContent=t; tip.hidden=false; var r=el.getBoundingClientRect(); tip.style.left=(r.right+10)+'px'; tip.style.top=Math.round(r.top+r.height/2-tip.offsetHeight/2)+'px'; };
+  var hide=function(){ tip.hidden=true; };
+  document.querySelectorAll(TARGETS).forEach(function(el){
+    var t=el.querySelector&&el.querySelector('.tx'); if(t&&!el.getAttribute('aria-label')) el.setAttribute('aria-label',t.textContent.trim());
+    el.removeAttribute('title');   // one tooltip, not two
+    el.addEventListener('mouseenter',function(){ show(el); }); el.addEventListener('mouseleave',hide);
+    el.addEventListener('focus',function(){ show(el); }); el.addEventListener('blur',hide); el.addEventListener('click',hide);
+  });
+  window.addEventListener('scroll',hide,true);
+})();
 // What each form needs before it is sent (forms.js shows the problems under the fields).
 SLV.rules({
   'mm-add': [['mm-newtext','required|min:5|max:300','Memory']],

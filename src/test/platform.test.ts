@@ -2337,3 +2337,43 @@ it('www: an alias of the public host is redirected to the real name; everything 
         assert.notStrictEqual((await get('www.sliploop.test', '/v1/auth/login', 'POST')).status, 301, 'a POST is never redirected');
     } finally { if (prev === undefined) delete process.env.APP_PUBLIC_BASE_URL; else process.env.APP_PUBLIC_BASE_URL = prev; }
 });
+
+
+it('CI on the pull request: shown at the PR gate, and "fix the CI failure" sends the build stage back with the failing job\'s log', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Ci'); const repo = await connectTokenRepo(h, w, 'acme/ci'); const T = `/v1/tenants/${w.tid}`;
+    await call(h.base, 'POST', `${T}/secrets`, { token: w.token, body: { name: 'GITHUB_TOKEN', value: 'github_pat_test_token_1234' } });
+    await call(h.base, 'POST', `${T}/governance`, { token: w.token, body: { autoApproveStages: ['prd'], adminOnlyGates: ['pr_approval'] } });
+    const join = async (email: string) => { const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email } });
+        return (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } })).json.token as string; };
+    const member = await join('dev@ci.test');
+    try {
+        h.idp.ci = { conclusion: 'failure', log: '2026-12-15T06:53:49.67Z FAILED tests/test_live_e2e.py::LiveE2E::test_exit_is_never_sent_twice - AttributeError\n2026-12-15T06:53:49.94Z 46 failed, 743 passed in 65.97s' };
+        const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); let v = await settled(h, w, wid);
+        assert.strictEqual(v.gate.kind, 'pr_approval');
+        assert.deepStrictEqual([v.ci.state, v.ci.checks, v.ci.failing[0].name], ['failing', 1, 'CI']);
+        // Only someone who decides the PR gate may send the work back.
+        assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/ci-fix`, { token: member, body: {} })).status, 403);
+        const r = await call(h.base, 'POST', `${T}/work-items/${wid}/ci-fix`, { token: w.token, body: {} }); assert.strictEqual(r.status, 202, r.text);
+        v = await settled(h, w, wid);
+        const sent = v.engine.conversation.filter((c: any) => c.role === 'user').at(-1);
+        assert.strictEqual(sent.stage, 'dev', 'the build stage is the one sent back');
+        assert.match(sent.text, /CI failed on pull request #1/); assert.match(sent.text, /job "build", failed step: Backend tests/);
+        assert.match(sent.text, /46 failed, 743 passed/); assert.ok(!/2026-12-15T06:53/.test(sent.text), 'log timestamps are stripped');
+        assert.match(sent.text, /already broken: do NOT change unrelated code/);
+        // Failures that are not this change's doing: ONE separate work item, on the default branch, to fix those tests.
+        const f1 = await call(h.base, 'POST', `${T}/work-items/${wid}/ci-followup`, { token: member, body: {} }); assert.strictEqual(f1.status, 202, f1.text);
+        const f2 = await call(h.base, 'POST', `${T}/work-items/${wid}/ci-followup`, { token: w.token, body: {} });
+        assert.deepStrictEqual([f2.status, f2.json.workItemId, f2.json.existing], [200, f1.json.workItemId, true], 'asking twice opens nothing new');
+        const fu = (await items(h, w)).find((x) => x.id === f1.json.workItemId);
+        assert.match(fu.title, /^Fix tests already failing on main \(CI\)/); assert.strictEqual(fu.source, 'ci'); assert.match(fu.rawRequest, /not caused by the change in pull request #1/);
+        assert.match(fu.rawRequest, /46 failed, 743 passed/); assert.match(fu.rawRequest, /Do not skip, disable or loosen a test/);
+        assert.strictEqual((await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json.meta.ciFollowup, f1.json.workItemId, 'the original remembers its follow-up');
+        assert.strictEqual((await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json.status, 'awaiting_gate', 'and is left as it was');
+        await settled(h, w, f1.json.workItemId);
+        // Nothing to fix when CI is green or still running.
+        h.idp.ci = { conclusion: 'success' }; await new Promise((z) => setTimeout(z, 10));
+        assert.match((await call(h.base, 'POST', `${T}/work-items/${wid}/ci-fix`, { token: w.token, body: {} })).json.error, /not failing/);
+        h.idp.ci = { conclusion: null };
+        assert.match((await call(h.base, 'POST', `${T}/work-items/${wid}/ci-fix`, { token: w.token, body: {} })).json.error, /still running/);
+    } finally { delete h.idp.ci; }
+});

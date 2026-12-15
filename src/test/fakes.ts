@@ -13,6 +13,8 @@ export interface FakeIdp {
     app: { installations: Record<number, { account: string; repos: Array<{ full_name: string; default_branch: string }> }> };
     tokenRequests: Array<{ installationId: number; body: any }>;
     createdRepos: any[]; denyRepoCreate: boolean;
+    /** GitHub Actions on pull requests: per run conclusion ('failure' | 'success' | null = still running). */
+    ci?: { conclusion: string | null; log?: string };
     lastGoogleNonce?: string;
     appCallback?: string;      // where the fake 'install the app' page sends the browser back to
 }
@@ -39,6 +41,13 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         if (p === '/login/oauth/access_token') return json(res, 200, JSON.parse(raw).code === 'bad' ? { error: 'bad_verification_code' } : { access_token: 'ghu_usertoken' });
         if (p === '/user') return json(res, 200, { login: st.github.login, name: st.github.name === undefined ? 'Ada L' : st.github.name, id: 1 });
         if (p === '/user/emails') return json(res, 200, st.github.emails);
+        // Pull requests and their CI (Actions API)
+        const pr = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(p);
+        if (pr && req.method === 'GET') return json(res, 200, { number: Number(pr[2]), head: { sha: 'abc123def4567890' }, base: { ref: 'main' } });
+        const runs = /^\/repos\/([^/]+\/[^/]+)\/actions\/runs$/.exec(p);
+        if (runs) { const c = st.ci; return json(res, 200, { workflow_runs: c ? [{ id: 777, workflow_id: 1, name: 'CI', status: c.conclusion === null ? 'in_progress' : 'completed', conclusion: c.conclusion, created_at: '2026-12-15T06:52:16Z', html_url: `https://github.com/${runs[1]}/actions/runs/777` }] : [] }); }
+        if (/^\/repos\/[^/]+\/[^/]+\/actions\/runs\/777\/jobs$/.test(p)) return json(res, 200, { jobs: [{ id: 888, name: 'build', conclusion: 'failure', steps: [{ name: 'Checkout', conclusion: 'success' }, { name: 'Backend tests', conclusion: 'failure' }] }] });
+        if (/^\/repos\/[^/]+\/[^/]+\/actions\/jobs\/888\/logs$/.test(p)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(st.ci?.log || ''); }
         const mem = /^\/user\/memberships\/orgs\/([^/]+)$/.exec(p);
         if (mem) { const role = st.github.orgRole === undefined ? 'admin' : st.github.orgRole; return role && mem[1] !== st.github.login ? json(res, 200, { state: 'active', role, organization: { login: mem[1] } }) : json(res, 404, { message: 'Not Found' }); }
         const og = /^\/orgs\/([^/]+)$/.exec(p);

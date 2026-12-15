@@ -2698,8 +2698,10 @@ var STATUS_META={running:['acc','running'],queued:['acc','starting'],awaiting_ga
 function statusChip(st){ var m=STATUS_META[st]||['mut',st||'—']; return '<span class="chip '+m[0]+'">'+(m[0]==='mut'?'':'<span class="dot" style="background:var(--'+(m[0]==='acc'?'accent':m[0])+')"></span> ')+esc(m[1])+'</span>'; }
 function prOf(u){ return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
 // CI on the pull request, as one line: shown wherever someone is about to approve or merge it.
-function ciHtml(ci){ if(!ci) return '';
-  if(ci.state==='failing') return '<div class="ciline bad">✗ CI failing on the pull request: '+ci.failing.map(function(f){ return /^https:\/\//.test(f.url)?'<a href="'+esc(f.url)+'" target="_blank" rel="noopener">'+esc(f.name)+' ↗</a>':esc(f.name); }).join(', ')+'. Check whether this change caused it before approving.</div>';
+function ciHtml(ci,can,follow){ if(!ci) return '';
+  if(ci.state==='failing') return '<div class="ciline bad">✗ CI failing on the pull request: '+ci.failing.map(function(f){ return /^https:\/\//.test(f.url)?'<a href="'+esc(f.url)+'" target="_blank" rel="noopener">'+esc(f.name)+' ↗</a>':esc(f.name); }).join(', ')+'. Check whether this change caused it before approving.</div>'
+    +'<div class="actions" style="margin:0 0 10px">'+(can?'<button class="btn sm" id="g-cifix" title="Sends the failing jobs and the end of their logs back to the build agent. It first checks whether the failure was already there without this change.">↻ Ask the agent to fix the CI failure</button>':'')
+    +(follow?'<a class="btn sm" href="/app/work/'+esc(follow)+'">Follow-up work item ↗</a>':'<button class="btn sm" id="g-cifollow" title="For failures that are not caused by this change: opens a separate work item, on the default branch, to fix those tests. This work item is left as it is.">＋ Fix the failing tests in a new work item</button>')+'</div>';
   if(ci.state==='running') return '<div class="ciline run">… CI running ('+(ci.checks-ci.inProgress)+' of '+ci.checks+' finished)</div>';
   if(ci.state==='passing') return '<div class="ciline ok">✓ CI passing ('+ci.checks+' workflow'+(ci.checks>1?'s':'')+')</div>';
   if(ci.state==='none') return '<div class="ciline dim">No CI ran on this pull request.</div>';
@@ -2716,7 +2718,8 @@ var FILTERS=[['all','All',function(){return true}],['waiting','Waiting on you',f
 async function loadTasks(){
   clearTimeout(tasksTimer);
   try{
-    var d=await api(T+S.tid+'/work-items'); var items=d.items||[]; S.items={};
+    var seeded=BOOT&&BOOT.initial&&BOOT.initial.items; if(seeded) BOOT.initial.items=null;   // painted from the page itself the first time
+    var d=seeded?cleanData(seeded):await api(T+S.tid+'/work-items'); var items=d.items||[]; S.items={};
     items.forEach(function(w){S.items[w.id]=w;});
     var count=function(f){return items.filter(f).length};
     $('st-active').textContent=count(function(w){return w.status!=='done'&&w.status!=='failed'});
@@ -2775,7 +2778,7 @@ async function openWork(wid,o){
   closeWork();
   var mine=C={wid:wid,view:null,events:[],lastN:-1,es:null,sel:null,tab:'overview',pipe:'flow',follow:true,lastStage:'triage',feedStage:null,feedN:0,cmds:[],expandAll:false,timer:null,refetchT:null};
   $('c-empty').hidden=true; $('c-live').hidden=false; $('c-turn').hidden=true;
-  $('c-title').textContent=(S.items[wid]&&S.items[wid].title)||'Work item'; $('c-meta').innerHTML=''; $('c-state').className='chip mut'; $('c-state').textContent='…';
+  $('c-title').textContent=(S.items[wid]&&S.items[wid].title)||(BOOT&&BOOT.initial&&BOOT.initial.work&&BOOT.initial.work.workItem&&BOOT.initial.work.workItem.id===wid&&BOOT.initial.work.workItem.title)||'Loading…'; $('c-meta').innerHTML=''; $('c-state').className='chip mut'; $('c-state').textContent='…';
   ['c-rail','c-dag','c-tabbar','c-tabpane','c-gateslot','c-convo'].forEach(function(id){ $(id).innerHTML=''; });
   if(LAST_WID!==wid){ $('c-msg').value=''; CFILES.clear(); setMsg('c-msgerr',''); } LAST_WID=wid;
   // Per-work-item approvers: an admin's control, loaded only when opened.
@@ -2783,7 +2786,10 @@ async function openWork(wid,o){
   gg.ontoggle=function(){ if(gg.open&&C&&C.wid===wid) ggEditor('c-ggbody','c-ggsave','c-ggmsg',T+S.tid+'/work-items/'+encodeURIComponent(wid)+'/gate-groups').catch(function(e){ setMsg('c-ggmsg',e.message,false); }); };
   show('console',{path:'/app/work/'+wid,title:$('c-title').textContent,replace:o&&o.replace});
   try{
-    var res=await Promise.all([api(T+S.tid+'/work-items/'+encodeURIComponent(wid)),api(T+S.tid+'/work-items/'+encodeURIComponent(wid)+'/events')]);
+    // The first page load already carries this work item (and usually its trail): no second round trip, no blank screen.
+    var ini=BOOT&&BOOT.initial&&BOOT.initial.work&&BOOT.initial.work.workItem&&BOOT.initial.work.workItem.id===wid?BOOT.initial:null; if(ini) BOOT.initial={view:ini.view};
+    if(ini&&!ini.events){ C.view=cleanData(ini.work); C.sel=C.view.stage||'triage'; C.tab=defaultTab(C.sel); renderAll(true); $('c-tabpane').innerHTML='<div class="empty">Loading the activity trail…</div>'; }
+    var res=ini&&ini.events?[cleanData(ini.work),ini.events]:await Promise.all([ini?Promise.resolve(cleanData(ini.work)):api(T+S.tid+'/work-items/'+encodeURIComponent(wid)),api(T+S.tid+'/work-items/'+encodeURIComponent(wid)+'/events')]);
     if(C!==mine) return;
     C.view=res[0]; ingest(res[1].events||[]); C.lastN=res[1].last;
     C.sel=C.view.stage||'triage'; C.tab=defaultTab(C.sel);
@@ -3235,12 +3241,12 @@ function renderRight(){
     if(round) h='<div class="gatebox"><div class="gh"><b>The '+esc(sl(round.stage))+' agent needs your input</b></div>'+round.questions.map(function(q,i){ return '<label class="ql">'+(i+1)+'. '+esc(q)+'</label><textarea class="inp" rows="2" data-ans="'+i+'"></textarea>'; }).join('')+'<div class="actions"><button class="btn pri sm" id="g-answer">Send answers</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='awaiting_gate'&&v.gate){
     var k=v.gate.kind, q=e.quality&&e.quality[v.gate.stage], lock=can?'':'<p class="gp lock">This gate is decided by '+esc(v.whoDecides||'a workspace owner or admin')+(v.whoDecidesFrom&&v.whoDecidesFrom!=='workspace'?' — set for this '+esc(v.whoDecidesFrom):'')+'.</p>', dis=can?'':' disabled';
-    if(k==='merge_confirmation') h='<div class="gatebox"><div class="gh"><b>PR open — awaiting merge</b></div><p class="gp">The pull request is approved and open. <b>Nothing is deployed yet.</b> Merge it on GitHub, then confirm here so the pipeline reflects reality.</p>'+ciHtml(v.ci)+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Open the pull request ↗</a>':'')+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>Confirm merged &amp; deployed</button></div><p class="gp" style="margin-top:8px">Not merged yet? Leave this open — it keeps waiting.</p><div class="setmsg" id="g-err"></div></div>';
+    if(k==='merge_confirmation') h='<div class="gatebox"><div class="gh"><b>PR open — awaiting merge</b></div><p class="gp">The pull request is approved and open. <b>Nothing is deployed yet.</b> Merge it on GitHub, then confirm here so the pipeline reflects reality.</p>'+ciHtml(v.ci,can,v.meta&&v.meta.ciFollowup)+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Open the pull request ↗</a>':'')+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>Confirm merged &amp; deployed</button></div><p class="gp" style="margin-top:8px">Not merged yet? Leave this open — it keeps waiting.</p><div class="setmsg" id="g-err"></div></div>';
     else if(k==='coverage_review') h='<div class="gatebox"><div class="gh"><b>'+((e.coverage&&e.coverage[v.gate.stage]&&e.coverage[v.gate.stage].unmet.length)||0)+' required instruction(s) not covered</b></div><p class="gp">'+esc(sl(v.gate.stage))+' did not address every instruction, and it cannot pass these on its own. Re-run the stage to try again, or defer each one explicitly.</p>'+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>↻ Re-run stage</button><button class="btn sm" id="g-coverage">Review &amp; defer</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
     if(v.approvals) lock+='<p class="gp"><b>'+v.approvals.have.length+' of '+v.approvals.need+' approvals</b>'+(v.approvals.have.length?' — '+esc(v.approvals.have.map(who).join(', ')):'')+'</p>';
     if(k==='merge_confirmation'||k==='coverage_review'){}
     else h='<div class="gatebox"><div class="gh"><b>'+esc(gateLabel(k))+'</b>'+(q?'<span class="chip '+(q.pass?'good':'warn')+'" style="margin-left:auto">Q '+q.score+'</span>':'')+'</div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+lock
-      +(k==='pr_approval'?ciHtml(v.ci):'')+(k==='pr_approval'&&pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a><p class="gp dim" style="margin-top:0">It is a draft pull request. Read the changes and comment on GitHub, then come back here to approve, request changes or reject. Approving does not merge it; you merge on GitHub.</p>':'')
+      +(k==='pr_approval'?ciHtml(v.ci,can,v.meta&&v.meta.ciFollowup):'')+(k==='pr_approval'&&pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a><p class="gp dim" style="margin-top:0">It is a draft pull request. Read the changes and comment on GitHub, then come back here to approve, request changes or reject. Approving does not merge it; you merge on GitHub.</p>':'')
       +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>'+(k==='pr_approval'?'Approve the pull request':k==='prd_approval'?'Approve PRD':'Approve')+'</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='failed'){
     var lastErr=''; for(var i=C.events.length-1;i>=0;i--){ var ev=C.events[i]; if(ev.type==='error'||ev.type==='run.error'){ lastErr=String((ev.payload||{}).error||''); break; } }
@@ -3254,6 +3260,8 @@ function renderRight(){
   slot.querySelectorAll('textarea').forEach(function(el,i){ var k=el.id||('i'+i); if(typed[k]!=null&&!el.value) el.value=typed[k]; });
   var b;
   on('g-approve',function(b){ act('gate',{decision:'approve'},b,'g-err'); });
+  on('g-cifix',function(b){ act('ci-fix',{},b,'g-err'); });
+  on('g-cifollow',async function(b){ b.disabled=true; try{ var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/ci-followup',{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(false); } setMsg('g-err',(r.existing?'Already opened: ':'Opened ')+'a work item to fix those tests.',true); }catch(e){ b.disabled=false; setMsg('g-err',e.message,false); } });
   on('g-reject',function(b){ act('gate',{decision:'reject',note:$('c-msg').value.trim()||undefined},b,'g-err'); });
   on('g-changes',function(b){ var txt=$('c-msg').value.trim(); if(!txt){ $('c-msg').focus(); setMsg('g-err','Write what should change in the message box below, then press Request changes',false); return; } act('message',{text:txt,attachmentIds:CFILES.ids()},b,'g-err').then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); });
   on('g-coverage',function(b){ C.sel=v.gate.stage; C.tab='coverage'; renderRail(); renderTabbar(); renderTab(); });

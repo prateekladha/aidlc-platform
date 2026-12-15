@@ -256,6 +256,24 @@ export function createApp(opts: AppOptions): App {
     const safeNext = (n: string | null): string => (n && /^\/app(\/[A-Za-z0-9_\-/]*)?(\?link=[A-Za-z0-9_-]{16,40})?$/.test(n) ? n : '/app');
     const inlineJson = (o: unknown): string => JSON.stringify(o).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
+    /** Which screen a /app/... address shows, and the data to paint it with. Mirrors route() in ui.html. */
+    async function initialFor(tid: string, actor: { id: string; role: string }, p: string): Promise<{ view: string; work?: unknown; events?: unknown; items?: unknown } | null> {
+        const path = p.replace(/\/+$/, '') || '/app'; let m: RegExpExecArray | null;
+        if (/^\/app\/settings(\/[a-z]+)?$/.test(path)) return { view: 'settings' };
+        if ((m = /^\/app\/work\/([A-Za-z0-9_]+)$/.exec(path))) {
+            const work = await workItemView(tid, actor, m[1]);
+            if (!work) return { view: 'console' };
+            const ev = await workItemEvents(tid, m[1], -1);
+            // The whole trail rides along unless it is very large; then the page asks for it (and says it is loading).
+            return { view: 'console', work, events: JSON.stringify(ev).length < 3_000_000 ? ev : undefined };
+        }
+        const views: Record<string, string> = { '/app': 'tasks', '/app/tasks': 'tasks', '/app/new': 'new', '/app/autofix': 'autofix', '/app/analytics': 'analytics', '/app/new-product': 'product', '/app/work': 'console', '/app/runs': 'console', '/app/connect': 'onboard' };
+        if (/^\/app\/prd(\/[A-Za-z0-9_]+)?$/.test(path)) return { view: 'prd' };
+        const view = views[path] || (/^\/app\/runs\//.test(path) ? 'console' : 'tasks');
+        return view === 'tasks' ? { view, items: await workItemList(tid) } : { view };
+    }
+    const VIEW_TITLES: Record<string, string> = { onboard: 'Get started', tasks: 'Tasks', new: 'New work', console: 'Run console', settings: 'Settings', prd: 'PRD studio', autofix: 'Auto-fix', analytics: 'Analytics & Observability', product: 'New product' };
+    const NAV_OF: Record<string, string> = { onboard: '', new: '' };
     function serveHtml(res: http.ServerResponse, name: string, boot?: unknown) {
         let html = fs.readFileSync(path.join(htmlDir, PAGES[name]), 'utf8');
         // Version watcher: when a new build is deployed, an open tab shows an "Update" toast (focus/interval poll).
@@ -275,6 +293,19 @@ export function createApp(opts: AppOptions): App {
         const globalFix = `<style>.btn,.authbtn,.btn.block,button.btn{box-sizing:border-box!important}</style>`;
         // Server-provided state: the page renders the right thing immediately (no client-side auth round trip).
         if (boot !== undefined) html = html.replace('<body>', () => `<body><script>window.__BOOT__=${inlineJson(boot)}</script>`);
+        // Paint the right screen from the first byte: unhide it, light its nav entry, set the page title — before any
+        // script runs. (The script then fills it from the data above, without another request.)
+        const init = name === 'app' ? (boot as any)?.initial as { view?: string; work?: any } | null : null;
+        if (init?.view && VIEW_TITLES[init.view]) {
+            const v = init.view, nav = NAV_OF[v] ?? v, wiTitle = v === 'console' && init.work?.workItem?.title ? String(init.work.workItem.title) : '';
+            const escH = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+            html = html.replace(`id="v-${v}" hidden`, `id="v-${v}"`)
+                .replace('<button data-view="tasks" class="on">', '<button data-view="tasks">')
+                .replace(`<button data-view="${nav}">`, `<button data-view="${nav}" class="on">`)
+                .replace('<h1 id="ptitle" style="font-size:18px">Tasks</h1>', `<h1 id="ptitle" style="font-size:18px">${escH(VIEW_TITLES[v])}</h1>`)
+                .replace('<title>Sliploop · workspace</title>', `<title>${escH(wiTitle || VIEW_TITLES[v])} · Sliploop</title>`);
+            if (v === 'console' && init.work) html = html.replace('<div id="c-empty" class="card"', '<div id="c-empty" hidden class="card"').replace('<div id="c-live" hidden>', '<div id="c-live">').replace('<h2 id="c-title">Work item</h2>', `<h2 id="c-title">${escH(wiTitle)}</h2>`);
+        }
         html = html
             .replace('</head>', `${globalFix}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
             .replace('</body>', `${watcher}</body>`);
@@ -368,7 +399,11 @@ export function createApp(opts: AppOptions): App {
             if (!tenant) return redirect(res, '/signin', clearCookieHeader(isSecure(req)));
             const ctx = ctxFor(tenant.id);
             const [repos, cfg, insts, secs] = await Promise.all([ctx.listRepos(), store.getConfigRow(tenant.id), ctx.listInstallations(), ctx.listSecrets()]);
+            // Render the page the address asks for, with its data, in this response: the browser never shows another
+            // screen first, and does not wait for a second round trip to show the work.
+            const initial = repos.length ? await initialFor(tenant.id, { id: who.user.id, role: who.claims.role }, p).catch(() => null) : { view: 'onboard' };
             return serveHtml(res, 'app', {
+                initial,
                 tenant, user: publicUser(who.user), session: sessionInfo(who.claims),
                 repos: repos.sort((x, y) => (x.createdAt < y.createdAt ? 1 : -1)),
                 config: cfg?.overrides || null,
@@ -1448,47 +1483,17 @@ export function createApp(opts: AppOptions): App {
 
             // ── work items ─────────────────────────────────────────────────────────────────────────────
             // GET /work-items → the tenant's work items with their live status (stage, gate, path, cost)
-            if (m === 'GET' && sub === 'work-items' && !seg[4]) {
-                const { items } = await ctx.listWorkItems({ limit: 100 });
-                const runs = await ctx.listRuns();
-                const out = await Promise.all(items.map(async (wi) => {
-                    const mine = runs.filter((r) => r.workItemId === wi.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-                    const engine = await store.docGet<any>(tid, ENGINE_DOC, wi.id);
-                    const meta = await store.docGet<WiMeta>(tid, META_DOC, wi.id);
-                    return { ...wi, run: mine[0] || null, ...summarize(engine, mine), source: meta?.source || 'web', signal: meta?.signal || null, product: meta?.product || null, prd: engine?.prd ? { criteria: (engine.prd.acceptanceCriteria || []).length, editedBy: engine.prd.editedBy || null } : null };
-                }));
-                return send(res, 200, { items: out });
-            }
-            // GET /work-items/:wid → everything the run console needs for one work item
+            if (m === 'GET' && sub === 'work-items' && !seg[4]) return send(res, 200, await workItemList(tid));
             if (m === 'GET' && sub === 'work-items' && seg[4] && !seg[5]) {
-                const wi = await ctx.getWorkItem(seg[4]);
-                if (!wi) return send(res, 404, { error: 'work item not found' });
-                const mine = (await ctx.listRuns()).filter((r) => r.workItemId === wi.id).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
-                const engine = await store.docGet<any>(tid, ENGINE_DOC, wi.id);
-                const repo = await ctx.getRepo(wi.repoId);
-                const gov = await governanceOf(tid);
-                const sum = summarize(engine, [...mine].reverse());
-                const rule = engine?.gate ? await gateRule(tid, { id: auth.user.id, role: claims.role }, String(engine.gate.kind), gov, { wid: wi.id, repoId: wi.repoId }) : null;
-                return send(res, 200, {
-                    workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch } : null,
-                    engine: engine || null, runs: mine, ...sum, meta: (await store.docGet<WiMeta>(tid, META_DOC, wi.id)) || { source: 'web' },
-                    canDecide: !!rule?.allowed, whoDecides: rule?.who || null, whoDecidesFrom: rule?.from || null,
-                    ci: repo && sum.prUrl ? await ciOf(tid, wi.id, repo, String(sum.prUrl)) : null,
-                    approvals: engine?.gate && gov.approvalsRequired > 1 && rule?.restricted
-                        ? { need: gov.approvalsRequired, have: (await store.docGet<{ approvers: string[] }>(tid, APPROVALS_DOC, approvalKey(wi.id, engine.gate)))?.approvers || [] } : null,
-                });
+                const v = await workItemView(tid, { id: auth.user.id, role: claims.role }, seg[4]);
+                return v ? send(res, 200, v) : send(res, 404, { error: 'work item not found' });
             }
             // GET /work-items/:wid/events → the whole event trail across every step of the work item, with a
             // single increasing cursor `n`. ?after=<n> returns only newer events; ?stream=1 follows it live.
             if (m === 'GET' && sub === 'work-items' && seg[4] && seg[5] === 'events') {
                 const wid = seg[4];
                 if (!(await ctx.getWorkItem(wid))) return send(res, 404, { error: 'work item not found' });
-                const collect = async (after: number) => {
-                    const mine = (await ctx.listRuns()).filter((r) => r.workItemId === wid).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
-                    const out: Array<Record<string, unknown>> = []; let n = 0;
-                    for (const r of mine) for (const e of await ctx.listEvents(r.id)) { if (n > after) out.push({ ...e, n }); n++; }
-                    return { events: out, last: n - 1, active: mine.some((r) => r.state === 'running' || r.state === 'queued') };
-                };
+                const collect = (after: number) => workItemEvents(tid, wid, after);
                 const after = Number(u.searchParams.get('after') ?? -1);
                 let cursor = Number.isFinite(after) ? after : -1;
                 if (u.searchParams.get('stream') !== '1') { const c = await collect(cursor); return send(res, 200, { events: c.events, last: c.last, active: c.active }); }
@@ -1535,8 +1540,8 @@ export function createApp(opts: AppOptions): App {
             }
             // POST /work-items/:wid/{gate|answer|message|revise|defer} → a human acts on the pipeline. Each
             // starts ONE more step in a fresh sandbox, which runs until the next gate / question / end.
-            if (m === 'POST' && sub === 'work-items' && seg[4] && ['gate', 'answer', 'message', 'revise', 'defer'].includes(seg[5] || '')) {
-                const wid = seg[4], verb = seg[5]!;
+            if (m === 'POST' && sub === 'work-items' && seg[4] && ['gate', 'answer', 'message', 'revise', 'defer', 'ci-fix', 'ci-followup'].includes(seg[5] || '')) {
+                const wid = seg[4]; let verb = seg[5]!;
                 const wi = await ctx.getWorkItem(wid);
                 if (!wi) return send(res, 404, { error: 'work item not found' });
                 const b = await readJson(req);
@@ -1547,6 +1552,41 @@ export function createApp(opts: AppOptions): App {
                 const by = auth.user.email;
                 const st = String(engine.status?.state || '');
                 let action: RunAction; let detail: Record<string, unknown> = {};
+                // "Fix the CI failure": read what failed on the pull request and send the build stage back with it.
+                // It is a revise in every respect — same permissions, same checks — with the CI log as the instruction.
+                // "Fix the failing tests separately": the failure is not this change's doing (it fails on the default branch
+                // too). Open ONE new work item, on the default branch, to fix those tests — this one is left as it is.
+                if (verb === 'ci-followup') {
+                    const repo = wi ? await ctx.getRepo(wi.repoId) : null;
+                    const prUrl = String(summarize(engine, []).prUrl || '');
+                    if (!repo || !prUrl) throw new BadRequest('this work item has no pull request yet');
+                    const meta = (await store.docGet<WiMeta>(tid, META_DOC, wid)) || { source: 'web' };
+                    if (meta.ciFollowup && (await ctx.getWorkItem(meta.ciFollowup))) return send(res, 200, { workItemId: meta.ciFollowup, existing: true });
+                    const ci = await ciOf(tid, wid, repo, prUrl);
+                    if (!ci || ci.state !== 'failing') throw new BadRequest('CI is not failing on the pull request');
+                    const facts = await ciFailureFacts(tid, repo, ci);
+                    const raw = [`CI is failing on ${repo.fullName}, and the failures are not caused by the change in pull request #${/\/pull\/(\d+)/.exec(prUrl)?.[1]} ("${wi!.title}") — the same tests fail without it.`, '',
+                        ...facts, '',
+                        `Work on ${repo.defaultBranch}. Reproduce the failing tests, find the root cause, and make the smallest change that makes them pass for the right reason.`,
+                        'Do not skip, disable or loosen a test to make it pass. If a test is wrong rather than the code, say why before changing it.',
+                        'Run the whole test suite before you finish and report what passed.'].join('\n').slice(0, 7900);
+                    const failing = ci.failing.map((f) => f.name).join(', ');
+                    const nw = await openWork(tid, auth.user, { repo, title: `Fix tests already failing on ${repo.defaultBranch} (${failing})`.slice(0, 120), rawRequest: raw, source: 'ci',
+                        signal: { kind: 'ci_failure', title: `${failing} failing on ${repo.fullName}`, detail: `Found on pull request for "${wi!.title}"`, source: 'GitHub Actions', link: ci.failing[0]?.url || prUrl },
+                        detail: { from: wid } });
+                    await store.docPut(tid, META_DOC, wid, { ...((await store.docGet<WiMeta>(tid, META_DOC, wid)) || meta), ciFollowup: nw.id });
+                    return send(res, 202, { workItemId: nw.id });
+                }
+                if (verb === 'ci-fix') {
+                    const repo = wi ? await ctx.getRepo(wi.repoId) : null;
+                    const prUrl = String(summarize(engine, []).prUrl || '');
+                    if (!repo || !prUrl) throw new BadRequest('this work item has no pull request yet');
+                    ciCache.delete(`${tid}/${wid}/${/\/pull\/(\d+)/.exec(prUrl)?.[1]}`);
+                    const ci = await ciOf(tid, wid, repo, prUrl);
+                    if (!ci || ci.state !== 'failing') throw new BadRequest(ci?.state === 'running' ? 'CI is still running on the pull request — wait for it to finish' : 'CI is not failing on the pull request');
+                    const path = pathOf(engine), stage = path.includes('fix') && !path.includes('dev') ? 'fix' : 'dev';
+                    b.stage = stage; b.text = await ciFailureBrief(tid, repo, prUrl, ci); verb = 'revise';
+                }
                 if ((verb === 'message' || verb === 'revise') && st === 'awaiting_gate' && engine.gate) {
                     // A message re-runs the stage and reopens its gate (wiping approvals already given); a revise can resume
                     // the pipeline past it. On a restricted gate both are decisions, so they belong to whoever decides it.
@@ -1662,7 +1702,7 @@ export function createApp(opts: AppOptions): App {
     // ── governance, audit, work-item summaries ──────────────────────────────────────────────────────────
     // ── one way in for every work item, whatever surface it came from ─────────────────────────────────
     type Actor = Pick<User, 'id' | 'email' | 'role'> | { id: string; email: string; role: string };
-    interface WiMeta { source: string; signal?: Record<string, unknown> | null; product?: Record<string, unknown> | null; attachments?: Array<{ id: string; name: string; mimeType: string; size: number }>; workflow?: Record<string, unknown>; gateGroups?: Record<string, string[]>; startBranch?: string; guidance?: string; submittedBy?: string }
+    interface WiMeta { source: string; signal?: Record<string, unknown> | null; product?: Record<string, unknown> | null; attachments?: Array<{ id: string; name: string; mimeType: string; size: number }>; workflow?: Record<string, unknown>; gateGroups?: Record<string, string[]>; ciFollowup?: string; startBranch?: string; guidance?: string; submittedBy?: string }
     async function attachRefs(tid: string, ids: unknown): Promise<NonNullable<WiMeta['attachments']>> {
         const out: NonNullable<WiMeta['attachments']> = [];
         for (const id of (Array.isArray(ids) ? ids : []).slice(0, 8)) {
@@ -2021,6 +2061,46 @@ export function createApp(opts: AppOptions): App {
         for (const r of await ctxFor(tid).listRepos()) { const sp = await store.docGet<any>(tid, CONTEXT_DOC, r.id); if (sp) void syncVectors(store, tid, r.id, sp, cfg).catch(() => undefined); }
     }
 
+    // ── the reads behind the work-item pages (API and first page load share them) ──────────────────────
+    async function workItemList(tid: string) {
+        const ctx = ctxFor(tid);
+        const { items } = await ctx.listWorkItems({ limit: 100 });
+        const runs = await ctx.listRuns();
+        const out = await Promise.all(items.map(async (wi) => {
+            const mine = runs.filter((r) => r.workItemId === wi.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+            const engine = await store.docGet<any>(tid, ENGINE_DOC, wi.id);
+            const meta = await store.docGet<WiMeta>(tid, META_DOC, wi.id);
+            return { ...wi, run: mine[0] || null, ...summarize(engine, mine), source: meta?.source || 'web', signal: meta?.signal || null, product: meta?.product || null, prd: engine?.prd ? { criteria: (engine.prd.acceptanceCriteria || []).length, editedBy: engine.prd.editedBy || null } : null };
+        }));
+        return { items: out };
+    }
+    async function workItemView(tid: string, actor: { id: string; role: string }, wid: string) {
+        const ctx = ctxFor(tid);
+        const wi = await ctx.getWorkItem(wid);
+        if (!wi) return null;
+        const mine = (await ctx.listRuns()).filter((r) => r.workItemId === wi.id).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+        const engine = await store.docGet<any>(tid, ENGINE_DOC, wi.id);
+        const repo = await ctx.getRepo(wi.repoId);
+        const gov = await governanceOf(tid);
+        const sum = summarize(engine, [...mine].reverse());
+        const rule = engine?.gate ? await gateRule(tid, actor, String(engine.gate.kind), gov, { wid: wi.id, repoId: wi.repoId }) : null;
+        return {
+            workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch } : null,
+            engine: engine || null, runs: mine, ...sum, meta: (await store.docGet<WiMeta>(tid, META_DOC, wi.id)) || { source: 'web' },
+            canDecide: !!rule?.allowed, whoDecides: rule?.who || null, whoDecidesFrom: rule?.from || null,
+            ci: repo && sum.prUrl ? await ciOf(tid, wi.id, repo, String(sum.prUrl)) : null,
+            approvals: engine?.gate && gov.approvalsRequired > 1 && rule?.restricted
+                ? { need: gov.approvalsRequired, have: (await store.docGet<{ approvers: string[] }>(tid, APPROVALS_DOC, approvalKey(wi.id, engine.gate)))?.approvers || [] } : null,
+        };
+    }
+    async function workItemEvents(tid: string, wid: string, after: number) {
+        const ctx = ctxFor(tid);
+        const mine = (await ctx.listRuns()).filter((r) => r.workItemId === wid).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+        const out: Array<Record<string, unknown>> = []; let n = 0;
+        for (const r of mine) for (const e of await ctx.listEvents(r.id)) { if (n > after) out.push({ ...e, n }); n++; }
+        return { events: out, last: n - 1, active: mine.some((r) => r.state === 'running' || r.state === 'queued') };
+    }
+
     async function assertPublicUrl(raw: string): Promise<URL> {
         let u2: URL; try { u2 = new URL(raw); } catch { throw new BadRequest('that is not a valid URL'); }
         if ((process.env.AIDLC_METRICS_ALLOW_HOSTS || '').split(',').map((x) => x.trim()).filter(Boolean).includes(u2.host)) return u2;
@@ -2295,11 +2375,7 @@ export function createApp(opts: AppOptions): App {
         const at = new Date().toISOString(), unknown = (note: string): CiState => ({ state: 'unknown', checks: 0, failing: [], inProgress: 0, at, note });
         let v: CiState;
         try {
-            const inst = (await ctxFor(tid).listInstallations()).find((i) => i.id === repo.installationId);
-            const cfg = ghApp();
-            const token = inst?.kind === 'app' && cfg
-                ? (await mintInstallationToken(cfg, inst.installationId, { repositories: [repo.fullName.split('/').pop()!], permissions: { actions: 'read', pull_requests: 'read', metadata: 'read' } })).token
-                : await secrets.get(ctxFor(tid), 'GITHUB_TOKEN');
+            const token = await ghReadToken(tid, repo);
             if (!token) v = unknown('no GitHub access to read CI');
             else {
                 const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
@@ -2318,6 +2394,47 @@ export function createApp(opts: AppOptions): App {
         } catch (e: any) { v = unknown(`could not read CI (${String(e?.message || e).slice(0, 80)})`); }
         ciCache.set(key, { at: Date.now(), v }); if (ciCache.size > 2000) for (const k of ciCache.keys()) { ciCache.delete(k); if (ciCache.size <= 1500) break; }
         return v;
+    }
+
+    /** The instruction a build stage gets when CI failed on its pull request: what failed, the end of each failed job's log,
+     *  and the rule that keeps it honest about failures it did not cause. */
+    async function ciFailureFacts(tid: string, repo: { fullName: string; installationId: string; defaultBranch?: string }, ci: CiState): Promise<string[]> {
+        const parts: string[] = [];
+        try {
+            const token = await ghReadToken(tid, repo);
+            const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+            const H = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'sliploop' };
+            for (const f of ci.failing.slice(0, 3)) {
+                const runId = /\/actions\/runs\/(\d+)/.exec(f.url)?.[1]; if (!runId || !token) continue;
+                const jobs: any[] = ((await (await fetch(`${api}/repos/${repo.fullName}/actions/runs/${runId}/jobs?per_page=50`, { headers: H, signal: AbortSignal.timeout(8000) })).json()) as any).jobs || [];
+                for (const j of jobs.filter((x) => x.conclusion === 'failure').slice(0, 3)) {
+                    const steps = (j.steps || []).filter((x: any) => x.conclusion === 'failure').map((x: any) => x.name).join(', ');
+                    let tail = '';
+                    try {
+                        const r = await fetch(`${api}/repos/${repo.fullName}/actions/jobs/${j.id}/logs`, { headers: H, signal: AbortSignal.timeout(15000) });
+                        if (r.ok) tail = (await r.text()).split('\n').map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '')).filter((l) => l.trim()).slice(-80).join('\n').slice(-4500);
+                    } catch { /* the log is a help, not a requirement */ }
+                    parts.push(`Workflow "${f.name}", job "${j.name}"${steps ? `, failed step: ${steps}` : ''} — ${f.url}${tail ? `\nEnd of its log:\n${tail}` : ''}`);
+                }
+            }
+        } catch { /* fall back to what we know */ }
+        if (!parts.length) parts.push(...ci.failing.map((f) => `Workflow "${f.name}" failed — ${f.url}`));
+        return parts;
+    }
+    async function ciFailureBrief(tid: string, repo: { fullName: string; installationId: string; defaultBranch?: string }, prUrl: string, ci: CiState): Promise<string> {
+        const num = /\/pull\/(\d+)/.exec(prUrl)?.[1] || '';
+        const parts = await ciFailureFacts(tid, repo, ci);
+        return [`CI failed on pull request #${num} (commit ${ci.sha || 'latest'}).`, '', ...parts, '',
+            `First find out whether THIS change caused the failure: run the failing tests on the base branch as well (${repo.defaultBranch || 'the default branch'}), without this change.`,
+            '- If they fail there too, they were already broken: do NOT change unrelated code to make them pass. Say so plainly in your summary, listing the tests that were already failing. (They can be fixed in a separate work item from the PR gate.)',
+            '- If this change caused them, fix the cause in this change, keep the new tests passing, and run the failing tests again before you finish.'].join('\n').slice(0, 7900);
+    }
+    async function ghReadToken(tid: string, repo: { fullName: string; installationId: string }): Promise<string | null> {
+        const inst = (await ctxFor(tid).listInstallations()).find((i) => i.id === repo.installationId);
+        const cfg = ghApp();
+        return inst?.kind === 'app' && cfg
+            ? (await mintInstallationToken(cfg, inst.installationId, { repositories: [repo.fullName.split('/').pop()!], permissions: { actions: 'read', pull_requests: 'read', metadata: 'read' } })).token
+            : await secrets.get(ctxFor(tid), 'GITHUB_TOKEN');
     }
 
     async function openCiFix(installationGhId: number, fullName: string, run: any): Promise<void> {

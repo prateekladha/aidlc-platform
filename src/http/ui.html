@@ -2535,7 +2535,11 @@ async function loadRepoList(){
         sel.innerHTML=opts.length?opts.map(function(r){return '<option value="'+esc(r.fullName)+'">'+esc(r.fullName)+(r.private?' · private':'')+'</option>'}).join(''):'<option value="">All granted repositories are connected</option>'; }
       catch(e){ sel.innerHTML='<option value="">Could not load repositories</option>'; setMsg('s-repomsg',e.message,false); } };
     $('s-addinst').onchange=fill; fill();
-    $('s-addmanage').onclick=function(ev){ ev.preventDefault(); startInstall(null); };
+    // A new tab, so this page (and the repository list) stays put. The tab is opened during the click — a browser blocks
+    // one opened after the address comes back — and then pointed at GitHub.
+    $('s-addmanage').onclick=async function(ev){ ev.preventDefault(); var tab=window.open('','_blank'); if(tab) tab.opener=null;
+      try{ var d=await api(T+S.tid+'/github/install',{}); if(tab) tab.location.href=d.url; else window.open(d.url,'_blank','noopener'); }
+      catch(e){ if(tab) tab.close(); setMsg('s-repomsg',e.message,false); } };
     $('s-addgo').onclick=function(){ var fn=$('s-addrepo').value; if(!fn){ setMsg('s-repomsg','Choose a repository',false); return; } saveAct($('s-addgo'),'s-repomsg',async function(){ await api(T+S.tid+'/repos',{installationId:$('s-addinst').value,fullName:fn}); await after(); },'Added — its context index is being built'); }; }
   if(toks.length) $('s-addtgo').onclick=function(){ saveAct($('s-addtgo'),'s-repomsg',async function(){ await api(T+S.tid+'/repos',{installationId:$('s-addtinst').value,fullName:$('s-addtrepo').value.trim(),defaultBranch:$('s-addtbranch').value.trim()||'main'}); await after(); },'Added — its context index is being built'); };
 }
@@ -3825,7 +3829,10 @@ function renderRight(){
       +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>'+(k==='pr_approval'?'Approve the pull request':k==='prd_approval'?'Approve PRD':'Approve')+'</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='failed'){
     var lastErr=''; for(var i=C.events.length-1;i>=0;i--){ var ev=C.events[i]; if(ev.type==='error'||ev.type==='run.error'){ lastErr=String((ev.payload||{}).error||''); break; } }
-    h='<div class="gatebox bad"><div class="gh"><b>Stopped at '+esc(sl(v.stage||'triage'))+'</b></div>'+(lastErr?'<p class="gp mono" style="overflow-wrap:anywhere">'+esc(lastErr.slice(0,400))+'</p>':'')+(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':(v.canControl?'<div class="actions"><button class="btn sm" id="g-restart">↻ Start again</button></div>':'<p class="gp">It stopped before saving any progress — whoever started it can start it again.</p>'))+'<div class="setmsg" id="g-err"></div></div>';
+    h='<div class="gatebox bad"><div class="gh"><b>Stopped at '+esc(sl(v.stage||'triage'))+'</b></div>'+(lastErr?'<p class="gp mono" style="overflow-wrap:anywhere">'+esc(lastErr.slice(0,400))+'</p>':'')
+      // A step that stopped (for instance a CI fix cut off by a restart) still has its pull request: its CI choices stay here.
+      +(v.ci&&v.ci.state==='failing'?ciHtml(v.ci,!!v.canControl,v.meta&&v.meta.ciFollowup):'')
+      +(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':(v.canControl?'<div class="actions"><button class="btn sm" id="g-restart">↻ Start again</button></div>':'<p class="gp">It stopped before saving any progress — whoever started it can start it again.</p>'))+'<div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='done'){
     h='<div class="gatebox ok"><div class="gh"><b>Shipped</b></div><p class="gp">Merged — confirmed by '+esc(who(e.deploy&&e.deploy.mergedBy)||'a human')+'.</p>'+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener">Open the pull request ↗</a>':'')+'</div>';
   }

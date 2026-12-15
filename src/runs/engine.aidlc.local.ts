@@ -333,7 +333,7 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
         },
         onEvent,
         sinks: { bus: (e) => { void emit(`obs.${e.type}`, e as unknown as Record<string, unknown>); } },
-        qualityOn: true,
+        qualityOn: true, tokensSoFar: () => costTokens,
         modelFor, rules: job.rules, contextMap: ctxBrief.map || undefined,
         reference: [referenceFrom(job.attachments, job.config.modelProvider), ctxBrief.relevant].filter(Boolean).join('\n\n') || undefined,
     });

@@ -57,6 +57,9 @@ export interface SupervisorDeps {
     onEvent?: (e: AidlcEvent) => void;
     /** Observability sinks (durable event store + live bus) — the run page renders off these. */
     sinks?: TracerSinks;
+    /** Total tokens spent by every model call so far in this process. When given, a stage's recorded cost is what it
+     *  really spent — its revisions and its reviewers (critic, coverage, verifiers) included — not just its first pass. */
+    tokensSoFar?: () => number;
     /** Quality-critic layer: score + bounded-revise each stage's output (default on). */
     qualityOn?: boolean;
     /** A model per stage: return the model a given stage should run on, or undefined to use `model`. */
@@ -179,6 +182,7 @@ export class Supervisor implements Orchestrator {
             tracer.emit(ev.stageStarted(stage, stageRunId));
             wi = await this.deps.store.update(workItemId, { status: { stage, state: 'running' } });
 
+            const tokensAtStart = this.deps.tokensSoFar?.();
             const brief = await this.buildBrief(wi, stage);
             const outcome = await this.deps.dispatcher.run(wi, stage, brief, ctx);
 
@@ -258,6 +262,17 @@ export class Supervisor implements Orchestrator {
                 await this.deps.store.update(workItemId, { verifier: { pass: v.pass, findings: v.findings, at: new Date().toISOString() } });
                 tracer.emit(ev.verifierChecked(stage, stageRunId, v));
                 if (!v.pass) artifact = { ...artifact, verdict: 'red', failures: `${runMoney ? 'Money-path' : 'Migration'} verifier FAILED (fail-closed): ${v.findings.join('; ')}` };
+            }
+
+            // What the first pass reported is already recorded above. Add the rest of what this stage spent: revisions,
+            // the critic, the coverage reviewer, the verifiers.
+            if (tokensAtStart !== undefined && outcome.kind === 'done') {
+                const extra = Math.max(0, (this.deps.tokensSoFar!() - tokensAtStart) - (outcome.costTokens || 0));
+                if (extra > 0) {
+                    const fresh = await this.must(workItemId);
+                    wi = await this.deps.store.update(workItemId, { trace: { ...fresh.trace, perStageCost: { ...(fresh.trace?.perStageCost || {}), [stage]: (fresh.trace?.perStageCost?.[stage] || 0) + extra } }, budget: { ...(fresh.budget || {}), spentTokens: (fresh.budget?.spentTokens || 0) + extra } });
+                    tracer.emit(ev.cost(stage, stageRunId, { tokens: extra }));
+                }
             }
 
             // Persist the stage's output first (so the human sees it), then — if instruction coverage is unmet —
@@ -706,10 +721,13 @@ export class Supervisor implements Orchestrator {
             if ((report.pass && covOk) || rev === maxRev) break;
             tracer.emit(ev.qualityRevising(stage, srid, { revision: rev + 1, improvements: report.improvements }));
             // The revise brief carries BOTH the quality improvements AND the exact instructions that were dropped.
+            // Each unmet instruction goes back WITH the reviewer's finding. Without it the agent only hears "you did not
+            // do X" about something it believes it did, and repeats the same attempt.
             const unmetTexts = (coverage?.unmet || []).map((id) => wi.requirements!.find((r) => r.id === id)).filter(Boolean)
-                .map((r) => `- [${r!.id}] ${r!.text}`).join('\n');
+                .map((r) => { const it = coverage?.items.find((i) => i.reqId === r!.id); const why = String(it?.evidence || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+                    return `- [${r!.id}] ${r!.text}${it ? `\n    Reviewer's finding (${it.status}): ${why || 'no detail given'}` : ''}`; }).join('\n');
             const coverageBlock = !covOk && unmetTexts
-                ? `\n\nINSTRUCTION ADHERENCE — you did NOT address these REQUIRED instructions. You MUST cover every one (do not skip or silently defer any):\n${unmetTexts}`
+                ? `\n\nINSTRUCTION ADHERENCE — an independent reviewer judged these REQUIRED instructions NOT fully met. For each one, read the reviewer's finding and change your work so that specific objection no longer holds — repeating your previous approach will be judged the same way. You MUST cover every one (do not skip or silently defer any):\n${unmetTexts}`
                 : '';
             const qualityBlock = !report.pass
                 ? `\n\nQUALITY REVIEW — scored ${report.score}/100 (bar ${report.bar}). REVISE to address, do not restart:\nWeaknesses: ${report.weaknesses}\nConcrete improvements:\n${report.improvements.map((i) => `- ${i}`).join('\n')}`

@@ -1163,15 +1163,15 @@ a{color:inherit;text-decoration:none}
 .feed .xc .bad{font-family:var(--font-m);font-size:10.5px;font-weight:700;color:var(--crit);background:var(--crit-weak);padding:1px 6px;border-radius:999px;white-space:nowrap}
 .feed .xc .chg{font-size:10.5px;font-weight:600;color:var(--muted);border:1px solid var(--border);padding:0 6px;border-radius:999px;white-space:nowrap}
 .feed .dc{font-family:var(--font-m);font-size:11px;white-space:nowrap}.feed .pa{color:var(--good)}.feed .pr{color:var(--crit)}
-.feed .dfile{font-family:var(--font-m);font-size:11.5px;font-weight:700;color:var(--fg);background:var(--surface-3,var(--surface-2));border:1px solid var(--border);border-bottom:0;border-radius:8px 8px 0 0;padding:6px 11px;margin-top:8px;overflow-wrap:anywhere}
-.feed .dfile:first-child{margin-top:0}
-.feed .dtag{font-weight:600;color:var(--faint);margin-left:8px;font-size:10.5px}
-.feed pre.diff{margin:0;background:var(--surface-2);border:1px solid var(--border);border-radius:0 0 8px 8px;padding:7px 0;font-family:var(--font-m);font-size:11.5px;line-height:1.55;color:var(--fg);white-space:pre;overflow:auto;max-height:420px;tab-size:4}
-.feed pre.diff>.dl{display:inline-block;min-width:100%!important;vertical-align:top}
-.feed pre.diff .dl>span{display:block;padding:0 11px}
-.feed pre.diff .da{background:var(--good-weak);color:var(--fg)}
-.feed pre.diff .dd{background:var(--crit-weak);color:var(--fg)}
-.feed pre.diff .dh{color:var(--faint)}
+.dfile{font-family:var(--font-m);font-size:11.5px;font-weight:700;color:var(--fg);background:var(--surface-3,var(--surface-2));border:1px solid var(--border);border-bottom:0;border-radius:8px 8px 0 0;padding:6px 11px;margin-top:8px;overflow-wrap:anywhere}
+.dfile:first-child{margin-top:0}
+.dtag{font-weight:600;color:var(--faint);margin-left:8px;font-size:10.5px}
+pre.diff{margin:0;background:var(--surface-2);border:1px solid var(--border);border-radius:0 0 8px 8px;padding:7px 0;font-family:var(--font-m);font-size:11.5px;line-height:1.55;color:var(--fg);white-space:pre;overflow:auto;max-height:420px;tab-size:4}
+pre.diff>.dl{display:inline-block;min-width:100%!important;vertical-align:top}
+pre.diff .dl>span{display:block;padding:0 11px}
+pre.diff .da{background:var(--good-weak);color:var(--fg)}
+pre.diff .dd{background:var(--crit-weak);color:var(--fg)}
+pre.diff .dh{color:var(--faint)}
 .feed .flist{font-size:12px;margin-top:6px}.feed .flist>div{padding:2px 0}
 .panel.max .feed pre.diff{max-height:70vh}
 .feed .ev.failed .gi{color:var(--crit)}
@@ -1338,7 +1338,8 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
 .cmsg .mh{font-size:11px;font-weight:700;margin-bottom:3px}.cmsg .mh span{font-weight:500;color:var(--faint)}
 .cmsg .mb{white-space:pre-wrap;overflow-wrap:anywhere}
 #c-live .composer{flex-direction:column;align-items:stretch;gap:8px}
-.composer-actions{display:flex;gap:8px;flex-wrap:wrap}
+.composer-actions{display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center}
+.composer-actions .linkbtn{display:inline-flex;align-items:center;gap:4px;line-height:1;white-space:nowrap}
 #c-live .panel.result{align-self:start}
 /* desktop: the sidebar can be hidden; the choice is remembered in this browser */
 @media(min-width:901px){

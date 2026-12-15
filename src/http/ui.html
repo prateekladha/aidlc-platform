@@ -3040,6 +3040,15 @@ function costHtml(e){
 function looseJson(t){ t=String(t==null?'':t); try{ return JSON.parse(t); }catch(_){ return null; } }
 function unescapeJson(t){ return String(t||'').replace(/\\n/g,'\n').replace(/\\t/g,'  ').replace(/\\"/g,'"').replace(/\\\\/g,'\\'); }
 // Only a very large value is ever cut when the trace is recorded (it then ends in "…"). Say so, instead of leaving a silent "…".
+// A structured result as indented "key: value" lines; a text value with line breaks is shown with real breaks, not \n.
+function readable(v,ind){
+  if(v===null||v===undefined) return String(v);
+  if(typeof v==='string') return v.indexOf('\n')<0?v:'|\n'+v.replace(/\s+$/,'').split('\n').map(function(l){ return ind+'  '+l; }).join('\n');
+  if(typeof v!=='object') return String(v);
+  if(Array.isArray(v)){ if(!v.length) return '[]'; return v.map(function(x){ return '\n'+ind+'- '+readable(x,ind+'  ').replace(/^\n\s*/,''); }).join(''); }
+  var ks=Object.keys(v); if(!ks.length) return '{}';
+  return ks.map(function(k){ var x=v[k], r=readable(x,ind+'  '); return '\n'+ind+k+':'+(x&&typeof x==='object'&&(Array.isArray(x)?x.length:Object.keys(x).length)?r:' '+r); }).join('');
+}
 function cutNote(t){ return /…$/.test(String(t||''))?'<div class="dnote">Only the first part of this was recorded (runs before 15 Dec kept a short preview; newer runs keep it whole unless it is very large).</div>':''; }
 function argsHtml(name,raw){
   var o=looseJson(raw);
@@ -3060,7 +3069,7 @@ function resultHtml(raw,out){
   var o=looseJson(raw);
   if(o&&typeof o==='object'){
     if(o.stdout!=null||o.stderr!=null){ var t=String(o.stdout||'')+(o.stderr?'\n'+o.stderr:''); return '<pre class="out res">'+(t.trim()?esc(t):'(no output)')+'</pre>'; }
-    return '<pre class="out res">'+esc(JSON.stringify(o,null,2))+'</pre>';
+    return '<pre class="out res">'+esc(readable(o,'').replace(/^\n/,''))+'</pre>';
   }
   var t=String(raw||''); if(!t.trim()) return '';
   var m=/"stdout"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t);

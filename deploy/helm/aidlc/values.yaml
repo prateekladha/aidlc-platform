@@ -10,6 +10,9 @@ imagePullSecret: ocir-pull                      # created out-of-band (kubectl c
 # The sslip.io host that resolves to Traefik's LoadBalancer IP. A label before the IP keeps AIDLC on a
 # distinct host from other apps sharing the same ingress. Swap for a real domain (one A record) unchanged.
 domain: aidlc.130-210-124-37.sslip.io
+# Other names that should reach the app and be redirected to `domain` (e.g. www.<domain>). Each needs its own DNS
+# record pointing at the load balancer BEFORE it is listed here — the certificate is only issued once every name resolves.
+domainAliases: []
 tls:
   enabled: true
   email: ""                                      # optional Let's Encrypt account email

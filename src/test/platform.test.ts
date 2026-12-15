@@ -2325,3 +2325,15 @@ it('approver groups cannot be walked around: gate-skipping packages, "send it ba
     const open = await submit(h, w, repo.id, 'Rename the invoices page title to Billing'); await settled(h, w, open);
     assert.strictEqual((await post(sam, `/work-items/${open}/message`, { text: 'also update the nav label' })).status, 202); await settled(h, w, open);
 });
+
+
+it('www: an alias of the public host is redirected to the real name; everything else is left alone', async () => {
+    const h = await harness(); const prev = process.env.APP_PUBLIC_BASE_URL; process.env.APP_PUBLIC_BASE_URL = 'https://sliploop.test';
+    try {
+        const get = (host: string, p: string, method = 'GET') => new Promise<{ status: number; location?: string }>((ok, no) => { const u = new URL(h.base); const r = http.request({ host: u.hostname, port: u.port, path: p, method, headers: { Host: host } }, (res) => { res.resume(); ok({ status: res.statusCode!, location: res.headers.location as string | undefined }); }); r.on('error', no); r.end(); });
+        assert.deepStrictEqual(await get('www.sliploop.test', '/docs?x=1'), { status: 301, location: 'https://sliploop.test/docs?x=1' });
+        assert.strictEqual((await get('sliploop.test', '/healthz')).status, 200);
+        assert.strictEqual((await get('www.evil.test', '/healthz')).status, 200, 'only OUR www is an alias; the redirect target never comes from the request');
+        assert.notStrictEqual((await get('www.sliploop.test', '/v1/auth/login', 'POST')).status, 301, 'a POST is never redirected');
+    } finally { if (prev === undefined) delete process.env.APP_PUBLIC_BASE_URL; else process.env.APP_PUBLIC_BASE_URL = prev; }
+});

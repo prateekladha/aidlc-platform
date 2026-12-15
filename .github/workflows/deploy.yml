@@ -48,6 +48,7 @@ jobs:
           EMBEDDINGS_MODEL: ${{ vars.AIDLC_EMBEDDINGS_MODEL }}
           FREE_RUNS_PER_DAY: ${{ vars.AIDLC_FREE_RUNS_PER_DAY }}
           PUBLIC_DOMAIN: ${{ vars.AIDLC_DOMAIN }}
+          DOMAIN_ALIASES: ${{ vars.AIDLC_DOMAIN_ALIASES }}   # optional, comma-separated, e.g. www.sliploop.dev (DNS must already resolve)
         run: |
           mkdir -p "$HOME/.kube"
           echo "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
@@ -57,6 +58,7 @@ jobs:
           # The public host name. BEFORE setting the AIDLC_DOMAIN repo variable: point DNS at the load balancer, and
           # update the Google OAuth redirect URI and the GitHub App's callback + webhook URLs to the new host.
           DOMAIN_ARGS=(); if [ -n "$PUBLIC_DOMAIN" ]; then DOMAIN_ARGS=(--set-string "domain=${PUBLIC_DOMAIN//,/\\,}"); fi
+          if [ -n "$PUBLIC_DOMAIN" ] && [ -n "$DOMAIN_ALIASES" ]; then DOMAIN_ARGS+=(--set "domainAliases={${DOMAIN_ALIASES// /}}"); fi
           helm upgrade --install aidlc deploy/helm/aidlc -n aidlc --create-namespace \
             "${DOMAIN_ARGS[@]}" \
             --set image.tag="${{ github.sha }}" \

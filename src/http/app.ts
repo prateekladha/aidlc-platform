@@ -312,6 +312,11 @@ export function createApp(opts: AppOptions): App {
 
     async function route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
         const u = new URL(req.url || '/', 'http://localhost');
+        // An alias of the public host (www.…) is one site, not two: send the browser to the real name. Health checks and
+        // the internal runner callbacks arrive by service name or IP and are left alone.
+        { const pub = (process.env.APP_PUBLIC_BASE_URL || '').replace(/\/+$/, ''); let ph = ''; try { ph = new URL(pub).host; } catch { /* not set */ }
+          const host = String(req.headers.host || '').toLowerCase();
+          if (ph && host === `www.${ph}` && (req.method === 'GET' || req.method === 'HEAD')) { res.writeHead(301, { Location: pub + (req.url || '/') }); res.end(); return; } }
         const p = u.pathname.replace(/\/+$/, '') || '/';
         const seg = p.split('/').filter(Boolean);           // e.g. ['v1','tenants','<id>','work-items']
         const m = req.method || 'GET';

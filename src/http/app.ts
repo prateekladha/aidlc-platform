@@ -4,6 +4,7 @@
 //
 // createApp() builds the server without listening, so tests can drive the real routes on an ephemeral port.
 
+import zlib from 'node:zlib';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { resolveConfig } from '../tenancy/config';
@@ -148,9 +149,19 @@ export function createApp(opts: AppOptions): App {
     const ctxFor = (tid: string): TenantContext => { const c = ctxs.get(tid) || new TenantContext(store, tid); ctxs.set(tid, c); return c; };
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────────
+    /** Write a body, compressed when the browser accepts it and it is worth it (pages and event trails are large text). */
+    function endCompressed(res: http.ServerResponse, code: number, headers: Record<string, string | string[] | number>, body: string) {
+        const accept = String((res as any).req?.headers?.['accept-encoding'] || '');
+        let buf: Buffer = Buffer.from(body, 'utf8'), enc = '';
+        if (buf.length > 1400) {
+            if (/\bbr\b/.test(accept)) { buf = zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }); enc = 'br'; }
+            else if (/\bgzip\b/.test(accept)) { buf = zlib.gzipSync(buf, { level: 6 }); enc = 'gzip'; }
+        }
+        res.writeHead(code, { ...headers, ...(enc ? { 'Content-Encoding': enc, Vary: 'Accept-Encoding' } : {}), 'Content-Length': buf.length });
+        res.end(buf);
+    }
     function send(res: http.ServerResponse, code: number, body: unknown, headers: Record<string, string | string[]> = {}) {
-        res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
-        res.end(JSON.stringify(body, null, 2));
+        endCompressed(res, code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers }, JSON.stringify(body));
     }
     async function readRaw(req: http.IncomingMessage, limit = 1024 * 1024): Promise<Buffer> {
         const chunks: Buffer[] = []; let n = 0;
@@ -263,9 +274,8 @@ export function createApp(opts: AppOptions): App {
         if ((m = /^\/app\/work\/([A-Za-z0-9_]+)$/.exec(path))) {
             const work = await workItemView(tid, actor, m[1]);
             if (!work) return { view: 'console' };
-            const ev = await workItemEvents(tid, m[1], -1);
-            // The whole trail rides along unless it is very large; then the page asks for it (and says it is loading).
-            return { view: 'console', work, events: JSON.stringify(ev).length < 3_000_000 ? ev : undefined };
+            // The work item rides along (small); its activity trail (can be large) is fetched right after the first paint.
+            return { view: 'console', work };
         }
         const views: Record<string, string> = { '/app': 'tasks', '/app/tasks': 'tasks', '/app/new': 'new', '/app/autofix': 'autofix', '/app/analytics': 'analytics', '/app/new-product': 'product', '/app/work': 'console', '/app/runs': 'console', '/app/connect': 'onboard' };
         if (/^\/app\/prd(\/[A-Za-z0-9_]+)?$/.test(path)) return { view: 'prd' };
@@ -292,7 +302,7 @@ export function createApp(opts: AppOptions): App {
         // + padding overflowed its container. Restore border-box for all buttons.
         const globalFix = `<style>.btn,.authbtn,.btn.block,button.btn{box-sizing:border-box!important}</style>`;
         // Server-provided state: the page renders the right thing immediately (no client-side auth round trip).
-        if (boot !== undefined) html = html.replace('<body>', () => `<body><script>window.__BOOT__=${inlineJson(boot)}</script>`);
+        if (boot !== undefined) { const tag = `<script>window.__BOOT__=${inlineJson(boot)}</script>`; const at = html.lastIndexOf('<script>'); html = at > 0 ? html.slice(0, at) + tag + html.slice(at) : html.replace('<body>', () => `<body>${tag}`); }
         // Paint the right screen from the first byte: unhide it, light its nav entry, set the page title — before any
         // script runs. (The script then fills it from the data above, without another request.)
         const init = name === 'app' ? (boot as any)?.initial as { view?: string; work?: any } | null : null;
@@ -312,7 +322,7 @@ export function createApp(opts: AppOptions): App {
         const nonce = crypto.randomBytes(16).toString('base64');
         html = html.replace(/<script(?=[\s>])/g, `<script nonce="${nonce}"`);
         // HTML is never cached — the inline CSS lives in it, so a stale HTML = stale everything.
-        res.writeHead(200, {
+        endCompressed(res, 200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache', Expires: '0',
             'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
@@ -320,8 +330,7 @@ export function createApp(opts: AppOptions): App {
             // Scripts: only tags carrying this response's nonce (plus the payment provider's checkout, loaded on demand).
             // No inline event handlers, no plugins, no <base> rewriting.
             'Content-Security-Policy': `frame-ancestors 'self'; script-src 'nonce-${nonce}' https://checkout.razorpay.com; object-src 'none'; base-uri 'none'`,
-        });
-        res.end(html);
+        }, html);
     }
 
     /** Finish a browser sign-in through a provider: start the session (cookie) and go to the app. */

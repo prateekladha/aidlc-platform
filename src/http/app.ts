@@ -348,6 +348,9 @@ export function createApp(opts: AppOptions): App {
                 .replace('<title>Sliploop · workspace</title>', `<title>${escH(wiTitle || VIEW_TITLES[v])} · Sliploop</title>`);
             if (v === 'console' && init.work) html = html.replace('<div id="c-empty">', '<div id="c-empty" hidden>').replace('<div id="c-live" hidden>', '<div id="c-live">').replace('<h2 id="c-title">Work item</h2>', `<h2 id="c-title">${escH(wiTitle)}</h2>`);
         }
+        // The breadcrumb's first item is the workspace: painted by the server so it never flashes "workspace".
+        const wsName = name === 'app' ? String((boot as any)?.tenant?.name || '') : '';
+        if (wsName) html = html.replace('<span class="bcws">workspace</span>', `<span class="bcws">${wsName.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))}</span>`);
         html = html
             .replace('</head>', `${globalFix}${formsJs}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
             .replace('</body>', `${watcher}</body>`);
@@ -1950,7 +1953,7 @@ export function createApp(opts: AppOptions): App {
                 return send(res, 200, { ok: true, prd: next.prd });
             }
             // Stop the step that is running · close the work item · reopen it.
-            if (m === 'POST' && sub === 'work-items' && seg[4] && ['stop', 'close', 'reopen', 'restart'].includes(seg[5] || '')) {
+            if (m === 'POST' && sub === 'work-items' && seg[4] && ['stop', 'close', 'reopen', 'restart', 'resume-gate'].includes(seg[5] || '')) {
                 const wid = seg[4], verb = seg[5]!, wi = await ctx.getWorkItem(wid);
                 if (!wi) return send(res, 404, { error: 'work item not found' });
                 const sub0 = await submitterOf(tid, wi), mayControl = ['owner', 'admin', 'manager'].includes(claims.role) || sub0 === auth.user.id || sub0 === auth.user.email;
@@ -1965,6 +1968,18 @@ export function createApp(opts: AppOptions): App {
                     await runStep(tid, wid);
                     await audit(tid, auth.user, 'workitem.restarted', wid, { title: wi.title });
                     return send(res, 202, { ok: true });
+                }
+                // Back to the review that was open before a failed attempt (see resumableGate): the gate is put back exactly as
+                // it was recorded; nobody's decision is made here — the review is simply open again.
+                if (verb === 'resume-gate') {
+                    if ((await store.docGet<WiMeta>(tid, META_DOC, wid))?.closed) return send(res, 409, { error: 'this work item is closed — reopen it first' });
+                    if (running.length) return send(res, 409, { error: 'a step is already running for this work item' });
+                    const runsAsc = (await ctx.listRuns()).filter((r) => r.workItemId === wid).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+                    const gate = await resumableGate(tid, runsAsc, await store.docGet<any>(tid, ENGINE_DOC, wid));
+                    if (!gate) return send(res, 409, { error: 'this work item cannot go back to its review: something changed after it opened — re-run the stage instead' });
+                    await docMutate<any>(store, tid, ENGINE_DOC, wid, (cur) => (cur ? { ...cur, gate, status: { ...(cur.status || {}), stage: gate.stage, state: 'awaiting_gate' } } : undefined));
+                    await audit(tid, auth.user, 'workitem.review_reopened', wid, { title: wi.title, stage: gate.stage, name: String(gate.kind) });
+                    return send(res, 200, { ok: true, gate: { kind: gate.kind, stage: gate.stage } });
                 }
                 if (verb === 'reopen') {
                     const meta = (await store.docGet<WiMeta>(tid, META_DOC, wid)) || { source: 'web' };
@@ -2593,6 +2608,23 @@ export function createApp(opts: AppOptions): App {
                 updatedAt: meta?.lastActionAt && (!mine[0] || meta.lastActionAt > mine[0].updatedAt) ? meta.lastActionAt : (mine[0]?.updatedAt || wi.createdAt), updatedBy: meta?.lastActionBy || null, createdByName: await nameOf(tid, wi.createdBy) };
         });
     }
+    /** A work item that stopped after a review had opened (say, a fix attempt cut off by a restart) can go back to that
+     *  review — but only when nothing changed since: every attempt after it failed without finishing a single stage, so
+     *  the pull request and the saved work are exactly as they were when the review opened. Returns that review as it was
+     *  recorded (the gate_open event), or null. */
+    async function resumableGate(tid: string, runsAsc: Array<{ id: string; state: string }>, engine: any): Promise<any | null> {
+        if (!engine || String(engine.status?.state || '') === 'awaiting_gate') return null;
+        if (runsAsc.some((r) => r.state === 'running' || r.state === 'queued')) return null;
+        const ctx = ctxFor(tid);
+        let k = -1; for (let i = runsAsc.length - 1; i >= 0; i--) if (runsAsc[i].state === 'awaiting_gate') { k = i; break; }
+        if (k < 0 || k === runsAsc.length - 1) return null;
+        for (const r of runsAsc.slice(k + 1)) {
+            if (r.state !== 'failed') return null;
+            if ((await ctx.listEvents(r.id)).some((e) => e.type === 'stage_done' || e.type === 'gate_open')) return null;   // it finished something: not "as it was"
+        }
+        const opened = (await ctx.listEvents(runsAsc[k].id)).filter((e) => e.type === 'gate_open' && (e.payload as any)?.gate?.kind).pop();
+        return opened ? (opened.payload as any).gate : null;
+    }
     async function workItemView(tid: string, actor: { id: string; role: string }, wid: string) {
         const ctx = ctxFor(tid);
         const wi = await ctx.getWorkItem(wid);
@@ -2619,6 +2651,7 @@ export function createApp(opts: AppOptions): App {
             approvals: engine?.gate && gov.approvalsRequired > 1 && rule?.restricted
                 ? { need: gov.approvalsRequired, have: (await store.docGet<{ approvers: string[] }>(tid, APPROVALS_DOC, approvalKey(wi.id, engine.gate)))?.approvers || [] } : null,
             memoryUsed: await memoryUsedBy(tid, wi.id, actor as { id: string; role: string; email?: string }),
+            resumeGate: sum.status === 'failed' ? await resumableGate(tid, mine, engine).then((g) => (g ? { kind: g.kind, stage: g.stage } : null)).catch(() => null) : null,
             knowledgeUsed: await store.docGet<{ files: string[]; tokens: number; at: string }>(tid, KNOWLEDGE_USED_DOC, wi.id),
         };
     }

@@ -1107,6 +1107,36 @@ it('knowledge ranking: a single short file with vectors is still given when it m
     assert.deepStrictEqual(miss.files, [], 'unrelated: not given');
 });
 
+it('stopped after a review opened: back to that review only if nothing changed since; otherwise refused', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Resume'); const repo = await connectTokenRepo(h, w, 'acme/resume');
+    const T = `/v1/tenants/${w.tid}`;
+    const { TenantContext } = await import('../tenancy/context'); const tctx = new TenantContext(h.store, w.tid);
+    const toPrGate = async () => { const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test'); await settled(h, w, wid); const v = await act(h, w, wid, 'gate', { decision: 'approve' }); assert.strictEqual(v.gate.kind, 'pr_approval'); return wid; };
+    // A later attempt that stops before finishing anything (as a restart does): engine left mid-stage, run failed.
+    const fail = async (wid: string, finished: boolean) => {
+        const run = await tctx.createRun({ workItemId: wid, state: 'running', costTokens: 0, action: 'revise' });
+        await tctx.appendEvent({ runId: run.id, seq: 0, ts: new Date().toISOString(), type: 'stage_start', payload: { stage: 'fix' } });
+        if (finished) await tctx.appendEvent({ runId: run.id, seq: 1, ts: new Date().toISOString(), type: 'stage_done', payload: { stage: 'fix' } });
+        await tctx.appendEvent({ runId: run.id, seq: 2, ts: new Date().toISOString(), type: 'run.error', payload: { error: 'this run was interrupted by a platform restart — submit it again' } });
+        await tctx.updateRun(run.id, { state: 'failed' });
+        const eng = await h.store.docGet<any>(w.tid, 'engine', wid); await h.store.docPut(w.tid, 'engine', wid, { ...eng, gate: null, status: { stage: 'fix', state: 'running' } });
+    };
+    const view = async (wid: string) => (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json;
+    const a = await toPrGate(); await fail(a, false);
+    let v = await view(a);
+    assert.strictEqual(v.status, 'failed'); assert.deepStrictEqual(v.resumeGate, { kind: 'pr_approval', stage: 'deploy' });
+    const r = await call(h.base, 'POST', `${T}/work-items/${a}/resume-gate`, { token: w.token, body: {} });
+    assert.strictEqual(r.status, 200, r.text);
+    v = await view(a);
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'pr_approval'); assert.match(v.prUrl, /\/pull\/1$/);
+    v = await act(h, w, a, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'merge_confirmation', 'approving the reopened review carries on exactly as before');
+    // An attempt that FINISHED a stage changed the work: going back is refused (re-run instead).
+    const b = await toPrGate(); await fail(b, true);
+    assert.strictEqual((await view(b)).resumeGate, null);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${b}/resume-gate`, { token: w.token, body: {} })).status, 409);
+});
+
 it('gates: the pipeline HOLDS at each human gate and resumes in a fresh sandbox when someone decides', async () => {
     const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
     const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');

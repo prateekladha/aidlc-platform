@@ -1188,6 +1188,15 @@ pre.out.code{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-ra
 .sktile{height:86px;border-radius:12px}
 #c-title.skt{color:transparent;background:var(--surface-2);border-radius:7px;min-width:220px;display:inline-block;position:relative;overflow:hidden}
 #c-title.skt::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--sk-hi),transparent);animation:skmove 1.25s ease-in-out infinite}
+.crumb{font-size:11.5px;color:var(--faint);min-width:0}
+.bc{list-style:none;margin:0;padding:0;display:flex;align-items:center;gap:2px;min-width:0;flex-wrap:nowrap;overflow:hidden}
+.bc li{display:inline-flex;align-items:center;min-width:0;white-space:nowrap}
+.bc li+li::before{content:'›';margin:0 6px;color:var(--faint);flex:none}
+.bc li:not(:last-child){flex:0 1 auto}.bc li:last-child{flex:0 1 auto;min-width:0}
+.bc a,.bc button{all:unset;cursor:pointer;color:var(--muted);overflow:hidden;text-overflow:ellipsis;max-width:240px}
+.bc a:hover,.bc button:hover{color:var(--fg);text-decoration:underline}.bc a:focus-visible,.bc button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+.bc [aria-current]{color:var(--fg);font-weight:600;overflow:hidden;text-overflow:ellipsis;max-width:320px}
+@media(max-width:640px){.bc li:not(:first-child):not(:last-child):not(:nth-last-child(2)){display:none}.bc a,.bc button{max-width:120px}.bc [aria-current]{max-width:150px}}
 .lbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}.lbar .lsearch{flex:1 1 240px;max-width:420px}.lbar .pills{margin:0}
 .lpager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px;font-size:12.5px;color:var(--muted)}
 .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none}.prlink:hover{text-decoration:underline}
@@ -1507,7 +1516,7 @@ body.noscroll{overflow:hidden}
     <header class="topbar" style="display:flex;align-items:center;gap:12px;padding:13px 22px">
       <button class="menubtn" id="menuBtn" aria-label="Minimise or expand the navigation" title="Minimise or expand the navigation">☰</button>
       <button class="backbtn" id="backBtn" hidden title="Back" aria-label="Back">←</button>
-      <div class="tt"><div class="crumb" id="crumb" style="font-size:11.5px;color:var(--faint)">workspace</div><h1 id="ptitle" style="font-size:18px">Tasks</h1></div>
+      <div class="tt"><nav class="crumb" id="crumb" aria-label="Breadcrumb"><ol class="bc"><li><span class="bcws">workspace</span></li></ol></nav><h1 id="ptitle" style="font-size:18px">Tasks</h1></div>
       <div class="spacer" style="flex:1"></div>
       <button class="menubtn" id="themeBtn" style="display:inline-flex" aria-label="Theme" title="Theme: system">◐</button>
       <button class="btn pri sm" id="newWorkBtn">+ New work</button>
@@ -2250,12 +2259,40 @@ function backFor(view,path){
   return BACK_TO[view]||null;
 }
 var BACK_STACK=0;
+// ---- breadcrumbs: one trail for every screen, built from where you are (never set by hand per page) ----
+var STAB_LABEL={}; var PRD_TITLE='', AF_TITLE='';
+function refreshCrumbs(){
+  var trail=[{t:S.ws||'Workspace',ws:true}], v=VIEW;
+  var sec=function(t,view,extra){ trail.push({t:t,go:function(){ if(extra) extra(); go(view); }}); };
+  if(v==='tasks') sec('Tasks','tasks');
+  else if(v==='new'){ sec('Tasks','tasks'); trail.push({t:'New work'}); }
+  else if(v==='product') trail.push({t:'New product'});
+  else if(v==='onboard') trail.push({t:'Get started'});
+  else if(v==='analytics') sec('Analytics','analytics');
+  else if(v==='settings'){ sec('Settings','settings',function(){ STAB='workspace'; }); var tl=(STABS.filter(function(x){return x[0]===STAB})[0]||[])[1]; if(tl) trail.push({t:tl}); }
+  else if(v==='prd'){ sec('PRD studio','prd',function(){ PRD_SEL=null; }); if(PRD_SEL&&PRD_TITLE) trail.push({t:PRD_TITLE}); }
+  else if(v==='autofix'){ sec('Auto-fix','autofix'); if(AF_SEL&&AF_TITLE) trail.push({t:AF_TITLE}); }
+  else if(v==='console'){
+    sec('Run console','console',function(){ if(typeof closeWork==='function'&&C) closeWork(); C=null; });
+    if(C&&C.wid){ var title=(C.view&&C.view.workItem&&C.view.workItem.title)||$('c-title').textContent||'Work item'; trail.push({t:title,go:C.sel?function(){ if(C&&C.view){ selectStage(C.view.stage||'triage'); } }:null});
+      if(C.sel&&C.view) trail.push({t:sl(C.sel)+' stage'}); }
+  }
+  // The last item is where you are (not a link); a section that is also the last item is plain text too.
+  var last=trail.length-1;
+  $('crumb').querySelector('ol').innerHTML=trail.map(function(c,i){
+    if(c.ws) return '<li><button type="button" class="bcws" data-bc="ws" title="Switch workspace" aria-haspopup="menu">'+esc(c.t)+'</button></li>';
+    if(i===last||!c.go) return '<li><span'+(i===last?' aria-current="page"':'')+' title="'+esc(c.t)+'">'+esc(c.t)+'</span></li>';
+    return '<li><button type="button" data-bc="'+i+'" title="'+esc(c.t)+'">'+esc(c.t)+'</button></li>';
+  }).join('');
+  $('crumb').querySelectorAll('[data-bc]').forEach(function(b){ var k=b.getAttribute('data-bc'); b.onclick=function(e){ if(k==='ws'){ $('wsSwitch').onclick(e); return; } var c=trail[Number(k)]; if(c&&c.go) c.go(); }; });
+}
 function show(view,o){
   o=o||{}; VIEW=view;
   if(view!=='console'&&$('c-actpanel').classList.contains('max')) setMax(false);
   ['onboard','tasks','new','console','settings','prd','autofix','analytics','product'].forEach(function(v){var el=$('v-'+v); if(el) el.hidden = (v!==view);});
   document.querySelectorAll('#nav button').forEach(function(b){b.classList.toggle('on', b.getAttribute('data-view')===view);});
   $('ptitle').textContent=TITLES[view]||'';
+  refreshCrumbs();
   document.title=(o.title||TITLES[view]||'Workspace')+' · Sliploop';
   setUrl(o.path||PATHS[view],o.replace); if(!o.replace) BACK_STACK++;
   var parent=backFor(view,o.path||PATHS[view]), bb=$('backBtn'); bb.hidden=!parent;
@@ -2357,7 +2394,7 @@ $('wsSwitch').onclick=function(e){ e.stopPropagation(); if(!$('wsMenu').hidden){
   m.style.left=(rail?r.right+8:r.left)+'px'; m.style.bottom=(rail?innerHeight-r.bottom:innerHeight-r.top+6)+'px'; m.style.top='auto';
   m.hidden=false; $('wsSwitch').setAttribute('aria-expanded','true'); loadWorkspaces(); };
 $('wsSwitch').onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); $('wsSwitch').onclick(e); } };
-$('crumb').style.cursor='pointer'; $('crumb').title='Switch workspace'; $('crumb').onclick=function(e){ $('wsSwitch').onclick(e); };
+
 document.addEventListener('click',function(e){ if(!$('wsMenu').hidden&&!e.target.closest('#wsMenu')) closeWsMenu(); });
 document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&!$('wsMenu').hidden) closeWsMenu(); });
 document.addEventListener('click',async function(e){
@@ -2380,7 +2417,7 @@ function drawAccountWorkspaces(){
 function applyIdentity(me){
   S.tenant=me.tenant; S.user=me.user; S.session=me.session||null;
   S.tid=me.tenant.id; S.uid=me.user.id; S.role=me.user.role; S.ws=me.tenant.name; S.email=me.user.email;
-  $('crumb').textContent=me.tenant.name; $('wsName').textContent=me.tenant.name; $('wsDot').textContent=(me.tenant.name||'W').charAt(0).toUpperCase(); $('wsRole').textContent=roleName(me.user.role); loadWorkspaces();
+  refreshCrumbs(); $('wsName').textContent=me.tenant.name; $('wsDot').textContent=(me.tenant.name||'W').charAt(0).toUpperCase(); $('wsRole').textContent=roleName(me.user.role); loadWorkspaces();
   $('uemail').textContent=me.user.email; $('uemail').title=me.user.email;
   var nm=String(me.user.name||'').trim(); $('uname').textContent=nm||me.user.email; $('uname').title=nm||me.user.email; $('uemail').hidden=!nm;
   $('urole').textContent=roleName?roleName(me.user.role):me.user.role;
@@ -2430,7 +2467,7 @@ async function saveAct(btn,msgId,fn,okText){
   btn.disabled=false;
 }
 function showStab(t){
-  STAB=t;
+  STAB=t; if(VIEW==='settings') setTimeout(refreshCrumbs,0);
   if(BOOT&&BOOT.platformAdmin&&!STABS.some(function(x){return x[0]==='platform'})) STABS.push(['platform','Platform (operator)']);
   $('settabs').innerHTML=STABS.map(function(x){ return '<button class="pill'+(STAB===x[0]?' on':'')+'" data-stab-btn="'+x[0]+'">'+esc(x[1])+'</button>'; }).join('');
   document.querySelectorAll('#settabs .pill').forEach(function(b){ b.onclick=function(){ showStab(b.getAttribute('data-stab-btn')); }; });
@@ -2814,7 +2851,7 @@ async function loadAudit(more){
   $('au-q').addEventListener('input',re); ['au-action','au-from','au-to'].forEach(function(id){ $(id).addEventListener('change',re); }); $('au-more').onclick=function(){ loadAudit(true); }; })();
 $('s-wssave').onclick=function(){ saveAct($('s-wssave'),'s-wsmsg',async function(){
   var d=await api(T+S.tid+'/workspace',{name:$('s-wsname').value.trim()});
-  S.tenant=d.tenant; S.ws=d.tenant.name; $('crumb').textContent=d.tenant.name;
+  S.tenant=d.tenant; S.ws=d.tenant.name; refreshCrumbs();
 },'Workspace renamed'); };
 $('s-pwsave').onclick=function(){ saveAct($('s-pwsave'),'s-pwmsg',async function(){
   await api('/v1/auth/password',{current:$('s-pwcur').value,next:$('s-pwnew').value});
@@ -2911,7 +2948,7 @@ $('o-go').onclick=async function(){ var btn=$('o-go'); $('o-err').textContent=''
     }
     await api(T+S.tid+'/config',{overrides:{modelProvider:'deepseek',model:$('o-model').value,criticModel:'deepseek-flash',maxConcurrentRuns:1}});
     if($('o-key').value.trim()) await api(T+S.tid+'/secrets',{name:'MODEL_API_KEY',value:$('o-key').value.trim()});
-    var wsName=$('o-ws').value.trim(); if(wsName.length>=2&&wsName!==S.ws){ var wd=await api(T+S.tid+'/workspace',{name:wsName}); S.tenant=wd.tenant; S.ws=wd.tenant.name; $('crumb').textContent=S.ws; }
+    var wsName=$('o-ws').value.trim(); if(wsName.length>=2&&wsName!==S.ws){ var wd=await api(T+S.tid+'/workspace',{name:wsName}); S.tenant=wd.tenant; S.ws=wd.tenant.name; refreshCrumbs(); }
     var prof={firstName:$('o-first').value.trim()};   // fields are sent only if the profile was loaded, or the user typed something
     if(OB_PROF||$('o-last').value.trim()) prof.lastName=$('o-last').value.trim();
     if(OB_PROF||$('o-title').value.trim()) prof.title=$('o-title').value.trim();
@@ -2999,6 +3036,7 @@ async function loadPrd(wid){
     if(!PRD_SEL){ $('pr-doc').innerHTML=''; return; }
     clearTimeout(PRD_T); var wid=PRD_SEL;
     var v=await api(T+S.tid+'/work-items/'+encodeURIComponent(wid)); if(VIEW!=='prd'||PRD_SEL!==wid) return;   // a newer selection won
+    PRD_TITLE=v.workItem.title; refreshCrumbs();
     var e=v.engine||{}, d=e.prd, atGate=v.status==='awaiting_gate'&&v.gate&&v.gate.kind==='prd_approval', cov=e.coverage&&e.coverage.prd, q=e.quality&&e.quality.prd;
     var gov=(await api(T+S.tid+'/governance')).governance, cfg=(await api(T+S.tid+'/config')).config||{}, sm=(cfg.stageModels||{}).prd; if(PRD_SEL!==wid) return;
     if(!d){ $('pr-doc').innerHTML='<div class="card"><div class="section-h"><h2>'+esc(v.workItem.title)+'</h2></div><p class="lead" style="font-size:13px">'+(v.status==='running'||v.status==='queued'?'The PRD agent is working on this — it will appear here when it reaches the gate.':v.status==='awaiting_input'?'The PRD agent has questions for you before it can write the PRD — answer them in the run console.':v.status==='failed'?'The PRD stage failed before it produced a PRD — see why, and re-run it, in the run console.':v.status==='closed'?'This work item was closed before a PRD was written.':(v.path||[]).indexOf('prd')<0?'This work item has no PRD — it was small enough to go straight to a fix.':'No PRD yet.')+'</p><div class="actions"><button class="btn" id="pr-open">Open in the run console</button></div></div>'; $('pr-open').onclick=function(){ openWork(wid); }; if(v.status==='running'||v.status==='queued'){ clearTimeout(PRD_T); PRD_T=setTimeout(function(){ if(VIEW==='prd') loadPrd(); },3000); } return; }
@@ -3042,7 +3080,7 @@ async function loadAutofix(){
     listRows('af-list',items,AF_SEL,'<div style="padding:26px 18px;text-align:center;color:var(--muted)">Nothing has needed fixing yet. When a build fails or your monitoring reports a signal, the fix appears here.</div>',function(id){ AF_SEL=id; loadAutofix(); });
     if(!AF_SEL||!items.some(function(w){return w.id===AF_SEL})){ $('af-doc').innerHTML=''; return; }
     clearTimeout(AF_T); var wid=AF_SEL;
-    var v=await api(T+S.tid+'/work-items/'+encodeURIComponent(wid)); if(VIEW!=='autofix'||AF_SEL!==wid) return;
+    var v=await api(T+S.tid+'/work-items/'+encodeURIComponent(wid)); if(VIEW!=='autofix'||AF_SEL!==wid) return; AF_TITLE=v.workItem.title; refreshCrumbs();
     var e=v.engine||{}, sg=(v.meta&&v.meta.signal)||{}, dev=e.dev||{}, tests=e.tests||{}, pr=prOf(v.prUrl), files=dev.filesTouched||[];
     var green=tests.verdict==='green'||(tests.functional&&tests.functional.failed===0&&tests.functional.passed>0);
     var link=sg.link&&/^https:\/\//.test(sg.link)?sg.link:null;
@@ -3436,7 +3474,7 @@ function artLine(s){
 }
 
 // ── rendering ──
-function renderAll(withTab){ renderHeader(); renderRail(); renderDag(); renderRight(); renderTabbar(); if(withTab||C.tab!=='logs') renderTab(); else appendLogs(); }
+function renderAll(withTab){ refreshCrumbs(); renderHeader(); renderRail(); renderDag(); renderRight(); renderTabbar(); if(withTab||C.tab!=='logs') renderTab(); else appendLogs(); }
 function renderHeader(){
   var v=C.view, wi=v.workItem, e=v.engine||{};
   $('c-title').textContent=wi.title||wi.rawRequest.slice(0,80); $('c-title').title=$('c-title').textContent; document.title=$('c-title').textContent+' · Sliploop';
@@ -3486,7 +3524,7 @@ function renderRail(){
   }).join('');
   document.querySelectorAll('#c-rail .railitem').forEach(function(el){ el.onclick=function(){ selectStage(el.getAttribute('data-stage')); }; el.onkeydown=function(ev){ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); el.onclick(); } }; });
 }
-function selectStage(s){ if(!C) return; C.sel=s; C.follow=(s===C.view.stage); renderRail(); renderDag(); renderRight(); renderTabbar(); renderTab(); }
+function selectStage(s){ if(!C) return; C.sel=s; C.follow=(s===C.view.stage); refreshCrumbs(); renderRail(); renderDag(); renderRight(); renderTabbar(); renderTab(); }
 function renderDag(){
   var v=C.view, e=v.engine||{}, t=timings();
   document.querySelectorAll('#c-pipetoggle .seg').forEach(function(b){ b.classList.toggle('on',b.getAttribute('data-pipe')===C.pipe); });
@@ -3832,6 +3870,9 @@ function renderRight(){
     h='<div class="gatebox bad"><div class="gh"><b>Stopped at '+esc(sl(v.stage||'triage'))+'</b></div>'+(lastErr?'<p class="gp mono" style="overflow-wrap:anywhere">'+esc(lastErr.slice(0,400))+'</p>':'')
       // A step that stopped (for instance a CI fix cut off by a restart) still has its pull request: its CI choices stay here.
       +(v.ci&&v.ci.state==='failing'?ciHtml(v.ci,!!v.canControl,v.meta&&v.meta.ciFollowup):'')
+      // The pull request still exists: it can always be read, and — when nothing changed since its review opened — that review can be reopened.
+      +(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a>':'')
+      +(v.resumeGate&&v.canControl?'<p class="gp dim" style="margin-top:0">The last attempt stopped before finishing anything, so '+esc(gateLabel(v.resumeGate.kind))+' is exactly as it was. Go back to it to approve, request changes or reject.</p><div class="actions"><button class="btn pri sm" id="g-resume">↩ Back to '+esc(gateLabel(v.resumeGate.kind))+'</button></div>':'')
       +(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':(v.canControl?'<div class="actions"><button class="btn sm" id="g-restart">↻ Start again</button></div>':'<p class="gp">It stopped before saving any progress — whoever started it can start it again.</p>'))+'<div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='done'){
     h='<div class="gatebox ok"><div class="gh"><b>Shipped</b></div><p class="gp">Merged — confirmed by '+esc(who(e.deploy&&e.deploy.mergedBy)||'a human')+'.</p>'+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener">Open the pull request ↗</a>':'')+'</div>';
@@ -3844,6 +3885,7 @@ function renderRight(){
   on('g-approve',function(b){ act('gate',{decision:'approve'},b,'g-err'); });
   on('g-cifix',function(b){ act('ci-fix',{},b,'g-err'); });
   on('g-restart',function(b){ act('restart',{},b,'g-err'); });
+  on('g-resume',async function(b){ b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/resume-gate',{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(true); } }catch(e){ b.disabled=false; setMsg('g-err',e.message,false); } });
   on('g-cifollow',async function(b){ b.disabled=true; try{ var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/ci-followup',{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(false); } setMsg('g-err',(r.existing?'Already opened: ':'Opened ')+'a work item to fix those tests.',true); }catch(e){ b.disabled=false; setMsg('g-err',e.message,false); } });
   on('g-reject',function(b){ act('gate',{decision:'reject',note:$('c-msg').value.trim()||undefined},b,'g-err'); });
   on('g-changes',function(b){ var txt=$('c-msg').value.trim(); if(!txt){ $('c-msg').focus(); setMsg('g-err','Write what should change in the message box below, then press Request changes',false); return; } act('message',{text:txt,attachmentIds:CFILES.ids()},b,'g-err').then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); });

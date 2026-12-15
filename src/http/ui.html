@@ -1323,6 +1323,17 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
 .turn{border:1px solid var(--border);border-radius:9px;padding:9px 11px;margin-bottom:8px}
 .turn .th{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:4px}.turn .tx{font-size:12.5px;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
 .turn .tcs{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+/* Nothing inside a tab may be wider than the tab: long names, paths and output lines wrap or scroll inside their own box. */
+#c-tabpane{min-width:0;overflow-wrap:anywhere}
+#c-tabpane .chip{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+#c-tabpane pre{max-width:100%;box-sizing:border-box}
+#c-tabpane .turn,#c-tabpane .tstep{min-width:0;max-width:100%}
+.prose{font-size:13px;line-height:1.6;color:var(--fg);margin:2px 0 12px}.prose p{margin:0 0 8px}.prose ol{margin:0 0 8px;padding-left:20px}.prose li{margin:0 0 6px}.prose code{font-family:var(--font-m);font-size:11.5px;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:0 4px}
+.trun{border:1px solid var(--border);border-radius:8px;padding:7px 10px;margin-bottom:6px;font-size:12px}.trun summary{cursor:pointer;overflow-wrap:anywhere}.trun summary code{font-family:var(--font-m);font-size:11.5px}.trun[open] summary{margin-bottom:6px}.trun .okc{color:var(--good);font-weight:700}.trun .bad{color:var(--crit);font-weight:700}.trun pre.out{margin-top:6px}
+.tstep{margin:4px 0 10px 12px;font-size:12px;color:var(--muted)}.tstep .tlab{margin-bottom:4px}.tstep .tlab b{color:var(--fg);font-weight:600}.tstep.bad .tlab b{color:var(--crit)}.tstep .bad{color:var(--crit);font-weight:600}
+.targs{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;margin-top:4px;overflow-wrap:anywhere}.targs b{font-weight:600;color:var(--faint)}
+#c-tabpane pre.out.cmd{background:var(--surface-3,var(--surface-2));white-space:pre-wrap;overflow-wrap:anywhere;max-height:none}
+#c-tabpane pre.out.res{white-space:pre-wrap;overflow-wrap:anywhere}
 .tool{font-size:12px;color:var(--muted);padding:3px 2px 3px 12px;overflow-wrap:anywhere}.tool.bad{color:var(--crit)}.tool code{font-family:var(--font-m);font-size:11px;color:var(--faint)}
 /* right panel */
 .gatebox{border:1px solid var(--warn);background:var(--warn-weak);border-radius:11px;padding:12px 13px;margin-bottom:14px}
@@ -1351,6 +1362,9 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
 .panel.max{position:fixed;inset:0;z-index:80;border-radius:0;border:0;margin:0;display:flex;flex-direction:column;max-width:none!important}
 .panel.max>.pb{flex:1;min-height:0;display:flex;flex-direction:column}
 .panel.max .feed{max-height:none;flex:1;min-height:0}
+.panel.max>.tabbar,.panel.max>.tabhead{flex:none}
+.panel.max>.tabpane{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.panel.max #c-tabpane pre.out{max-height:60vh}
 .panel.max .feed pre.out{max-height:60vh}
 body.noscroll{overflow:hidden}
 @media(max-width:1180px){
@@ -2959,7 +2973,11 @@ function bindOverview(){
 function testsHtml(e){
   var t=e.tests; if(!t) return '<div class="empty">Testing has not run yet.</div>';
   var h='<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="chip '+(t.verdict==='green'?'good':'crit')+'">'+(t.verdict==='green'?'passed':'failed')+'</span><span class="mono" style="font-size:12px">'+t.functional.passed+' passed · '+t.functional.failed+' failed'+(t.attempts>1?' · attempt '+t.attempts:'')+'</span></div>';
-  if(t.functional.details) h+='<pre class="out" style="white-space:pre-wrap">'+esc(t.functional.details)+'</pre>';
+  if(t.functional.details) h+=proseHtml(t.functional.details);
+  // What was actually run, and what it printed — the evidence behind that summary.
+  var fromT=-1; C.events.forEach(function(x,i){ if(x.type==='stage_start'&&x.payload&&x.payload.stage==='testing') fromT=i; });
+  if(fromT>=0){ var runs=C.events.slice(fromT).filter(function(x){ return x.type==='obs.sandbox.output'&&x._stage==='testing'; }).map(function(x){ return (x.payload||{}).payload||{}; }).filter(function(o){ return o.cmd&&!/^\s*(cat|ls|head|sed -n|grep|find|wc)\b/.test(cleanCmd(o.cmd)); });
+    if(runs.length) h+='<div class="dlabel">Commands run</div>'+runs.slice(-12).map(function(o){ var code=Number(o.exitCode)||0; return '<details class="trun"'+(code!==0?' open':'')+'><summary><span class="'+(code===0?'okc':'bad')+'">'+(code===0?'✓':'✗ exit '+code)+'</span> <code>'+esc(shortCmd(o.cmd))+'</code></summary><pre class="out cmd">'+esc(cleanCmd(o.cmd))+'</pre>'+resultHtml(null,o)+'</details>'; }).join(''); }
   var lh=t.lighthouse||{}, keys=Object.keys(lh); if(keys.length) h+='<div class="dlabel">Lighthouse</div>'+keys.map(function(k){ return kv(k,'perf '+lh[k].performance+' · a11y '+lh[k].accessibility+' · best practices '+lh[k].bestPractices); }).join('');
   if(t.visual&&t.visual.regressions) h+=kv('Visual regressions',esc(String(t.visual.regressions)));
   // The browser session: what was opened, what it looked like, and what the page's own checks found.
@@ -3002,12 +3020,56 @@ function costHtml(e){
   if(e.budget&&e.budget.ceilingTokens) h+=kv('Budget ceiling','<span class="mono">'+Number(e.budget.spentTokens||0).toLocaleString()+' / '+Number(e.budget.ceilingTokens).toLocaleString()+'</span>');
   return h;
 }
+// Tool arguments and results arrive as (possibly truncated) JSON text. Show them as a person would read them.
+function looseJson(t){ t=String(t==null?'':t); try{ return JSON.parse(t); }catch(_){ return null; } }
+function unescapeJson(t){ return String(t||'').replace(/\\n/g,'\n').replace(/\\t/g,'  ').replace(/\\"/g,'"').replace(/\\\\/g,'\\'); }
+function argsHtml(name,raw){
+  var o=looseJson(raw);
+  if(o&&typeof o==='object'){
+    var cmd=o.cmd||o.command, rest=Object.keys(o).filter(function(k){ return k!=='cmd'&&k!=='command'&&k!=='sandboxId'&&k!=='content'; });
+    var h=cmd?'<pre class="out cmd">'+esc(cleanCmd(cmd))+'</pre>':'';
+    if(rest.length) h+='<div class="targs">'+rest.map(function(k){ var v=o[k]; v=typeof v==='string'?v:JSON.stringify(v); return '<span><b>'+esc(k)+'</b> '+esc(String(v).slice(0,200))+'</span>'; }).join('')+'</div>';
+    if(o.content!=null) h+='<div class="dnote">'+Number(String(o.content).length).toLocaleString()+' characters of file content</div>';
+    return h||'<div class="dnote">no arguments</div>';
+  }
+  var t=String(raw||''); if(!t) return '';
+  var m=/"cmd"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t);   // cut off mid-way: still show the command
+  return m?'<pre class="out cmd">'+esc(cleanCmd(unescapeJson(m[1])))+(t.length>=290?'…':'')+'</pre>':'<pre class="out">'+esc(unescapeJson(t))+'</pre>';
+}
+function resultHtml(raw,out){
+  if(out){ var text=String(out.chunk||''); return '<pre class="out res">'+(text.trim()?esc((out.truncated?'… (earlier output trimmed)\n':'')+text):'(no output)')+'</pre>'; }
+  var o=looseJson(raw);
+  if(o&&typeof o==='object'){
+    if(o.stdout!=null||o.stderr!=null){ var t=String(o.stdout||'')+(o.stderr?'\n'+o.stderr:''); return '<pre class="out res">'+(t.trim()?esc(t):'(no output)')+'</pre>'; }
+    return '<pre class="out res">'+esc(JSON.stringify(o,null,2).slice(0,4000))+'</pre>';
+  }
+  var t=String(raw||''); if(!t.trim()) return '';
+  var m=/"stdout"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t);
+  return '<pre class="out res">'+esc(unescapeJson(m?m[1]:t))+(t.length>=290?'\n… (shortened)':'')+'</pre>';
+}
+// A model's prose summary: paragraphs, "(1) … (2) …" as a list, `code` as code — in the reading font, not monospace.
+function proseHtml(t){
+  t=String(t||'').trim(); if(!t) return '';
+  var inline=function(x){ return esc(x).replace(/`([^`]{1,200})`/g,'<code>$1</code>'); };
+  var parts=t.split(/\s*\((\d{1,2})\)\s+/);
+  if(parts.length>=5){ var lead=parts[0].trim(), items=[]; for(var i=1;i+1<parts.length;i+=2) items.push(parts[i+1].trim());
+    return '<div class="prose">'+(lead?'<p>'+inline(lead)+'</p>':'')+'<ol>'+items.map(function(x){ return '<li>'+inline(x)+'</li>'; }).join('')+'</ol></div>'; }
+  return '<div class="prose">'+t.split(/\n{2,}/).map(function(p){ return '<p>'+inline(p).replace(/\n/g,'<br>')+'</p>'; }).join('')+'</div>';
+}
 function reasoningHtml(s){
-  return stageEvents(s).filter(function(e){ return e.type==='obs.model.turn'||e.type==='obs.tool.called'||e.type==='obs.tool.result'; }).map(function(e){ var d=(e.payload||{}).payload||{};
-    if(e.type==='obs.model.turn') return '<div class="turn"><div class="th"><b>Model turn '+(Number(d.turn)+1)+'</b><span class="mono dim">'+esc(fmtClock(e.ts))+' · '+Number(d.tokens||0).toLocaleString()+' tok'+(d.latencyMs?' · '+fmtDur(d.latencyMs):'')+'</span></div>'+(d.text?'<div class="tx">'+esc(d.text)+'</div>':'')+((d.toolCalls||[]).length?'<div class="tcs">'+d.toolCalls.map(function(c){return '<span class="mtag">'+esc(c)+'</span>'}).join('')+'</div>':'')+'</div>';
-    if(e.type==='obs.tool.called') return '<div class="tool"><span class="mono">→ '+esc(d.name)+'</span> <code>'+esc(String(d.args||'').slice(0,300))+'</code></div>';
-    return '<div class="tool '+(d.ok===false?'bad':'')+'"><span class="mono">← '+esc(d.name)+'</span> <span class="dim">'+esc(d.decision||'')+(d.durationMs!=null?' · '+d.durationMs+'ms':'')+'</span> '+esc(String(d.summary||'').slice(0,300))+'</div>';
-  }).join('');
+  var all=stageEvents(s), h=[];
+  all.forEach(function(e,i){ var d=(e.payload||{}).payload||{};
+    if(e.type==='obs.model.turn'){ h.push('<div class="turn"><div class="th"><b>Model turn '+(Number(d.turn)+1)+'</b><span class="mono dim">'+esc(fmtClock(e.ts))+' · '+Number(d.tokens||0).toLocaleString()+' tok'+(d.latencyMs?' · '+fmtDur(d.latencyMs):'')+'</span></div>'+(d.text?'<div class="tx">'+esc(d.text)+'</div>':'')+((d.toolCalls||[]).length?'<div class="tcs">'+d.toolCalls.map(function(c){ return '<span class="chip mut">'+esc(c.name||c)+'</span>'; }).join('')+'</div>':'')+'</div>'); return; }
+    if(e.type==='obs.tool.called'){ h.push('<div class="tstep"><div class="tlab">→ <b class="mono">'+esc(d.name)+'</b></div>'+argsHtml(d.name,d.args)+'</div>'); return; }
+    if(e.type==='obs.tool.result'){
+      // The full output of a sandbox command is recorded separately (sandbox.output) — prefer it to the short summary.
+      var out=null; if(d.name==='sandbox.run'){ for(var j=i-1;j>=0&&j>i-40;j--){ var x=all[j]; if(x.type==='obs.sandbox.output'){ out=(x.payload||{}).payload||null; break; } if(x.type==='obs.tool.called') break; } }
+      var code=out?Number(out.exitCode)||0:null, bad=d.ok===false||(code!=null&&code!==0);
+      var head=(d.decision&&d.decision!=='EXECUTE'?esc(d.decision)+' · ':'')+(code!=null?(code===0?'exit 0':'<span class="bad">exit '+code+'</span>'):(d.ok===false?'<span class="bad">failed</span>':'ok'))+(d.durationMs!=null?' · '+esc(fmtDur(d.durationMs)||d.durationMs+'ms'):'');
+      h.push('<div class="tstep'+(bad?' bad':'')+'"><div class="tlab">← <b class="mono">'+esc(d.name)+'</b> <span class="dim">'+head+'</span></div>'+(d.decision==='DENY'?'<div class="dnote">'+esc(d.summary||'')+'</div>':resultHtml(d.summary,out))+'</div>');
+    }
+  });
+  return h.join('')||'<div class="empty">No reasoning recorded for this stage.</div>';
 }
 
 // ── logs (appended incrementally so opened details stay open) ──

@@ -325,7 +325,7 @@ export function createApp(opts: AppOptions): App {
         if (p === '/version') return send(res, 200, { build: UI_BUILD });
         if (m === 'GET' && p === '/favicon.ico') {
             res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' });
-            return void res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#7CF29B"/><text x="16" y="23" font-family="system-ui,sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#06321d">A</text></svg>');
+            return void res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#7CF29B"/><text x="16" y="23" font-family="system-ui,sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#06321d">S</text></svg>');
         }
         // The command-line tool, served by this instance (it is not published to a package registry, so there is
         // no third-party package for anyone to be tricked into running).

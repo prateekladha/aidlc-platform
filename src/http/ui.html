@@ -651,7 +651,7 @@ a{color:inherit;text-decoration:none}
 .persona button.on{background:var(--fg);color:var(--bg);border-color:var(--fg);font-weight:600}
 .footlbl{font-size:10px;letter-spacing:.7px;text-transform:uppercase;color:var(--faint);font-weight:600;padding:2px 2px 0}
 /* user profile block (sidebar) */
-.userprof{display:flex;align-items:center;gap:10px;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2)}
+.userprof{display:flex;align-items:center;gap:10px;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);cursor:pointer}.userprof:hover{border-color:var(--border-strong)}
 .uavatar{width:30px;height:30px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:700;font-size:13px;background:linear-gradient(135deg,var(--accent),#43c96f);color:var(--btn-ink);position:relative;overflow:hidden}
 .uavatar.photo{color:transparent;background-size:cover;background-position:center;background-repeat:no-repeat}
 .umhead .uavatar{cursor:pointer}
@@ -1140,6 +1140,41 @@ a{color:inherit;text-decoration:none}
 .trow .meta{font-family:var(--font-m);font-size:11.5px;color:var(--faint);display:flex;align-items:center;gap:10px;white-space:nowrap}
 .ciline{font-size:12.5px;margin:2px 0 10px;line-height:1.5;overflow-wrap:anywhere}.ciline.bad{color:var(--crit)}.ciline.ok{color:var(--good)}.ciline.run{color:var(--warn)}.ciline.dim{color:var(--faint)}.ciline a{color:inherit;font-weight:600}
 #c-meta .prlink.cibad{color:var(--crit);border-color:var(--crit)}#c-meta .prlink.ciok{color:var(--good)}
+.pickgroup{margin-bottom:18px}.pickgroup .dlabel{margin-bottom:6px}
+.ctl{display:inline-flex;gap:6px;flex-wrap:wrap}.closedbar{margin:8px 0;padding:9px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);font-size:13px;color:var(--muted)}.closedbar .btn{margin-left:8px}
+.codewrap{position:relative;margin-top:8px}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) pre.out.code{background:#0a0c10;border-color:var(--border-strong)}}
+:root[data-theme="dark"] pre.out.code{background:#0a0c10;border-color:var(--border-strong)}
+pre.out.code{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:10px;padding:14px 16px;padding-top:34px;font-family:var(--font-m);font-size:12.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;margin:0!important;max-height:none}
+.cbcopy{all:unset;position:absolute;top:7px;right:8px;font-size:11.5px;font-weight:600;color:#c9d1d9;background:#21262d;border:1px solid #30363d;border-radius:6px;padding:3px 8px;cursor:pointer}
+.cbcopy:hover{background:#30363d}
+.backbtn{all:unset;cursor:pointer;width:32px;height:32px;display:grid;place-items:center;border:1px solid var(--border);border-radius:9px;font-size:16px;color:var(--muted);flex:none;margin-right:4px}.backbtn:hover{color:var(--fg);border-color:var(--border-strong)}.backbtn[hidden]{display:none}
+.prdhead{flex-wrap:wrap;gap:6px}.prdhead h2{min-width:0;overflow-wrap:anywhere}
+@media(max-width:900px){#v-autofix .twocol{display:flex;flex-direction:column}#v-autofix .twocol>div:first-child{display:contents}#v-autofix #af-list{order:1}#v-autofix #af-pager{order:2}#v-autofix #af-doc{order:3}#v-autofix .twocol .card{order:4}#v-autofix #af-bar{order:0}}
+@media(max-width:900px){.navcollapse{display:none}}
+.mmcard{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--surface)}
+.mmtop{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.mmscope{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.mmtext{font-size:13.5px;line-height:1.5;overflow-wrap:anywhere;font-weight:500}.mmcard .rs{display:block;font-size:12px;color:var(--muted);margin-top:4px;line-height:1.5;overflow-wrap:anywhere}.mmhist{margin-top:8px;border-top:1px dashed var(--border);padding-top:6px}
+.memused{display:flex;flex-direction:column;gap:6px;margin-top:6px}.mmused{border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--surface-2)}
+.mmbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center}
+.wsswitch{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);cursor:pointer;margin-bottom:8px;position:relative;min-width:0}
+.wsswitch:hover{background:var(--surface-2)}.wsdot{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-weight:700;font-size:12px;background:var(--accent-weak);color:var(--accent-ink);flex:none}
+.wsname{display:flex;flex-direction:column;min-width:0;flex:1;font-size:12.5px;line-height:1.25}.wsname b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.wsname .dim{font-size:11px}
+.wsbadge{background:var(--warn);color:#1a1200;border-radius:9px;font-size:10.5px;font-weight:700;padding:1px 6px;flex:none}.wscaret{color:var(--faint);font-size:11px}
+.wsmenu{position:fixed;width:280px;max-height:60vh;overflow:auto;background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.25);padding:8px;z-index:60}
+.wsmh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);padding:6px 8px 4px}
+.wsitem{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:9px;width:100%;padding:8px;border-radius:8px;cursor:pointer}.wsitem:hover,.wsitem:focus-visible{background:var(--surface-2)}.wsitem.on{cursor:default;background:var(--accent-weak)}
+.wsit{display:flex;flex-direction:column;min-width:0;flex:1;font-size:13px}.wsit b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wsit .dim{font-size:11.5px}
+.wsinv{padding:8px;border:1px dashed var(--border);border-radius:8px;margin:4px 0;font-size:13px}.wsmsep{border-top:1px solid var(--border);margin:6px 0}
+#wsCreateBox{padding:4px 8px 8px}
+.invitebar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:10px 22px 0;padding:10px 14px;border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:10px;background:var(--surface);font-size:13px}
+#appshell.navhide .wsswitch{justify-content:center;padding:8px 0}#appshell.navhide .wsswitch .wsbadge{position:absolute;top:-4px;right:-4px}
+@media(max-width:900px){.wsmenu{left:12px!important;right:12px;bottom:12px!important;top:auto!important;width:auto}}
+.linkbtn{all:unset;cursor:pointer;font-size:11.5px;color:var(--accent-ink);margin-left:6px}.linkbtn:hover{text-decoration:underline}
+.rembox{margin-top:8px}.attrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.attrow .fchip{max-width:none}.attrow .fchip button{font-weight:600;color:var(--accent-ink)}
+.pdrepos{display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px 0}.pdrepo{font-size:13px;display:inline-flex;gap:6px;align-items:center}
+.lbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}.lbar .lsearch{flex:1 1 240px;max-width:420px}.lbar .pills{margin:0}
+.lpager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px;font-size:12.5px;color:var(--muted)}
 .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none}.prlink:hover{text-decoration:underline}
 #c-meta .prlink{margin-left:6px;padding:2px 8px;border:1px solid var(--border);border-radius:7px;font-size:12px;white-space:nowrap}
 .trow .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none;padding:3px 8px;border:1px solid var(--border);border-radius:7px;font-family:var(--font-b)}
@@ -1361,8 +1396,21 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
 /* desktop: the sidebar can be hidden; the choice is remembered in this browser */
 @media(min-width:901px){
   .menubtn{display:inline-flex}
-  #appshell.navhide{grid-template-columns:1fr}
-  #appshell.navhide>.side{display:none}
+  #menuBtn{display:none!important}
+  .navcollapse{all:unset;cursor:pointer;margin-left:auto;width:26px;height:26px;display:grid;place-items:center;border-radius:7px;color:var(--faint);font-size:15px;flex:none}
+  .navcollapse:hover{background:var(--surface-2);color:var(--fg)}
+  #appshell.navhide .brand{flex-direction:column;gap:8px!important}
+  #appshell.navhide .navcollapse{margin-left:0}
+  /* minimised: an icon rail — every destination stays one click away, labels show on hover */
+  #appshell.navhide{grid-template-columns:64px 1fr}
+  #appshell.navhide .bmeta,#appshell.navhide .nav .lbl,#appshell.navhide .nav .tx,#appshell.navhide .wallet,#appshell.navhide .upmeta,#appshell.navhide #signout .tx{display:none}
+  #appshell.navhide .brand{justify-content:center;padding:16px 0!important}
+  #appshell.navhide .nav{padding:12px 8px!important}
+  #appshell.navhide .nav button{justify-content:center;padding:10px 0}
+  #appshell.navhide .nav .ic{width:auto;font-size:15px}
+  #appshell.navhide .sidefoot{padding:10px 8px}
+  #appshell.navhide .userprof{justify-content:center;padding:6px;border:0;background:none}
+  #appshell.navhide #signout{padding:8px 0}
 }
 /* the Activity panel can take over the whole window */
 .panel.max{position:fixed;inset:0;z-index:80;border-radius:0;border:0;margin:0;display:flex;flex-direction:column;max-width:none!important}
@@ -1416,27 +1464,31 @@ body.noscroll{overflow:hidden}
     <div class="brand" id="brandHome" title="Tasks" style="display:flex;align-items:center;gap:10px;padding:16px 15px;border-bottom:1px solid var(--border);cursor:pointer">
       <div class="logo">S</div>
       <div class="bmeta"><b style="font-family:var(--font-d)">Sliploop</b><div class="sub" style="font-size:11px;color:var(--muted)">autonomous delivery</div></div>
+      <button class="navcollapse" id="navCollapse" title="Minimise the navigation" aria-label="Minimise or expand the navigation">«</button>
     </div>
     <nav class="nav" id="nav" style="display:flex;flex-direction:column;gap:2px;padding:12px 11px">
       <div class="lbl" style="font-size:10.5px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--faint);padding:10px 10px 5px">Workspace</div>
-      <button data-view="tasks" class="on"><span class="ic">▤</span> Tasks</button>
-      <button data-view="console"><span class="ic">◧</span> Run console</button>
-      <button data-view="prd"><span class="ic">✎</span> PRD studio</button>
-      <button data-view="autofix"><span class="ic">⟳</span> Auto-fix</button>
-      <button data-view="analytics"><span class="ic">◍</span> Analytics</button>
-      <button data-view="product"><span class="ic">✦</span> New product</button>
+      <button data-view="tasks" class="on"><span class="ic">▤</span><span class="tx">Tasks</span></button>
+      <button data-view="console"><span class="ic">◧</span><span class="tx">Run console</span></button>
+      <button data-view="prd"><span class="ic">✎</span><span class="tx">PRD studio</span></button>
+      <button data-view="autofix"><span class="ic">⟳</span><span class="tx">Auto-fix</span></button>
+      <button data-view="analytics"><span class="ic">◍</span><span class="tx">Analytics</span></button>
+      <button data-view="product"><span class="ic">✦</span><span class="tx">New product</span></button>
       <div class="lbl" style="font-size:10.5px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--faint);padding:10px 10px 5px">Admin</div>
-      <button data-view="settings"><span class="ic">⚙</span> Settings</button>
+      <button data-view="settings"><span class="ic">⚙</span><span class="tx">Settings</span></button>
     </nav>
     <div class="sidefoot">
+      <div class="wsswitch" id="wsSwitch" role="button" tabindex="0" title="Switch workspace" aria-haspopup="menu"><span class="wsdot" id="wsDot">W</span><span class="tx wsname"><b id="wsName">Workspace</b><span id="wsRole" class="dim"></span></span><span class="wsbadge" id="wsBadge" hidden>0</span><span class="tx wscaret">▾</span></div>
+      <div class="wsmenu" id="wsMenu" role="menu" hidden></div>
       <div class="wallet" id="walletTile" title="Open billing"><div class="top"><span>Credits</span><span id="walletPlan"></span></div><div class="bal mono" id="walletBal">—</div></div>
-      <div class="userprof" id="userprof"><div class="uavatar" id="uav" style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#8ea2ff);display:grid;place-items:center;color:#fff;font-weight:700;flex:none">·</div><div class="upmeta" style="min-width:0"><b id="uemail" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">…</b><span id="urole">owner</span></div></div>
-      <button class="btn block sm" id="signout">Sign out</button>
+      <div class="userprof" id="userprof"><div class="uavatar" id="uav" style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#8ea2ff);display:grid;place-items:center;color:#fff;font-weight:700;flex:none">·</div><div class="upmeta" style="min-width:0"><b id="uname" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">…</b><span id="uemail" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--muted)"></span><span id="urole" style="font-size:11px;color:var(--faint)">owner</span></div></div>
+      <button class="btn block sm" id="signout" title="Sign out"><span class="ic">⎋</span> <span class="tx">Sign out</span></button>
     </div>
   </aside>
   <div class="main">
     <header class="topbar" style="display:flex;align-items:center;gap:12px;padding:13px 22px">
-      <button class="menubtn" id="menuBtn" aria-label="Show or hide the navigation" title="Show or hide the navigation">☰</button>
+      <button class="menubtn" id="menuBtn" aria-label="Minimise or expand the navigation" title="Minimise or expand the navigation">☰</button>
+      <button class="backbtn" id="backBtn" hidden title="Back" aria-label="Back">←</button>
       <div class="tt"><div class="crumb" id="crumb" style="font-size:11.5px;color:var(--faint)">workspace</div><h1 id="ptitle" style="font-size:18px">Tasks</h1></div>
       <div class="spacer" style="flex:1"></div>
       <button class="menubtn" id="themeBtn" style="display:inline-flex" aria-label="Theme" title="Theme: system">◐</button>
@@ -1524,10 +1576,11 @@ body.noscroll{overflow:hidden}
           <div class="card stat"><div class="n mono" id="st-active">0</div><div class="l">Active work items</div></div>
           <div class="card stat"><div class="n mono" style="color:var(--warn)" id="st-gate">0</div><div class="l">Waiting on you</div></div>
           <div class="card stat"><div class="n mono" id="st-done">0</div><div class="l">Shipped</div></div>
-          <div class="card stat" style="min-width:0"><div class="n mono" id="st-repo" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</div><div class="l">Repository</div></div>
+          <div class="card stat"><div class="n mono" style="color:var(--crit)" id="st-failed">0</div><div class="l">Failed</div></div>
         </div>
-        <div class="pills" id="taskFilters"></div>
+        <div id="tq-bar"></div>
         <div class="tasktable" id="tasktable"><div style="padding:30px;text-align:center;color:var(--muted)">Loading…</div></div>
+        <div id="tq-pager"></div>
       </section>
 
       <!-- NEW WORK -->
@@ -1553,10 +1606,13 @@ body.noscroll{overflow:hidden}
 
       <!-- RUN CONSOLE -->
       <section class="screen" id="v-console" hidden>
-        <div id="c-empty" class="card" style="text-align:center;padding:38px 20px">
-          <div style="font-size:15px;font-weight:600;margin-bottom:6px">No work item selected</div>
-          <p class="lead" style="font-size:13px;margin:0 auto 14px">Open a task to see its pipeline, or start new work to watch one live.</p>
-          <button class="btn pri sm" id="emptyNewWork">+ New work</button>
+        <div id="c-empty">
+          <div id="c-pick"></div>
+          <div class="card" id="c-pickempty" style="text-align:center;padding:38px 20px">
+            <div style="font-size:15px;font-weight:600;margin-bottom:6px">No work item selected</div>
+            <p class="lead" style="font-size:13px;margin:0 auto 14px">Open a task to see its pipeline, or start new work to watch one live.</p>
+            <button class="btn pri sm" id="emptyNewWork">+ New work</button>
+          </div>
         </div>
         <div id="c-live" hidden>
           <div class="banner" id="c-turn" hidden></div>
@@ -1567,7 +1623,9 @@ body.noscroll{overflow:hidden}
             </div>
             <span class="mono" id="c-elapsed"></span>
             <span class="chip mut" id="c-state">…</span>
+            <span class="ctl" id="c-ctl"></span>
           </div>
+          <div class="closedbar" id="c-closed" hidden></div>
           <details class="reqbox" id="c-reqbox"><summary>Original request</summary><div id="c-request"></div></details>
           <div class="work">
             <!-- stage rail -->
@@ -1622,7 +1680,7 @@ body.noscroll{overflow:hidden}
               <div class="hint">The pipeline triages the request, drafts the PRD and stops at its gate. Very small fixes skip the PRD and go straight to a fix.</div>
               <div class="setmsg" id="pr-msg"></div>
             </div>
-            <div class="tasktable" id="pr-list"><div style="padding:24px;text-align:center;color:var(--muted)">Loading…</div></div>
+            <div id="pr-bar"></div><div class="tasktable" id="pr-list"><div style="padding:24px;text-align:center;color:var(--muted)">Loading…</div></div><div id="pr-pager"></div>
           </div>
           <div id="pr-doc"></div>
         </div>
@@ -1632,12 +1690,12 @@ body.noscroll{overflow:hidden}
       <section class="screen" id="v-autofix" hidden>
         <div class="hintbar" style="margin-bottom:16px"><span>⟳</span> <span>Maintenance — a failing build or a production signal opened these work items. Each fix goes through the same pipeline and stops at your gate; nothing ships without approval.</span></div>
         <div class="twocol">
-          <div><div class="tasktable" id="af-list"><div style="padding:24px;text-align:center;color:var(--muted)">Loading…</div></div>
+          <div><div id="af-bar"></div><div class="tasktable" id="af-list"><div style="padding:24px;text-align:center;color:var(--muted)">Loading…</div></div><div id="af-pager"></div>
             <div class="card" style="margin-top:14px"><div class="section-h"><h2>Where fixes come from</h2></div>
               <div class="kv"><span class="k">Failing CI on the connected repository</span><b id="af-ci">—</b></div>
               <div class="hint" style="margin-bottom:10px">Switch on in Settings → Governance (needs the GitHub App), or call <code>node sliploop.mjs run --from=ci</code> from a failed job.</div>
               <div class="kv"><span class="k">Signals from your monitoring</span><b>POST /v1/signals</b></div>
-              <pre class="out" id="af-curl" style="white-space:pre-wrap;margin-top:8px"></pre>
+              <pre class="out code" data-copy id="af-curl" style="white-space:pre-wrap;margin-top:8px"></pre>
             </div>
           </div>
           <div id="af-doc"></div>
@@ -1706,10 +1764,22 @@ body.noscroll{overflow:hidden}
           <div class="kv" style="margin-top:10px"><span class="k">All time</span><b class="mono" id="u-all">—</b></div>
         </div>
 <div class="card setcard" data-stab="repositories">
-          <div class="section-h"><h2>Code</h2></div>
-          <div class="kv"><span class="k">Repository</span><b id="s-repo" style="overflow-wrap:anywhere;text-align:right">—</b></div>
-          <div class="kv"><span class="k">GitHub access</span><b id="s-gh" style="text-align:right">—</b></div>
-          <div class="actions"><button class="btn" id="s-reconnect">Change repository</button></div>
+          <div class="section-h"><h2>Repositories</h2><span class="chip mut" id="s-repocount" style="margin-left:auto">—</span></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">Every repository this workspace works on. New work asks which one; each has its own context index and approvers.</p>
+          <div id="s-repolist"></div>
+          <h3 class="seth">Add a repository</h3>
+          <div id="s-repoadd"></div>
+          <div class="setmsg" id="s-repomsg"></div>
+          <div class="actions"><button class="btn" id="s-reconnect">Connect GitHub differently…</button></div>
+          <div hidden><b id="s-repo"></b><b id="s-gh"></b></div>
+        </div>
+
+        <div class="card setcard" data-stab="repositories">
+          <div class="section-h"><h2>Products</h2></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">A product groups the repositories that make it up — say a web app, an API and a mobile app. Memories and knowledge files saved for a product reach work on any of its repositories.</p>
+          <div id="pd-list"></div>
+          <div id="pd-form"></div>
+          <div class="setmsg" id="pd-msg"></div>
         </div>
 
         <div class="card setcard" data-stab="repositories">
@@ -1814,6 +1884,50 @@ body.noscroll{overflow:hidden}
           <div class="setmsg" id="s-rulemsg"></div>
         </div>
 
+        <div class="card setcard" data-stab="memory">
+          <div class="section-h"><h2>Memory</h2><span class="chip mut" id="mm-counts" style="margin-left:auto">—</span></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">What the agents remember from earlier work. Rules bind; memories inform — each stage is given the notes that fit it, within its token budget. Corrections given at a gate are remembered for that work item at once and proposed here for the repository.</p>
+          <div class="lbar" id="mm-bar">
+            <input class="inp" id="mm-q" maxlength="100" placeholder="Search memories…" aria-label="Search memories">
+            <select class="inp" id="mm-status" aria-label="Status" style="flex:0 0 200px"><option value="">Active and proposed</option><option value="proposed">Waiting for approval</option><option value="active">Active</option><option value="retired">Retired</option><option value="stale">Not used for 60 days</option><option value="binned">Bin</option></select>
+            <select class="inp" id="mm-level" aria-label="Level" style="flex:0 0 150px"><option value="">Every level</option><option value="workspace">Workspace</option><option value="group">Group</option><option value="person">Personal</option><option value="product">Product</option><option value="repo">Repository</option><option value="stage">Stage</option><option value="workitem">Work item</option></select>
+          </div>
+          <div class="setmsg" id="mm-undo"></div>
+          <div id="mm-list"></div>
+          <div id="mm-pager"></div>
+          <h3 class="seth">Add a memory</h3>
+          <div class="setrow">
+            <select class="inp" id="mm-newlevel" aria-label="Applies to" style="flex:0 0 170px"><option value="person">Just me (how I like work done)</option><option value="workspace">Whole workspace</option><option value="group">A group</option><option value="product">A product</option><option value="repo">A repository</option><option value="stage">A repository's stage</option></select>
+            <select class="inp" id="mm-newgroup" aria-label="Group" hidden></select>
+            <select class="inp" id="mm-newprod" aria-label="Product" hidden></select>
+            <select class="inp" id="mm-newrepo" aria-label="Repository" hidden></select>
+            <select class="inp" id="mm-newstage" aria-label="Stage" style="flex:0 0 120px" hidden></select>
+            <select class="inp" id="mm-newkind" aria-label="Kind" style="flex:0 0 130px"><option value="convention">Convention</option><option value="fact">Fact</option><option value="decision">Decision</option><option value="lesson">Lesson</option><option value="preference">Preference</option></select>
+          </div>
+          <div class="setrow" style="margin-top:8px"><input class="inp" id="mm-newtext" maxlength="300" placeholder="e.g. Integration tests need `docker compose up db` first"><button class="btn" id="mm-add">Add</button></div>
+          <div class="hint">Owners and admins add memories directly; approvals managers for repositories and stages; anyone else's note waits for approval. Never put a key or password in a memory.</div>
+          <div class="setmsg" id="mm-msg"></div>
+          <h3 class="seth">Budget</h3>
+          <div class="setrow"><input class="inp" id="mm-budget" type="number" min="0" max="8000" step="100" style="flex:0 0 140px" aria-label="Tokens per stage"><span class="hint" style="margin:0">tokens of memory per stage (about 4 characters a token; 0 turns memory off)</span><button class="btn" id="mm-budgetsave">Save</button></div>
+          <div class="setrow" style="margin-top:8px"><input class="inp" id="mm-kbudget" type="number" min="0" max="8000" step="100" style="flex:0 0 140px" aria-label="Knowledge tokens per run"><span class="hint" style="margin:0">tokens of knowledge-file passages per run (0 turns them off)</span></div>
+          <div class="setmsg" id="mm-budgetmsg"></div>
+        </div>
+
+        <div class="card setcard" data-stab="memory">
+          <div class="section-h"><h2>Knowledge files</h2><span class="chip mut" id="kn-counts" style="margin-left:auto">—</span></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">Documents the agents should know — an API spec, a style guide, a glossary. Each run is given the passages closest to its work item, as reference (never as instructions). Text formats: Markdown, plain text, code, JSON, CSV, YAML.</p>
+          <div class="lbar"><select class="inp" id="kn-status" aria-label="Show" style="flex:0 0 200px"><option value="">Active and proposed</option><option value="binned">Bin</option></select></div>
+          <div id="kn-list"></div>
+          <h3 class="seth">Add a file</h3>
+          <div class="setrow">
+            <select class="inp" id="kn-scope" aria-label="Applies to" style="flex:0 0 170px"><option value="workspace">Whole workspace</option><option value="product">A product</option><option value="repo">A repository</option></select>
+            <select class="inp" id="kn-prod" aria-label="Product" hidden></select>
+            <select class="inp" id="kn-repo" aria-label="Repository" hidden></select>
+          </div>
+          <div class="setrow" style="margin-top:8px"><input class="inp" id="kn-file" type="file" accept=".md,.markdown,.txt,.json,.yaml,.yml,.csv,.toml,.xml,.sql,.graphql,.proto,.ts,.js,.py,.go,.rb,.java,.kt,.rs,.sh,text/*"><button class="btn" id="kn-add">Add</button></div>
+          <div class="setmsg" id="kn-msg"></div>
+        </div>
+
         <div class="card setcard" data-stab="schedules">
           <div class="section-h"><h2>Schedules</h2></div>
           <p class="lead" style="font-size:13px;margin-bottom:10px">Run a request on a cadence — a weekly dependency update, a nightly flaky-test sweep. Each run is an ordinary work item and stops at the same gates.</p>
@@ -1835,7 +1949,7 @@ body.noscroll{overflow:hidden}
         <div class="card setcard" data-stab="integrations">
           <div class="section-h"><h2>Slack slash command</h2></div>
           <p class="lead" style="font-size:13px;margin-bottom:10px">Start a run from Slack with <code>/sliploop Add a health endpoint…</code>, or check one with <code>/sliploop status wi_…</code>.</p>
-          <div class="kv"><span class="k">Request URL for the command</span></div><pre class="out" id="s-slackurl" style="white-space:pre-wrap;user-select:all"></pre>
+          <div class="kv"><span class="k">Request URL for the command</span></div><pre class="out code" data-copy id="s-slackurl" style="white-space:pre-wrap;user-select:all"></pre>
           <div class="kv" style="margin-top:8px"><span class="k">Signing secret</span><b id="s-slackstate">—</b></div>
           <div class="setrow"><input class="inp" id="s-slacksecret" type="password" placeholder="From your Slack app → Basic Information → App Credentials" autocomplete="off"><button class="btn" id="s-slacksave">Save</button></div>
           <div class="setmsg" id="s-slackmsg"></div>
@@ -1845,7 +1959,7 @@ body.noscroll{overflow:hidden}
           <p class="lead" style="font-size:13px;margin-bottom:10px">In Slack (<code>/sliploop …</code>) or Teams (<code>@Sliploop …</code>): describe work to start it, or send <code>status wi_…</code>, <code>approve wi_…</code>, <code>reject wi_… why</code>. To decide a gate from chat, each person sends <code>link</code> once and opens the URL while signed in — after that their chat identity acts with exactly their Sliploop role, and every decision is on the audit log under their name.</p>
           <h3 class="seth">Microsoft Teams</h3>
           <div class="hint" style="margin-top:0">In a team: Manage team → Apps → Create an outgoing webhook, name it Sliploop, and use this callback URL. Teams then shows a security token — paste it here.</div>
-          <pre class="out" id="s-teamsurl" style="white-space:pre-wrap;user-select:all"></pre>
+          <pre class="out code" data-copy id="s-teamsurl" style="white-space:pre-wrap;user-select:all"></pre>
           <div class="kv" style="margin-top:8px"><span class="k">Security token</span><b id="s-teamsstate">—</b></div>
           <div class="setrow"><input class="inp" id="s-teamssecret" type="password" placeholder="Security token from Teams" autocomplete="off"><button class="btn" id="s-teamssave">Save</button></div>
           <div class="setmsg" id="s-teamsmsg"></div>
@@ -1855,7 +1969,7 @@ body.noscroll{overflow:hidden}
           <p class="lead" style="font-size:13px;margin-bottom:10px">Add the label <code>sliploop</code> to an issue and it becomes a work item, with the ticket linked. One run per ticket.</p>
           <h3 class="seth">Linear</h3>
           <div class="hint" style="margin-top:0">Settings → API → Webhooks → New webhook, for Issues, with this URL. Paste the signing secret Linear shows.</div>
-          <pre class="out" id="s-linearurl" style="white-space:pre-wrap;user-select:all"></pre>
+          <pre class="out code" data-copy id="s-linearurl" style="white-space:pre-wrap;user-select:all"></pre>
           <div class="setrow"><input class="inp" id="s-linearsecret" type="password" placeholder="Linear webhook signing secret" autocomplete="off"><button class="btn" id="s-linearsave">Save</button><span class="chip mut" id="s-linearstate"></span></div>
           <h3 class="seth">Jira</h3>
           <div class="hint" style="margin-top:0">Jira does not sign webhooks, so the URL itself carries a secret. Generate it, then add it under Jira settings → System → WebHooks for "Issue created" and "Issue updated". It is shown once; generating again replaces it.</div>
@@ -1880,16 +1994,17 @@ body.noscroll{overflow:hidden}
         <div class="card setcard" data-stab="integrations">
           <div class="section-h"><h2>MCP server</h2></div>
           <p class="lead" style="font-size:13px;margin-bottom:10px">Start and follow runs from any MCP client (an IDE assistant, a desktop assistant). It can start and read work; it cannot approve a gate.</p>
-          <pre class="out" id="s-mcp" style="white-space:pre-wrap"></pre>
+          <pre class="out code" data-copy id="s-mcp" style="white-space:pre-wrap"></pre>
         </div>
         <div class="card setcard" data-stab="integrations">
           <div class="section-h"><h2>Signals &amp; product metrics</h2></div>
           <p class="lead" style="font-size:13px;margin-bottom:10px">Send production problems to Auto-fix and product numbers to Analytics. Both take a workspace API key.</p>
-          <pre class="out" id="s-ingest" style="white-space:pre-wrap"></pre>
+          <pre class="out code" data-copy id="s-ingest" style="white-space:pre-wrap"></pre>
         </div>
 
         <div class="card setcard" data-stab="platform">
           <div class="section-h"><h2>Walkthrough requests</h2><span class="tag" style="margin:0 0 0 auto">platform operators only</span></div>
+          <p class="hint" style="margin-top:0">Requests from the public “Talk to us” form. Only the people listed as platform operators see this tab (set by the deployment, not by any workspace) — other owners and admins never do.</p>
           <div id="s-leads"><div class="hint">Loading…</div></div>
         </div>
 
@@ -1902,7 +2017,7 @@ body.noscroll{overflow:hidden}
           <div id="s-keyonce" hidden></div>
           <div class="setmsg" id="s-keymsg"></div>
           <h3 class="seth">Use it</h3>
-          <pre class="out" id="s-keyuse" style="white-space:pre-wrap"></pre>
+          <pre class="out code" data-copy id="s-keyuse" style="white-space:pre-wrap"></pre>
         </div>
 
         <div class="card setcard" data-stab="account" id="s-linkcard" hidden>
@@ -1928,10 +2043,26 @@ body.noscroll{overflow:hidden}
 
         <div class="card setcard" data-stab="audit">
           <div class="section-h"><h2>Audit log</h2><span class="tag" style="margin:0 0 0 auto">append-only</span></div>
+          <p class="hint" style="margin-top:0">Every entry is kept for 90 days, then removed. Export the CSV to keep a copy for longer.</p>
+          <div class="lbar" id="au-bar">
+            <input class="inp lsearch" id="au-q" type="search" maxlength="200" placeholder="Search — person, work item, text…" aria-label="Search the audit log">
+            <select class="inp" id="au-action" style="flex:0 0 200px" aria-label="Kind of action"><option value="">Every action</option><option value="workitem">Work items</option><option value="workitem.gate">Gate decisions</option><option value="member">Members & roles</option><option value="governance">Governance</option><option value="group">Approver groups</option><option value="gate_groups">Approvers per repo/item</option><option value="secret">Keys & secrets</option><option value="apikey">API keys</option><option value="integration">Integrations</option><option value="billing">Billing</option><option value="embeddings">Embeddings</option><option value="schedule">Schedules</option><option value="audit">Audit exports</option></select>
+            <input class="inp" id="au-from" type="date" style="flex:0 0 150px" aria-label="From">
+            <input class="inp" id="au-to" type="date" style="flex:0 0 150px" aria-label="To">
+            <a class="btn sm" id="au-csv" href="#" download>⇩ Export CSV</a>
+          </div>
           <div id="s-audit"><div class="hint">Loading…</div></div>
+          <div class="lpager"><button class="btn sm" id="au-more" hidden>Load older entries</button></div>
         </div>
 
 <div class="card setcard" data-stab="account">
+          <div class="section-h"><h2>Your workspaces</h2></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">One account, any number of workspaces — your role is set by each one. Switch from the workspace menu at the bottom of the sidebar.</p>
+          <div id="s-myws"></div>
+          <div class="setmsg" id="s-mywsmsg"></div>
+        </div>
+
+        <div class="card setcard" data-stab="account">
           <div class="section-h"><h2>Your account</h2></div>
           <div class="kv"><span class="k">Email</span><b id="s-email" style="overflow-wrap:anywhere;text-align:right">—</b></div>
           <div class="kv"><span class="k">Role</span><b id="s-role">—</b></div>
@@ -1989,16 +2120,60 @@ var shell=$('appshell');
 var NAV_KEY='aidlc_nav_hidden';
 function navPref(v){ try{ if(v===undefined) return localStorage.getItem(NAV_KEY)==='1'; localStorage.setItem(NAV_KEY,v?'1':'0'); }catch(e){} return false; }
 if(navPref()) shell.classList.add('navhide');
-$('menuBtn').onclick=function(){
-  if(window.matchMedia('(max-width:900px)').matches){ shell.classList.toggle('navopen'); return; }
-  navPref(shell.classList.toggle('navhide'));
-};
+// Desktop: the toggle lives in the navigation itself (« / »). Phone: the ☰ in the header opens it as a drawer.
+function navSync(){ var hid=shell.classList.contains('navhide'); $('navCollapse').textContent=hid?'»':'«'; $('navCollapse').title=hid?'Expand the navigation':'Minimise the navigation'; }
+$('navCollapse').onclick=function(ev){ ev.stopPropagation(); navPref(shell.classList.toggle('navhide')); navSync(); };
+$('menuBtn').onclick=function(){ shell.classList.toggle('navopen'); };
+navSync();
 $('scrim').onclick=function(){shell.classList.remove('navopen');};
+$('userprof').onclick=function(){ STAB='account'; go('settings'); };
+document.querySelectorAll('#nav button').forEach(function(b){ var t=b.querySelector('.tx'); if(t&&!b.title) b.title=t.textContent; });   // labels on hover when the bar is minimised
+// What each form needs before it is sent (forms.js shows the problems under the fields).
+SLV.rules({
+  'mm-add': [['mm-newtext','required|min:5|max:300','Memory']],
+  's-addtgo': [['s-addtrepo','required|repo','Repository'],['s-addtbranch','required|branch','Default branch']],
+  'o-go': [['o-ws','required|min:2|max:80','Workspace name'],['o-company','max:100','Organisation name'],['o-first','required|max:40','First name'],['o-last','max:40','Last name'],['o-title','max:60','Role'],['o-repo','required|repo','Repository'],['o-branch','required|branch','Default branch'],['o-tok','required|min:20|nospace','GitHub token'],['o-key','min:16|nospace','Model API key']],
+  'n-go': [['n-intent','required|min:10|max:8000','The request'],['n-branch','required|branch','Branch']],
+  'c-send': [['c-msg','required|min:2|max:8000','Message']],
+  'c-revise': [['c-msg','required|min:2|max:8000','What to change']],
+  'c-rule': [['c-msg','required|min:5|max:600','The rule']],
+  'pr-go': [['pr-intent','required|min:10|max:600','The idea']],
+  'np-go': [['np-intent','required|min:20|max:4000','What the product does'],['np-name','required|slug','Repository name']],
+  's-wssave': [['s-wsname','required|min:2|max:80','Workspace name']],
+  's-invadd': [['s-invemail','required|email','Email']],
+  's-embsave': [['s-emburl','required|https','Base URL'],['s-embmodel','required|max:100','Model']],
+  's-keysave': [['s-keynew','required|min:16|nospace','API key']],
+  's-provsave': [['s-provkey','required|min:16|nospace','API key']],
+  's-budgetsave': [['s-budget','required|num|gte:100000','Token budget']],
+  's-grpadd': [['s-grpname','required|min:2|max:40','Group name']],
+  's-ruleadd': [['s-rulenew','required|min:5|max:600','The rule']],
+  's-schadd': [['s-schintent','required|min:10|max:4000','What should run']],
+  's-notifysave': [['s-notifyurl','required|https','Webhook URL']],
+  's-slacksave': [['s-slacksecret','required|min:16|nospace','Signing secret']],
+  's-teamssave': [['s-teamssecret','required|min:20|nospace','Security token']],
+  's-linearsave': [['s-linearsecret','required|min:16|nospace','Signing secret']],
+  's-srcadd': [['s-srcname','required|ident','Metric name'],['s-srclabel','required|max:80','Label'],['s-srcurl','required|https','URL'],['s-srcpath','required|max:200','Where the number is'],['s-srctarget','num','Target']],
+  's-keyadd': [['s-keyname','required|min:2|max:60','Key name']],
+  's-profsave': [['s-first','required|max:40','First name'],['s-last','max:40','Last name'],['s-title','max:60','Role']],
+  's-pwsave': [['s-pwnew','required|min:8|max:200','New password']],
+  'ps-save': [['ps-problem','required|min:10|max:4000','Problem'],['ps-ac','required','Acceptance criteria']],
+  'ps-changes': [['ps-note','required|min:5|max:2000','What should change']],
+  'p-save': [['p-problem','required|min:10|max:4000','Problem'],['p-ac','required','Acceptance criteria']],
+  'af-back': [['af-note','required|min:5|max:2000','What is wrong']]
+});
+// Code and commands: shown as a code block with a copy button (any <pre data-copy>, whenever it is filled).
+document.querySelectorAll('pre[data-copy]').forEach(function(pre){
+  var wrap=document.createElement('div'); wrap.className='codewrap'; pre.parentNode.insertBefore(wrap,pre); wrap.appendChild(pre);
+  var b=document.createElement('button'); b.type='button'; b.className='cbcopy'; b.title='Copy'; b.setAttribute('aria-label','Copy'); b.textContent='⧉ Copy'; wrap.appendChild(b);
+  b.onclick=function(){ var t=pre.textContent||''; var done=function(){ b.textContent='✓ Copied'; setTimeout(function(){ b.textContent='⧉ Copy'; },1500); };
+    if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done,function(){}); else { var r=document.createRange(); r.selectNodeContents(pre); var sel=getSelection(); sel.removeAllRanges(); sel.addRange(r); try{ document.execCommand('copy'); done(); }catch(e){} } };
+});
 
 async function api(path,body,method){
   var h={'X-Requested-With':'aidlc'}; if(body)h['Content-Type']='application/json';
   var r=await fetch(path,{method:method||(body?'POST':'GET'),credentials:'same-origin',headers:h,body:body?JSON.stringify(body):undefined});
   if(r.status===401){toSignIn();throw new Error('session expired');}
+  if(r.status===403&&path.indexOf(T+S.tid)===0){ var jj=await r.clone().json().catch(function(){return{}}); if(/does not have access to that workspace/.test(jj.error||'')){ location.href='/app'; throw new Error('switched workspace'); } }   // switched in another tab
   var j=await r.json().catch(function(){return{}}); if(!r.ok)throw new Error(j.error||('HTTP '+r.status)); return cleanData(j);
 }
 // Run data is written by sandboxes. Renderers print some fields as numbers or as CSS class names without
@@ -2025,6 +2200,15 @@ var PATHS={tasks:'/app/tasks',new:'/app/new',console:'/app/work',settings:'/app/
 var TITLES={onboard:'Get started',tasks:'Tasks',new:'New work',console:'Run console',settings:'Settings',prd:'PRD studio',autofix:'Auto-fix',analytics:'Analytics & Observability',product:'New product'};
 var VIEW=null;
 function setUrl(path,replace){ if(location.pathname!==path) history[replace?'replaceState':'pushState'](null,'',path); }
+// Screens below a top-level destination get a Back button: to where the person came from, or the screen's parent.
+var BACK_TO={onboard:'settings',new:'tasks',product:'tasks'};
+function backFor(view,path){
+  if(view==='console'&&/^\/app\/work\/./.test(path||'')) return 'console';
+  if(view==='prd'&&/^\/app\/prd\/./.test(path||'')) return 'prd';
+  if(view==='onboard') return S.repoId?'settings':null;   // nothing to go back to before a repository is connected
+  return BACK_TO[view]||null;
+}
+var BACK_STACK=0;
 function show(view,o){
   o=o||{}; VIEW=view;
   if(view!=='console'&&$('c-actpanel').classList.contains('max')) setMax(false);
@@ -2032,7 +2216,9 @@ function show(view,o){
   document.querySelectorAll('#nav button').forEach(function(b){b.classList.toggle('on', b.getAttribute('data-view')===view);});
   $('ptitle').textContent=TITLES[view]||'';
   document.title=(o.title||TITLES[view]||'Workspace')+' · Sliploop';
-  setUrl(o.path||PATHS[view],o.replace);
+  setUrl(o.path||PATHS[view],o.replace); if(!o.replace) BACK_STACK++;
+  var parent=backFor(view,o.path||PATHS[view]), bb=$('backBtn'); bb.hidden=!parent;
+  bb.onclick=function(){ if(BACK_STACK>0&&history.length>1){ BACK_STACK--; history.back(); } else { if(parent==='settings') STAB='repositories'; go(parent); } };
   shell.classList.remove('navopen');
   window.scrollTo(0,0);
 }
@@ -2043,7 +2229,7 @@ function go(view,o){
   if(view==='settings'){ show(view,{replace:o&&o.replace,path:'/app/settings'+(STAB==='workspace'?'':'/'+STAB)}); loadSettings(STAB); return; }
   if(view==='console'){
     if(C){ $('c-empty').hidden=true; $('c-live').hidden=false; show('console',{path:'/app/work/'+C.wid,title:$('c-title').textContent,replace:o&&o.replace}); return; }
-    $('c-empty').hidden=false; $('c-live').hidden=true;
+    $('c-empty').hidden=false; $('c-live').hidden=true; show(view,o); loadPicker(); return;
   }
   show(view,o);
   if(view==='new'){ fillRepoSelect('n-repo','n-reporow'); loadItemPkgs(); $('n-intent').focus(); }
@@ -2073,17 +2259,81 @@ function route(){
 window.addEventListener('popstate',route);
 document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){ go(b.getAttribute('data-view')); };});
 $('newWorkBtn').onclick=function(){ go('new'); };
-if(BOOT&&BOOT.securityNotice&&BOOT.user&&(BOOT.user.role==='owner'||BOOT.user.role==='admin')){ $('secnotice').hidden=false; $('secnotice-text').textContent='This account ('+BOOT.securityNotice.email+') was first registered with a password before anyone proved they own that email. You have now proved it, and that password and its sessions were ended. If you did not create this workspace yourself, review its members, API keys, model settings and integrations — someone else set them up.'; $('secnotice-review').onclick=function(){ STAB='workspace'; go('settings'); }; $('secnotice-dismiss').onclick=function(){ api(T+S.tid+'/security-notice/dismiss',{}).then(function(){ $('secnotice').hidden=true; }).catch(function(e){ $('secnotice-text').textContent=e.message; }); }; }
+if(BOOT&&BOOT.securityNotice&&BOOT.user&&(BOOT.user.role==='owner'||BOOT.user.role==='admin')){ $('secnotice').hidden=false; $('secnotice-text').textContent=(function(n){ var mine=BOOT.user&&String(BOOT.user.email||'').toLowerCase()===String(n.email||'').toLowerCase(), how=n.via==='email'?'an emailed invitation':n.via?(n.via==='github'?'GitHub':'Google'):'Google or GitHub';
+  return mine?'Your address ('+n.email+') had first been registered with a password by someone who never proved they own it. You have now proved it through '+how+', so that password and its sessions were ended. If you did not set up everything in this workspace yourself, review its members, repositories, keys and rules.'
+    :'The account '+n.email+' in this workspace had first been registered with a password by someone who never proved they own the address. Its owner has now proved it through '+how+', and the old password and sessions were ended. Review what that account did before today (Settings → Audit log).'; })(BOOT.securityNotice); $('secnotice-review').onclick=function(){ STAB='workspace'; go('settings'); }; $('secnotice-dismiss').onclick=function(){ api(T+S.tid+'/security-notice/dismiss',{}).then(function(){ $('secnotice').hidden=true; }).catch(function(e){ $('secnotice-text').textContent=e.message; }); }; }
 if($('emptyNewWork')) $('emptyNewWork').onclick=function(){ go('new'); };
 document.addEventListener('click',function(e){ if(e.target&&e.target.closest&&e.target.closest('[data-newwork]')) go('new'); });
 $('brandHome').onclick=function(){ go('tasks'); };
+// ---- workspaces: one person, several workspaces (switch, create, leave, accept invitations) ----
+var WS={workspaces:[],invites:[]};
+async function loadWorkspaces(){
+  try{ WS=await api('/v1/me/workspaces'); }catch(e){ return; }
+  var n=(WS.invites||[]).length; $('wsBadge').hidden=!n; $('wsBadge').textContent=n; $('wsBadge').title=n+' invitation'+(n>1?'s':'')+' waiting';
+  if(n&&!sessionStorage_get('wsInviteSeen')) showInviteBanner();
+  if(!$('wsMenu').hidden) drawWsMenu();
+  if(VIEW==='settings'&&STAB==='account') drawAccountWorkspaces();
+}
+function sessionStorage_get(k){ try{ return sessionStorage.getItem(k); }catch(e){ return null; } }
+function sessionStorage_set(k,v){ try{ sessionStorage.setItem(k,v); }catch(e){} }
+function showInviteBanner(){
+  var i=WS.invites[0]; if(!i||$('wsInviteBar')) return;
+  var bar=document.createElement('div'); bar.id='wsInviteBar'; bar.className='invitebar';
+  bar.innerHTML='<span><b>'+esc(i.invitedBy)+'</b> invited you to <b>'+esc(i.workspace)+'</b> as '+esc(roleName(i.role))+'.'+(WS.invites.length>1?' <span class="dim">('+(WS.invites.length-1)+' more in the workspace menu)</span>':'')+'</span><span class="actions" style="margin:0"><button class="btn sm pri" data-wsacc="'+esc(i.id)+'">Accept</button><button class="btn sm" data-wsdec="'+esc(i.id)+'">Decline</button><button class="btn sm" id="wsInviteLater">Later</button></span>';
+  var main=document.querySelector('.main .topbar'); main.parentNode.insertBefore(bar,main.nextSibling);
+  $('wsInviteLater').onclick=function(){ sessionStorage_set('wsInviteSeen','1'); bar.remove(); };
+}
+async function enterWorkspace(path,body){
+  await api(path,body||{}); location.href='/app';   // the server set the new workspace's session; start fresh in it
+}
+function drawWsMenu(){
+  var h='<div class="wsmh">Your workspaces</div>'+(WS.workspaces||[]).map(function(w){ return '<button class="wsitem'+(w.current?' on':'')+'" role="menuitem" '+(w.current?'aria-current="true"':'data-wsgo="'+esc(w.id)+'"')+'><span class="wsdot">'+esc((w.name||'W').charAt(0).toUpperCase())+'</span><span class="wsit"><b>'+esc(w.name)+'</b><span class="dim">'+esc(roleName(w.role))+(w.current?' · current':'')+'</span></span>'+(w.current?'<span class="dim">✓</span>':'')+'</button>'; }).join('');
+  if((WS.invites||[]).length) h+='<div class="wsmh">Invitations</div>'+WS.invites.map(function(i){ return '<div class="wsinv"><div><b>'+esc(i.workspace)+'</b><div class="dim">as '+esc(roleName(i.role))+' · from '+esc(i.invitedBy)+'</div></div><div class="actions" style="margin:6px 0 0"><button class="btn sm pri" data-wsacc="'+esc(i.id)+'">Accept</button><button class="btn sm" data-wsdec="'+esc(i.id)+'">Decline</button></div></div>'; }).join('');
+  if(WS.invitesNeedProof) h+='<div class="hint" style="margin:6px 8px">Invitations to '+esc(S.email||'your address')+' are accepted from the link in the invitation email — or sign in with Google or GitHub once, and they will show here.</div>';
+  h+='<div class="wsmsep"></div><button class="wsitem" role="menuitem" id="wsCreate"><span class="wsdot">+</span><span class="wsit"><b>Create a workspace</b><span class="dim">you will be its owner</span></span></button><div id="wsCreateBox" hidden><input class="inp" id="wsNewName" maxlength="80" placeholder="Workspace name"><div class="actions" style="margin:6px 0 0"><button class="btn sm pri" id="wsNewGo">Create</button></div><div class="setmsg" id="wsNewMsg"></div></div>'
+    +'<button class="wsitem" role="menuitem" id="wsManage"><span class="wsdot">⚙</span><span class="wsit"><b>Manage your workspaces</b><span class="dim">leave one, see your roles</span></span></button>';
+  $('wsMenu').innerHTML=h;
+  $('wsMenu').querySelectorAll('[data-wsgo]').forEach(function(b){ b.onclick=function(){ b.disabled=true; enterWorkspace('/v1/me/workspaces/'+encodeURIComponent(b.getAttribute('data-wsgo'))+'/switch').catch(function(e){ b.disabled=false; alertMsg2(e.message); }); }; });
+  $('wsCreate').onclick=function(){ $('wsCreateBox').hidden=false; $('wsNewName').focus(); };
+  $('wsNewGo').onclick=function(){ var n=$('wsNewName').value.trim(); if(n.length<2){ setMsg('wsNewMsg','Give it a name of at least 2 characters',false); return; } $('wsNewGo').disabled=true; enterWorkspace('/v1/me/workspaces',{name:n}).catch(function(e){ $('wsNewGo').disabled=false; setMsg('wsNewMsg',e.message,false); }); };
+  $('wsManage').onclick=function(){ closeWsMenu(); STAB='account'; go('settings'); };
+}
+function alertMsg2(t){ var el=document.createElement('div'); el.className='setmsg err'; el.textContent='✗ '+t; $('wsMenu').prepend(el); }
+function closeWsMenu(){ $('wsMenu').hidden=true; $('wsSwitch').setAttribute('aria-expanded','false'); }
+$('wsSwitch').onclick=function(e){ e.stopPropagation(); if(!$('wsMenu').hidden){ closeWsMenu(); return; } drawWsMenu(); var m=$('wsMenu'), r=$('wsSwitch').getBoundingClientRect(), rail=shell.classList.contains('navhide');
+  m.style.left=(rail?r.right+8:r.left)+'px'; m.style.bottom=(rail?innerHeight-r.bottom:innerHeight-r.top+6)+'px'; m.style.top='auto';
+  m.hidden=false; $('wsSwitch').setAttribute('aria-expanded','true'); loadWorkspaces(); };
+$('wsSwitch').onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); $('wsSwitch').onclick(e); } };
+$('crumb').style.cursor='pointer'; $('crumb').title='Switch workspace'; $('crumb').onclick=function(e){ $('wsSwitch').onclick(e); };
+document.addEventListener('click',function(e){ if(!$('wsMenu').hidden&&!e.target.closest('#wsMenu')) closeWsMenu(); });
+document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&!$('wsMenu').hidden) closeWsMenu(); });
+document.addEventListener('click',async function(e){
+  var a=e.target.closest&&e.target.closest('[data-wsacc],[data-wsdec]'); if(!a) return; a.disabled=true;
+  try{ if(a.hasAttribute('data-wsacc')) await enterWorkspace('/v1/me/invites/'+encodeURIComponent(a.getAttribute('data-wsacc'))+'/accept');
+    else { await api('/v1/me/invites/'+encodeURIComponent(a.getAttribute('data-wsdec'))+'/decline',{}); var bar=$('wsInviteBar'); if(bar) bar.remove(); loadWorkspaces(); } }
+  catch(err){ a.disabled=false; a.textContent='✗ '+err.message.slice(0,40); }
+});
+function drawAccountWorkspaces(){
+  var box=$('s-myws'); if(!box) return;
+  box.innerHTML=(WS.workspaces||[]).map(function(w){ return '<div class="kv"><span class="k"><b>'+esc(w.name)+'</b> <span class="dim">· '+esc(roleName(w.role))+(w.current?' · current':'')+'</span></span><span style="display:inline-flex;gap:6px">'+(w.current?'':'<button class="btn sm" data-wsgo2="'+esc(w.id)+'">Switch</button>')+'<button class="btn sm" data-wsleave="'+esc(w.id)+'" data-wsname="'+esc(w.name)+'">Leave</button></span></div>'; }).join('')||'<div class="hint" style="margin-top:0">—</div>';
+  box.querySelectorAll('[data-wsgo2]').forEach(function(b){ b.onclick=function(){ b.disabled=true; enterWorkspace('/v1/me/workspaces/'+encodeURIComponent(b.getAttribute('data-wsgo2'))+'/switch').catch(function(e){ b.disabled=false; setMsg('s-mywsmsg',e.message,false); }); }; });
+  box.querySelectorAll('[data-wsleave]').forEach(function(b){ b.onclick=function(){ var row=b.closest('.kv'); if(row.nextElementSibling&&row.nextElementSibling.classList.contains('rmconfirm')) return;
+    row.insertAdjacentHTML('afterend','<div class="closedbar rmconfirm"><b>Leave '+esc(b.getAttribute('data-wsname'))+'?</b> You lose access to it until someone invites you again. Your other workspaces are not affected.<div class="actions" style="margin-top:8px"><button class="btn sm danger" data-yes>Leave</button><button class="btn sm" data-no>Stay</button></div></div>');
+    var c=row.nextElementSibling; c.querySelector('[data-no]').onclick=function(){ c.remove(); };
+    c.querySelector('[data-yes]').onclick=async function(){ this.disabled=true; try{ var r=await api('/v1/me/workspaces/'+encodeURIComponent(b.getAttribute('data-wsleave'))+'/leave',{}); if(r.left||r.signedOut) location.href=r.signedOut?'/signin':'/app'; else { c.remove(); loadWorkspaces(); setMsg('s-mywsmsg','You left it',true); } }catch(e){ this.disabled=false; setMsg('s-mywsmsg',e.message,false); } }; }; });
+}
 
 // ---- bootstrap ----
 function applyIdentity(me){
   S.tenant=me.tenant; S.user=me.user; S.session=me.session||null;
   S.tid=me.tenant.id; S.uid=me.user.id; S.role=me.user.role; S.ws=me.tenant.name; S.email=me.user.email;
-  $('crumb').textContent=me.tenant.name; $('uemail').textContent=me.user.email; $('uemail').title=me.user.email;
-  $('uav').textContent=(me.user.email||'·')[0].toUpperCase(); $('urole').textContent=me.user.role;
+  $('crumb').textContent=me.tenant.name; $('wsName').textContent=me.tenant.name; $('wsDot').textContent=(me.tenant.name||'W').charAt(0).toUpperCase(); $('wsRole').textContent=roleName(me.user.role); loadWorkspaces();
+  $('uemail').textContent=me.user.email; $('uemail').title=me.user.email;
+  var nm=String(me.user.name||'').trim(); $('uname').textContent=nm||me.user.email; $('uname').title=nm||me.user.email; $('uemail').hidden=!nm;
+  $('urole').textContent=roleName?roleName(me.user.role):me.user.role;
+  var av=$('uav'), pic=/^https:\/\//.test(String(me.user.avatarUrl||''))?me.user.avatarUrl:'';
+  av.textContent=pic?'':(nm||me.user.email||'·')[0].toUpperCase(); av.style.backgroundImage=pic?'url("'+String(pic).replace(/["\\]/g,'')+'")':''; av.style.backgroundSize='cover'; av.style.backgroundPosition='center';
+  $('userprof').title='Your account';
 }
 function applyWorkspace(w){
   S.gh=w.github; S.secrets=w.secrets||[]; S.model=(w.config&&w.config.model)||null;
@@ -2091,7 +2341,7 @@ function applyWorkspace(w){
   var r=(w.repos||[])[0];   // newest first
   S.repoId=r?r.id:null; S.repo=r?r.fullName:null; S.instKind=null;
   if(r){ var inst=((S.gh&&S.gh.installations)||[]).filter(function(i){return i.id===r.installationId})[0]; S.instKind=inst?inst.kind:null;
-    $('st-repo').textContent=r.fullName.split('/').pop(); $('st-repo').title=r.fullName; }
+  }
 }
 async function refreshWorkspace(){
   var res=await Promise.all([api(T+S.tid+'/repos'),api(T+S.tid+'/config'),api(T+S.tid+'/github'),api(T+S.tid+'/secrets')]);
@@ -2112,7 +2362,7 @@ async function refreshWorkspace(){
 
 // ---- settings ----
 var METHOD={password:'Email and password',google:'Google',github:'GitHub'};
-var STABS=[['workspace','Workspace'],['repositories','Repositories'],['lifecycle','Lifecycle package'],['models','Models'],['governance','Governance & RBAC'],['rules','Rules'],['schedules','Schedules'],['integrations','Integrations'],['api','API keys'],['billing','Billing & credits'],['audit','Audit log'],['account','Your account']];
+var STABS=[['workspace','Workspace'],['repositories','Repositories'],['lifecycle','Lifecycle package'],['models','Models'],['governance','Governance & RBAC'],['rules','Rules'],['memory','Memory'],['schedules','Schedules'],['integrations','Integrations'],['api','API keys'],['billing','Billing & credits'],['audit','Audit log'],['account','Your account']];
 var STAB='workspace', GOV=null;
 var PROVIDERS=['deepseek','anthropic','openrouter','groq','qwen','togetherai','moonshot','zai'];
 var SM_STAGES=['triage','prd','ux','dev','fix','testing','deploy'];
@@ -2128,12 +2378,12 @@ async function saveAct(btn,msgId,fn,okText){
 }
 function showStab(t){
   STAB=t;
-  if(BOOT&&BOOT.platformAdmin&&!STABS.some(function(x){return x[0]==='platform'})) STABS.push(['platform','Platform']);
+  if(BOOT&&BOOT.platformAdmin&&!STABS.some(function(x){return x[0]==='platform'})) STABS.push(['platform','Platform (operator)']);
   $('settabs').innerHTML=STABS.map(function(x){ return '<button class="pill'+(STAB===x[0]?' on':'')+'" data-stab-btn="'+x[0]+'">'+esc(x[1])+'</button>'; }).join('');
   document.querySelectorAll('#settabs .pill').forEach(function(b){ b.onclick=function(){ showStab(b.getAttribute('data-stab-btn')); }; });
   document.querySelectorAll('#v-settings [data-stab]').forEach(function(c){ c.hidden=c.getAttribute('data-stab')!==t; });
   var path='/app/settings'+(t==='workspace'?'':'/'+t); if(VIEW==='settings') setUrl(path,true);
-  ({workspace:loadWorkspaceTab,repositories:loadRepoTab,lifecycle:loadGov,models:loadModels,governance:loadGov,rules:loadRules,schedules:loadScheds,integrations:loadInteg,platform:loadLeads,api:loadKeys,billing:loadBilling,audit:loadAudit,account:loadAccount})[t]();
+  ({workspace:loadWorkspaceTab,repositories:loadRepoTab,lifecycle:loadGov,models:loadModels,governance:loadGov,rules:loadRules,memory:loadMemory,schedules:loadScheds,integrations:loadInteg,platform:loadLeads,api:loadKeys,billing:loadBilling,audit:loadAudit,account:loadAccount})[t]();
 }
 function loadSettings(tab){ var ok=function(t){ return t==='platform'?!!(BOOT&&BOOT.platformAdmin):STABS.some(function(x){return x[0]===t}); }; showStab(ok(tab)?tab:ok(STAB)?STAB:'workspace'); }
 function loadWorkspaceTab(){
@@ -2207,14 +2457,61 @@ async function loadContext(){
   }catch(e){ if(e.message!=='session expired'){ setMsg('s-ctxmsg',e.message,false); CTX_T=setTimeout(function(){ if(VIEW==='settings'&&STAB==='repositories') loadContext(); },5000); } }
 }
 $('s-ctxbuild').onclick=function(){ saveAct($('s-ctxbuild'),'s-ctxmsg',async function(){ await api(T+S.tid+'/repos/'+encodeURIComponent($('s-ctxrepo').value||S.repoId)+'/index',{}); setTimeout(loadContext,800); },'Rebuilding — this takes a few seconds'); };
+async function loadRepoList(){
+  var rs=S.repos||[], insts=(S.gh&&S.gh.installations)||[], admin=isAdmin();
+  $('s-repocount').textContent=rs.length+' connected';
+  $('s-repolist').innerHTML=rs.length?rs.map(function(r){ var ins=insts.filter(function(i){return i.id===r.installationId})[0];
+    return '<div class="kv" data-repo="'+esc(r.id)+'"><span class="k" style="overflow-wrap:anywhere"><b>'+esc(r.fullName)+'</b> <span class="dim">· '+esc(r.defaultBranch||'main')+'</span></span><span style="display:inline-flex;gap:8px;align-items:center"><b style="text-align:right;font-weight:500;font-size:12px">'+esc(ins?(ins.kind==='app'?'GitHub App':'access token'):'disconnected')+'</b>'+(admin?'<button class="xbtn" data-rmrepo="'+esc(r.id)+'" title="Remove from this workspace" aria-label="Remove '+esc(r.fullName)+'">Remove</button>':'')+'</span></div>'; }).join(''):'<div class="hint" style="margin-top:0">None yet.</div>';
+  document.querySelectorAll('[data-rmrepo]').forEach(function(b){ b.onclick=function(){ var id=b.getAttribute('data-rmrepo'), r=rs.filter(function(x){return x.id===id})[0], row=b.closest('.kv');
+      if(row.nextElementSibling&&row.nextElementSibling.classList.contains('rmconfirm')) return;
+      row.insertAdjacentHTML('afterend','<div class="closedbar rmconfirm"><b>Remove '+esc(r.fullName)+' from this workspace?</b> Its work items keep their history, but nothing more runs on them until it is connected again. Nothing changes on GitHub. <div class="actions" style="margin-top:8px"><button class="btn sm danger" data-rmyes>Remove it</button><button class="btn sm" data-rmno>Keep it</button></div></div>');
+      var box=row.nextElementSibling; box.querySelector('[data-rmno]').onclick=function(){ box.remove(); };
+      box.querySelector('[data-rmyes]').onclick=function(){ var y=this; saveAct(y,'s-repomsg',async function(){ await api(T+S.tid+'/repos/'+encodeURIComponent(id),null,'DELETE'); var rr=await api(T+S.tid+'/repos'); S.repos=(rr.repos||[]).sort(function(a,b){return a.createdAt<b.createdAt?1:-1}); applyWorkspace({repos:S.repos,config:{model:S.model},github:S.gh,secrets:S.secrets}); loadRepoList(); fillRepoSelect('s-ctxrepo'); fillRepoSelect('s-rggrepo'); },'Removed'); }; }; });
+  if(!admin){ $('s-repoadd').innerHTML='<div class="hint" style="margin-top:0">An owner or admin adds repositories.</div>'; return; }
+  var apps=insts.filter(function(i){return i.kind==='app'}), toks=insts.filter(function(i){return i.kind!=='app'});
+  var h='';
+  if(apps.length) h+='<div class="setrow"><select class="inp" id="s-addinst" style="flex:0 0 200px">'+apps.map(function(i){return '<option value="'+esc(i.id)+'">'+esc(i.accountLogin)+' (GitHub App)</option>'}).join('')+'</select><select class="inp" id="s-addrepo"><option value="">Loading…</option></select><button class="btn" id="s-addgo">Add</button></div><div class="hint">Only repositories you granted the app on GitHub are listed. <a href="#" id="s-addmanage">Grant more on GitHub →</a></div>';
+  if(toks.length) h+='<div class="setrow" style="margin-top:8px"><select class="inp" id="s-addtinst" style="flex:0 0 200px">'+toks.map(function(i){return '<option value="'+esc(i.id)+'">'+esc(i.accountLogin)+' (token)</option>'}).join('')+'</select><input class="inp" id="s-addtrepo" maxlength="140" placeholder="owner/repository" spellcheck="false"><input class="inp" id="s-addtbranch" maxlength="200" value="main" style="flex:0 0 130px" spellcheck="false" aria-label="Default branch"><button class="btn" id="s-addtgo">Add</button></div><div class="hint">Your token must be able to read and push to it.</div>';
+  if(!apps.length&&!toks.length) h='<div class="hint" style="margin-top:0">Connect GitHub first.</div>';
+  $('s-repoadd').innerHTML=h;
+  var after=async function(){ var r=await api(T+S.tid+'/repos'); S.repos=(r.repos||[]).sort(function(a,b){return a.createdAt<b.createdAt?1:-1}); loadRepoList(); fillRepoSelect('s-ctxrepo'); fillRepoSelect('s-rggrepo'); };
+  if(apps.length){ var fill=async function(){ var sel=$('s-addrepo'); sel.innerHTML='<option value="">Loading…</option>';
+      try{ var d=await api(T+S.tid+'/github/repos?installationId='+encodeURIComponent($('s-addinst').value)); var have=rs.map(function(r){return r.fullName.toLowerCase()});
+        var opts=(d.repos||[]).filter(function(r){ return have.indexOf(r.fullName.toLowerCase())<0; });
+        sel.innerHTML=opts.length?opts.map(function(r){return '<option value="'+esc(r.fullName)+'">'+esc(r.fullName)+(r.private?' · private':'')+'</option>'}).join(''):'<option value="">All granted repositories are connected</option>'; }
+      catch(e){ sel.innerHTML='<option value="">Could not load repositories</option>'; setMsg('s-repomsg',e.message,false); } };
+    $('s-addinst').onchange=fill; fill();
+    $('s-addmanage').onclick=function(ev){ ev.preventDefault(); startInstall(null); };
+    $('s-addgo').onclick=function(){ var fn=$('s-addrepo').value; if(!fn){ setMsg('s-repomsg','Choose a repository',false); return; } saveAct($('s-addgo'),'s-repomsg',async function(){ await api(T+S.tid+'/repos',{installationId:$('s-addinst').value,fullName:fn}); await after(); },'Added — its context index is being built'); }; }
+  if(toks.length) $('s-addtgo').onclick=function(){ saveAct($('s-addtgo'),'s-repomsg',async function(){ await api(T+S.tid+'/repos',{installationId:$('s-addtinst').value,fullName:$('s-addtrepo').value.trim(),defaultBranch:$('s-addtbranch').value.trim()||'main'}); await after(); },'Added — its context index is being built'); };
+}
+async function loadProducts(){
+  var admin=isAdmin();
+  try{ var d=await api(T+S.tid+'/product-catalog');
+    $('pd-list').innerHTML=d.products.length?d.products.map(function(p){ return '<div class="kv"><span class="k" style="overflow-wrap:anywhere"><b>'+esc(p.name)+'</b> <span class="dim">· '+esc(p.repos.join(', ')||'no repositories')+'</span></span>'+(admin?'<span style="display:inline-flex;gap:6px"><button class="btn sm" data-pdedit="'+esc(p.id)+'">Edit</button><button class="btn sm danger" data-pddel="'+esc(p.id)+'">Remove</button></span>':'')+'</div>'; }).join(''):'<div class="hint" style="margin-top:0">No products yet.</div>';
+    var form=function(p){ var rs=S.repos||[]; $('pd-form').innerHTML='<h3 class="seth">'+(p?'Edit '+esc(p.name):'Define a product')+'</h3><div class="setrow"><input class="inp" id="pd-name" maxlength="60" placeholder="Product name, e.g. Payments" value="'+esc(p?p.name:'')+'"></div>'
+        +'<div class="pdrepos">'+rs.map(function(r){ return '<label class="pdrepo"><input type="checkbox" value="'+esc(r.id)+'"'+(p&&p.repoIds.indexOf(r.id)>=0?' checked':'')+'> '+esc(r.fullName)+'</label>'; }).join('')+'</div>'
+        +'<div class="actions"><button class="btn pri" id="pd-save">'+(p?'Save':'Add product')+'</button>'+(p?'<button class="btn" id="pd-cancel">Cancel</button>':'')+'</div>';
+      $('pd-save').onclick=function(){ var ids=[].slice.call(document.querySelectorAll('#pd-form .pdrepo input:checked')).map(function(x){return x.value}), nm=$('pd-name').value.trim();
+        if(nm.length<2){ setMsg('pd-msg','Give the product a name',false); return; } if(!ids.length){ setMsg('pd-msg','Choose at least one repository',false); return; }
+        saveAct($('pd-save'),'pd-msg',async function(){ await api(T+S.tid+'/product-catalog'+(p?'/'+encodeURIComponent(p.id):''),{name:nm,repoIds:ids}); loadProducts(); },p?'Saved':'Product added'); };
+      if(p) $('pd-cancel').onclick=function(){ form(null); }; };
+    if(admin) form(null); else $('pd-form').innerHTML='<div class="hint">An owner or admin defines products.</div>';
+    document.querySelectorAll('[data-pdedit]').forEach(function(b){ b.onclick=function(){ form(d.products.filter(function(x){return x.id===b.getAttribute('data-pdedit')})[0]); $('pd-name').focus(); }; });
+    document.querySelectorAll('[data-pddel]').forEach(function(b){ b.onclick=async function(){ var row=b.closest('.kv'); if(row.nextElementSibling&&row.nextElementSibling.classList.contains('rmconfirm')) return;
+      row.insertAdjacentHTML('afterend','<div class="closedbar rmconfirm">Remove this product? Its repositories stay; memories and knowledge saved for it stop reaching them. <div class="actions" style="margin-top:8px"><button class="btn sm danger" data-y>Remove</button><button class="btn sm" data-n>Keep</button></div></div>');
+      var c=row.nextElementSibling; c.querySelector('[data-n]').onclick=function(){ c.remove(); };
+      c.querySelector('[data-y]').onclick=function(){ saveAct(this,'pd-msg',async function(){ await api(T+S.tid+'/product-catalog/'+encodeURIComponent(b.getAttribute('data-pddel')),null,'DELETE'); loadProducts(); },'Removed'); }; }; });
+  }catch(e){ if(e.message!=='session expired') setMsg('pd-msg',e.message,false); }
+}
 function loadRepoTab(){
-  loadContext(); loadEmbeddings(); loadRepoGroups();
+  loadContext(); loadEmbeddings(); loadRepoGroups(); loadRepoList(); loadProducts();
   $('s-repo').textContent=S.repo||'not connected';
   $('s-gh').textContent=!S.repo?'—':(S.instKind==='app'?'GitHub App — short-lived, repo-scoped tokens':(S.instKind==='token'?'Personal access token':'disconnected — reconnect'));
   $('s-reconnect').disabled=!isAdmin();
 }
 function loadAccount(){
-  loadLink();
+  loadLink(); loadWorkspaces().then(drawAccountWorkspaces);
   api(T+S.tid+'/profile').then(function(d){ $('s-first').value=d.me.firstName||''; $('s-last').value=d.me.lastName||''; $('s-title').value=d.me.title||''; nameFrom('s-namefrom',d.me); }).catch(function(){});
   var u=S.user||{};
   $('s-email').textContent=u.email||'—'; $('s-role').textContent=u.role||'—'; $('s-method').textContent=METHOD[u.authProvider]||METHOD.password;
@@ -2273,12 +2570,142 @@ $('s-provsave').onclick=function(){ saveAct($('s-provsave'),'s-smmsg',async func
 },'Provider key saved'); };
 $('s-budgetsave').onclick=function(){ saveAct($('s-budgetsave'),'s-smmsg',async function(){ await api(T+S.tid+'/config',{overrides:{tokenBudgetPerRun:Number($('s-budget').value)}}); },'Budget saved'); };
 async function loadRules(){
+  $('s-rulenew').disabled=$('s-ruleadd').disabled=!isAdmin(); if(!isAdmin()) setMsg('s-rulemsg','Only an owner or admin adds rules. Propose it in Settings → Memory instead — an admin can promote it to a rule.',false);
   try{ var d=await api(T+S.tid+'/rules'), admin=isAdmin();
     $('s-rules').innerHTML=(d.rules||[]).map(function(r){ return '<div class="rule"><div class="rt">'+esc(r.text)+'<span class="rs">added by '+esc(who(r.createdBy))+' · '+esc(fmtDate(r.createdAt))+(r.source&&r.source!=='settings'?' · from '+esc(r.source):'')+'</span></div>'+(admin?'<button class="xbtn" data-rule="'+esc(r.id)+'">Remove</button>':'')+'</div>'; }).join('')||'<div class="hint" style="margin-top:0">No rules yet.</div>';
     document.querySelectorAll('#s-rules [data-rule]').forEach(function(b){ b.onclick=async function(){ b.disabled=true; try{ await api(T+S.tid+'/rules/'+encodeURIComponent(b.getAttribute('data-rule')),null,'DELETE'); loadRules(); }catch(e){ setMsg('s-rulemsg',e.message,false); } }; });
   }catch(e){ if(e.message!=='session expired') setMsg('s-rulemsg',e.message,false); }
 }
 $('s-ruleadd').onclick=function(){ saveAct($('s-ruleadd'),'s-rulemsg',async function(){ await api(T+S.tid+'/rules',{text:$('s-rulenew').value.trim()}); $('s-rulenew').value=''; loadRules(); },'Rule added — every future run will follow it'); };
+// ── Memory ────────────────────────────────────────────────────────────────────────────────────────────
+var MM_OFF=0, MM_UNDO=null, MM_SCOPES={groups:[],products:[]};
+async function loadKnowledge(){
+  try{ var st=$('kn-status').value, d=await api(T+S.tid+'/knowledge'+(st?'?status='+st:'')), c=d.counts||{};
+    $('kn-counts').textContent=(c.active||0)+' active · '+(c.proposed||0)+' waiting'+(c.binned?' · '+c.binned+' in the bin':'');
+    $('mm-kbudget').value=d.knowledgeTokens; $('mm-kbudget').disabled=!isAdmin();
+    $('kn-list').innerHTML=d.files.length?d.files.map(function(k){ var acts=[];
+      if(k.status==='proposed'&&k.canApprove) acts.push('<button class="btn sm pri" data-kn="approve" data-id="'+esc(k.id)+'">Approve</button>');
+      if(k.status==='binned'){ if(k.canManage) acts.push('<button class="btn sm" data-kn="restore" data-id="'+esc(k.id)+'">Restore</button>'); }
+      else if(k.canManage) acts.push('<button class="btn sm danger" data-kn="delete" data-id="'+esc(k.id)+'">'+(k.status==='proposed'?'Withdraw':'Delete')+'</button>');
+      return '<div class="mmcard"><div class="mmtop">'+(k.status==='active'?'<span class="chip good">active</span>':k.status==='proposed'?'<span class="chip warn">waiting for approval</span>':'<span class="chip crit">in the bin</span>')+'<span class="mmscope">'+esc(k.where)+' · '+k.parts+' passage'+(k.parts>1?'s':'')+' · '+Math.ceil(k.bytes/1024)+' KB</span></div>'
+        +'<div class="mmtext">'+esc(k.name)+'</div><div class="rs">'+esc(k.preview)+'…</div><div class="rs">added by '+esc(who(k.createdBy))+' · '+esc(fmtDate(k.createdAt))+(k.approvedBy&&k.approvedBy!==k.createdBy?' · approved by '+esc(who(k.approvedBy)):'')+(k.binExpires?' · removed for good on '+esc(fmtDate(k.binExpires)):'')+'</div>'
+        +(acts.length?'<div class="actions" style="margin-top:8px">'+acts.join('')+'</div>':'')+'</div>'; }).join(''):'<div class="hint" style="margin-top:0">'+(st==='binned'?'The bin is empty.':'No knowledge files yet.')+'</div>';
+    $('kn-list').querySelectorAll('[data-kn]').forEach(function(b){ b.onclick=async function(){ b.disabled=true; var verb=b.getAttribute('data-kn'), id=b.getAttribute('data-id');
+      try{ await api(T+S.tid+'/knowledge/'+encodeURIComponent(id)+'/'+verb,{});
+        if(verb==='delete'){ var m=$('kn-msg'); m.className='setmsg ok'; m.innerHTML='✓ Moved to the bin — no longer given to runs. <button class="btn sm" id="kn-undo">Undo</button>'; $('kn-undo').onclick=async function(){ this.disabled=true; await api(T+S.tid+'/knowledge/'+encodeURIComponent(id)+'/restore',{}).catch(function(){}); m.textContent=''; loadKnowledge(); }; }
+        loadKnowledge(); }catch(e){ b.disabled=false; setMsg('kn-msg',e.message,false); } }; });
+  }catch(e){ if(e.message!=='session expired') setMsg('kn-msg',e.message,false); }
+}
+var MM_LEVEL={workspace:'Workspace',repo:'Repository',stage:'Stage',workitem:'Work item',person:'Personal',group:'Group',product:'Product'}, MM_SRC={gate:'from a gate decision',revise:'from Send back',message:'from a message at a gate',manual:'added by hand',ci:'from a CI fix'};
+function mmScope(m){ return MM_LEVEL[m.level]+(m.personName?' · '+m.personName:'')+(m.groupName?' · '+m.groupName:'')+(m.productName?' · '+m.productName:'')+(m.repo?' · '+m.repo:'')+(m.stage?' · '+sl(m.stage):'')+(m.workItemTitle&&m.level==='workitem'?' · '+m.workItemTitle:''); }
+function mmCard(m){
+  var st=m.status, acts=[];
+  if(st==='binned'){ if(m.canManage) acts.push('<button class="btn sm" data-mm="restore" data-id="'+esc(m.id)+'">Restore</button>'); }
+  else {
+    if(st==='proposed'&&m.canApprove) acts.push('<button class="btn sm pri" data-mm="approve" data-id="'+esc(m.id)+'">Approve</button>');
+    if(m.canManage) acts.push('<button class="btn sm" data-mm="edit" data-id="'+esc(m.id)+'">Edit</button>');
+    if(m.history&&m.history.length&&m.canManage) acts.push('<button class="btn sm" data-mm="history" data-id="'+esc(m.id)+'">History ('+m.history.length+')</button>');
+    if(st==='active'&&m.canManage) acts.push('<button class="btn sm" data-mm="retire" data-id="'+esc(m.id)+'">Retire</button>');
+    if(st==='retired'&&m.canApprove) acts.push('<button class="btn sm" data-mm="reactivate" data-id="'+esc(m.id)+'">Use again</button>');
+    if(st==='active'&&isAdmin()) acts.push('<button class="btn sm" data-mm="promote" data-id="'+esc(m.id)+'" title="Make it a binding workspace rule">Promote to rule</button>');
+    if(m.canManage) acts.push('<button class="btn sm danger" data-mm="delete" data-id="'+esc(m.id)+'">'+(st==='proposed'?'Dismiss':'Delete')+'</button>');
+  }
+  var chip=(m.stale?'<span class="chip warn" title="No run has been given this note for 60 days — retire it if it no longer applies">unused 60 days</span>':'')+(st==='proposed'?'<span class="chip warn">waiting for approval</span>':st==='retired'?'<span class="chip mut">retired</span>':st==='binned'?'<span class="chip crit">in the bin</span>':'<span class="chip good">active</span>');
+  return '<div class="mmcard" data-mmrow="'+esc(m.id)+'"><div class="mmtop">'+chip+'<span class="chip mut">'+esc(m.kind)+'</span><span class="mmscope">'+esc(mmScope(m))+'</span></div>'
+    +'<div class="mmtext" id="mmt-'+esc(m.id)+'">'+esc(m.text)+'</div>'
+    +'<div class="rs">'+esc(MM_SRC[m.source&&m.source.type]||'')+' · proposed by '+esc(m.proposedByName||who(m.proposedBy))+' · '+esc(fmtDate(m.proposedAt))
+      +(m.approvedBy?' · approved by '+esc(m.approvedByName||who(m.approvedBy)):'')+(m.updatedAt!==m.proposedAt?' · updated by '+esc(m.updatedByName||who(m.updatedBy))+' '+esc(fmtDate(m.updatedAt)):'')
+      +' · used '+(m.uses||0)+'×'+(m.helpful?' · '+m.helpful+' helpful':'')+(m.wrong?' · '+m.wrong+' wrong':'')
+      +(st==='binned'&&m.binExpires?' · removed for good on '+esc(fmtDate(m.binExpires)):'')+'</div>'
+    +(m.source&&m.source.note&&m.source.note!==m.text?'<div class="rs">Original note: “'+esc(m.source.note)+'”</div>':'')
+    +'<div class="mmhist" id="mmh-'+esc(m.id)+'" hidden>'+(m.history||[]).map(function(v,i){ return '<div class="kv"><span class="k">'+esc(v.text)+' <span class="dim">· '+esc(who(v.by))+' '+esc(fmtDate(v.at))+'</span></span><button class="btn sm" data-mm="version" data-id="'+esc(m.id)+'" data-i="'+i+'">Use this wording</button></div>'; }).join('')+'</div>'
+    +(acts.length?'<div class="actions" style="margin-top:8px">'+acts.join('')+'</div>':'')+'</div>';
+}
+async function mmAct(id,verb,body){ var r=await api(T+S.tid+'/memory/'+encodeURIComponent(id)+'/'+verb,body||{}); return r.memory; }
+function mmShowUndo(m){
+  MM_UNDO=m.id; var el=$('mm-undo');
+  el.className='setmsg ok'; el.innerHTML='✓ Moved to the bin — it is no longer given to any run. <button class="btn sm" id="mm-undobtn" style="margin-left:6px">Undo</button>';
+  $('mm-undobtn').onclick=async function(){ this.disabled=true; try{ await mmAct(MM_UNDO,'restore'); el.textContent=''; loadMemory(); }catch(e){ setMsg('mm-undo',e.message,false); } };
+}
+async function loadMemory(){
+  api(T+S.tid+'/memory/scopes').then(function(d){ MM_SCOPES=d; if(window.mmSyncAdd) window.mmSyncAdd(); }).catch(function(){});
+  if(window.mmSyncAdd) window.mmSyncAdd(); loadKnowledge();
+  var q=$('mm-q').value.trim(), stv=$('mm-status').value, lv=$('mm-level').value;
+  try{ var d=await api(T+S.tid+'/memory?offset='+MM_OFF+'&limit=20'+(q?'&q='+encodeURIComponent(q):'')+(stv?'&status='+stv:'')+(lv?'&level='+lv:''));
+    var c=d.counts||{}; $('mm-counts').textContent=(c.active||0)+' active · '+(c.proposed||0)+' waiting'+(c.stale?' · '+c.stale+' unused':'')+(c.binned?' · '+c.binned+' in the bin':'');
+    $('mm-list').innerHTML=d.memories.length?d.memories.map(mmCard).join(''):'<div class="hint" style="margin-top:0">'+(stv==='binned'?'The bin is empty. Deleted memories stay here for '+d.binDays+' days.':q||lv||stv?'No memory matches.':'No memories yet. They are proposed when someone sends work back at a gate, or add one below.')+'</div>';
+    $('mm-pager').innerHTML=d.total>d.limit?'<div class="lpager"><span>'+(d.offset+1)+'–'+Math.min(d.total,d.offset+d.limit)+' of '+d.total+'</span><button class="btn sm" id="mm-prev"'+(d.offset?'':' disabled')+'>‹ Previous</button><button class="btn sm" id="mm-next"'+(d.offset+d.limit<d.total?'':' disabled')+'>Next ›</button></div>':'';
+    if($('mm-prev')){ $('mm-prev').onclick=function(){ MM_OFF=Math.max(0,MM_OFF-20); loadMemory(); }; $('mm-next').onclick=function(){ MM_OFF+=20; loadMemory(); }; }
+    $('mm-budget').value=d.budgetTokens; $('mm-budget').disabled=$('mm-budgetsave').disabled=!isAdmin();
+    $('mm-list').querySelectorAll('[data-mm]').forEach(function(b){ b.onclick=async function(){
+      var id=b.getAttribute('data-id'), verb=b.getAttribute('data-mm');
+      if(verb==='history'){ $('mmh-'+id).hidden=!$('mmh-'+id).hidden; return; }
+      if(verb==='edit'){ var box=$('mmt-'+id); if(box.querySelector('textarea')) return; var old=box.textContent;
+        box.innerHTML='<textarea class="inp" rows="2" maxlength="300" id="mme-'+esc(id)+'">'+esc(old)+'</textarea><div class="actions" style="margin-top:6px"><button class="btn sm pri" id="mmes-'+esc(id)+'">Save</button><button class="btn sm" id="mmec-'+esc(id)+'">Cancel</button></div>';
+        $('mmec-'+id).onclick=function(){ box.textContent=old; };
+        $('mmes-'+id).onclick=function(){ saveAct($('mmes-'+id),'mm-msg',async function(){ await mmAct(id,'edit',{text:$('mme-'+id).value}); loadMemory(); },'Saved — the old wording is kept in its history'); };
+        return; }
+      b.disabled=true;
+      try{ var m=await mmAct(id,verb,verb==='version'?{index:Number(b.getAttribute('data-i'))}:{});
+        if(verb==='delete') mmShowUndo(m); else setMsg('mm-undo',{approve:'Approved — later work items are given it',retire:'Retired — kept, but no longer given to runs',reactivate:'Given to runs again',restore:'Restored',promote:'Now a workspace rule — every run must follow it',version:'Wording restored'}[verb]||'Done',true);
+        loadMemory(); }
+      catch(e){ b.disabled=false; setMsg('mm-undo',e.message,false); } }; });
+  }catch(e){ if(e.message!=='session expired') setMsg('mm-msg',e.message,false); }
+}
+(function(){
+  var deb; $('mm-q').oninput=function(){ clearTimeout(deb); deb=setTimeout(function(){ MM_OFF=0; loadMemory(); },300); };
+  $('mm-status').onchange=$('mm-level').onchange=function(){ MM_OFF=0; loadMemory(); };
+  var sync=function(){ var lv=$('mm-newlevel').value; $('mm-newrepo').hidden=!(lv==='repo'||lv==='stage'); $('mm-newstage').hidden=lv!=='stage'; $('mm-newgroup').hidden=lv!=='group'; $('mm-newprod').hidden=lv!=='product';
+    $('mm-newgroup').innerHTML=(MM_SCOPES.groups||[]).map(function(g){return '<option value="'+esc(g.id)+'">'+esc(g.name)+'</option>'}).join('')||'<option value="">No groups yet — create one in Governance</option>';
+    $('mm-newprod').innerHTML=(MM_SCOPES.products||[]).map(function(x){return '<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>'}).join('')||'<option value="">No products yet — define one in Repositories</option>';
+    $('kn-prod').innerHTML=$('mm-newprod').innerHTML; $('kn-repo').innerHTML=(S.repos||[]).map(function(r){return '<option value="'+esc(r.id)+'">'+esc(r.fullName)+'</option>'}).join('');
+    $('kn-prod').hidden=$('kn-scope').value!=='product'; $('kn-repo').hidden=$('kn-scope').value!=='repo';
+    $('mm-newrepo').innerHTML=(S.repos||[]).map(function(r){return '<option value="'+esc(r.id)+'">'+esc(r.fullName)+'</option>'}).join('');
+    $('mm-newstage').innerHTML=SM_STAGES.map(function(x){return '<option value="'+x+'">'+esc(sl(x))+'</option>'}).join(''); };
+  $('mm-newlevel').onchange=sync; $('kn-scope').onchange=sync;   // filled when the tab opens (stage labels are defined further down)
+  $('mm-add').onclick=async function(){ var btn=$('mm-add'); setMsg('mm-msg',''); btn.disabled=true;
+    try{ var lv=$('mm-newlevel').value;
+      var r=await api(T+S.tid+'/memory',{level:lv,repoId:$('mm-newrepo').value,stage:$('mm-newstage').value,groupId:$('mm-newgroup').value,productId:$('mm-newprod').value,kind:$('mm-newkind').value,text:$('mm-newtext').value.trim()});
+      if(r.duplicate) setMsg('mm-msg','A memory saying nearly the same thing is already there — edit that one instead',false);
+      else { $('mm-newtext').value=''; setMsg('mm-msg',r.memory.status==='proposed'?'Proposed — it is used once an owner, admin or approvals manager approves it':'Added — later work items are given it',true); }
+      MM_OFF=0; loadMemory();
+    }catch(e){ if(e.message!=='session expired') setMsg('mm-msg',e.message,false); }
+    btn.disabled=false; };
+  window.mmSyncAdd=sync;
+  $('mm-budgetsave').onclick=function(){ saveAct($('mm-budgetsave'),'mm-budgetmsg',async function(){ await api(T+S.tid+'/memory/settings',{budgetTokens:Number($('mm-budget').value),knowledgeTokens:Number($('mm-kbudget').value)}); },'Saved'); };
+  $('kn-status').onchange=loadKnowledge;
+  $('kn-add').onclick=async function(){ var f=$('kn-file').files&&$('kn-file').files[0], btn=$('kn-add'); setMsg('kn-msg','');
+    if(!f){ setMsg('kn-msg','Choose a file',false); return; } if(f.size>2*1024*1024){ setMsg('kn-msg','That file is over 2 MB — split it or trim it',false); return; }
+    btn.disabled=true;
+    try{ var b64=await new Promise(function(ok,no){ var rd=new FileReader(); rd.onload=function(){ ok(String(rd.result).split(',')[1]||''); }; rd.onerror=function(){ no(new Error('could not read the file')); }; rd.readAsDataURL(f); });
+      var mt=f.type||(/\.(md|markdown)$/i.test(f.name)?'text/markdown':/\.json$/i.test(f.name)?'application/json':/\.ya?ml$/i.test(f.name)?'application/x-yaml':'text/plain');
+      var a=await api(T+S.tid+'/attachments',{name:f.name,mimeType:mt,dataBase64:b64});
+      var r=await api(T+S.tid+'/knowledge',{attachmentId:a.id||(a.attachment&&a.attachment.id),scope:$('kn-scope').value,productId:$('kn-prod').value,repoId:$('kn-repo').value});
+      $('kn-file').value=''; setMsg('kn-msg',r.file.status==='proposed'?'Proposed — it is used once an owner, admin or approvals manager approves it':'Added — runs are given the passages that fit their work',true); loadKnowledge();
+    }catch(e){ if(e.message!=='session expired') setMsg('kn-msg',e.message,false); }
+    btn.disabled=false; };
+})();
+// "Remembered for this stage" — on a work item, the notes a stage was given the last time it ran.
+function memUsedHtml(s){
+  var u=C.view&&C.view.memoryUsed&&C.view.memoryUsed[s]; if(!u||!u.notes||!u.notes.length) return '';
+  var lvl={stage:'this stage',workitem:'this work item',repo:'repository',workspace:'workspace',person:'personal',group:'group',product:'product'};
+  return '<div class="dlabel" style="margin-top:14px">Remembered for this stage <span class="dim">· '+u.notes.length+' note'+(u.notes.length>1?'s':'')+' · ~'+u.tokens+' tokens</span></div><div class="memused">'
+    +u.notes.map(function(n){ if(!n.id) return '<div class="mmused"><span class="dim">'+esc(n.text)+'</span></div>';
+      return '<div class="mmused" data-mid="'+esc(n.id)+'"><span class="mmtext">'+esc(n.text)+'</span> <span class="dim">· '+esc(lvl[n.level]||n.level)+(n.status!=='active'?' · now '+esc(n.status==='binned'?'in the bin':n.status):'')+'</span>'
+      +'<span class="mmbtns"><button class="btn sm" data-memrate="helpful" title="This helped">Helpful</button><button class="btn sm" data-memrate="wrong" title="This was wrong or did not apply">Wrong</button>'
+      +(n.canManage?(n.status==='binned'?'<button class="btn sm" data-memundo title="Bring it back from the bin">Restore</button>':'<button class="btn sm" data-memdel>Delete</button>')+'<a class="btn sm" href="/app/settings/memory" data-memopen>Edit</a>':'')+'</span></div>'; }).join('')+'</div>';
+}
+document.addEventListener('click',async function(ev){
+  var b=ev.target.closest&&ev.target.closest('[data-memrate],[data-memdel],[data-memundo],[data-memopen]'); if(!b) return;
+  var row=b.closest('[data-mid]'), id=row&&row.getAttribute('data-mid'); if(!id) return;
+  if(b.hasAttribute('data-memopen')){ ev.preventDefault(); STAB='memory'; go('settings'); return; }
+  b.disabled=true;
+  try{
+    if(b.hasAttribute('data-memrate')){ await mmAct(id,'rate',{rating:b.getAttribute('data-memrate')}); b.textContent='✓ '+b.textContent; return; }
+    if(b.hasAttribute('data-memdel')){ await mmAct(id,'delete'); row.querySelector('.mmbtns').innerHTML='<span class="dim">Moved to the bin — no longer given to runs.</span> <button class="btn sm" data-memundo>Undo</button>'; return; }
+    if(b.hasAttribute('data-memundo')){ await mmAct(id,'restore'); row.querySelector('.mmbtns').innerHTML='<span class="dim">Restored.</span>'; return; }
+  }catch(e){ b.disabled=false; b.title=e.message; b.textContent='✗ '+(e.message.length>60?'not allowed':e.message); }
+});
 async function loadKeys(){
   var origin=location.origin;
   $('s-keyuse').textContent='# terminal\nexport SLIPLOOP_URL='+origin+'\nexport SLIPLOOP_API_KEY=ak.…\ncurl -fsSL '+origin+'/cli/sliploop.mjs -o sliploop.mjs\nnode sliploop.mjs run "Add a GET /api/health endpoint with a regression test" --wait\n\n# GitHub Actions: turn a red build into a gated fix\n- if: failure()\n  run: curl -fsSL '+origin+'/cli/sliploop.mjs -o sliploop.mjs && node sliploop.mjs run --from=ci\n  env: { SLIPLOOP_URL: '+origin+', SLIPLOOP_API_KEY: ${{ secrets.SLIPLOOP_API_KEY }} }\n\n# or the API\ncurl -X POST '+origin+'/v1/runs -H "Authorization: Bearer $SLIPLOOP_API_KEY" \\\n  -H "Content-Type: application/json" -d \'{"intent":"…","repo":"owner/name"}\'';
@@ -2305,15 +2732,24 @@ async function loadBilling(){
     $('s-ledger').innerHTML=(d.entries||[]).map(function(e){ return '<div class="lrow"><div class="rt" style="flex:1;min-width:0;overflow-wrap:anywhere">'+esc(e.ref)+'<span class="rs" style="display:block;font-size:11.5px;color:var(--faint)">'+esc(fmtWhen(e.at))+' · balance '+Number(e.balance).toLocaleString()+'</span></div><span class="d '+(e.delta<0?'neg':'pos')+'">'+(e.delta>0?'+':'')+Number(e.delta).toLocaleString()+'</span></div>'; }).join('')||'<div class="hint" style="margin-top:0">No activity yet.</div>';
   }catch(e){ if(e.message!=='session expired') $('s-ledger').innerHTML='<div class="setmsg err">'+esc(e.message)+'</div>'; }
 }
-var AUDIT_LABEL={'chat.linked':'linked a chat identity','billing.plan':'bought a plan','member.invited':'invited a teammate','member.joined':'joined the workspace','member.role':'changed a role','member.removed':'removed a member','schedule.created':'added a schedule','schedule.removed':'removed a schedule','integration.updated':'changed an integration','proposal.dismissed':'dismissed a proposal','product.created':'started a new product','billing.topup':'topped up credits','workitem.prd_edited':'edited a PRD','workitem.submitted':'submitted work','workitem.gate':'decided a gate','workitem.answer':'answered questions','workitem.message':'sent a message','workitem.revise':'revised a stage','workitem.defer':'deferred a requirement','governance.updated':'changed governance','rule.added':'added a rule','rule.removed':'removed a rule','apikey.created':'created an API key','apikey.revoked':'revoked an API key'};
-async function loadAudit(){
-  if(!isAdmin()){ $('s-audit').innerHTML='<div class="hint" style="margin-top:0">Only an owner or admin can read the audit log.</div>'; return; }
-  try{ var d=await api(T+S.tid+'/audit');
-    $('s-audit').innerHTML=(d.entries||[]).map(function(e){ var x=e.detail||{}, bits=[];
+var AUDIT_LABEL={'workitem.stopped':'stopped a step','workitem.closed':'closed a work item','workitem.reopened':'reopened a work item','workitem.restarted':'started a work item again','group.created':'created an approver group','group.updated':'changed an approver group','group.deleted':'deleted an approver group','gate_groups.updated':'set approvers for a repository or work item','embeddings.updated':'changed the embeddings provider','audit.exported':'exported the audit log','chat.linked':'linked a chat identity','billing.plan':'bought a plan','member.invited':'invited a teammate','member.joined':'joined the workspace','member.role':'changed a role','member.removed':'removed a member','schedule.created':'added a schedule','schedule.removed':'removed a schedule','integration.updated':'changed an integration','proposal.dismissed':'dismissed a proposal','product.created':'started a new product','billing.topup':'topped up credits','workitem.prd_edited':'edited a PRD','workitem.submitted':'submitted work','workitem.gate':'decided a gate','workitem.answer':'answered questions','workitem.message':'sent a message','workitem.revise':'revised a stage','workitem.defer':'deferred a requirement','governance.updated':'changed governance','rule.added':'added a rule','rule.removed':'removed a rule','apikey.created':'created an API key','apikey.revoked':'revoked an API key'};
+var AU_NEXT=null;
+function auParams(){ var u=new URLSearchParams(); var q=$('au-q').value.trim(), a=$('au-action').value, f=$('au-from').value, t=$('au-to').value; if(q) u.set('q',q); if(a) u.set('action',a); if(f) u.set('from',f); if(t) u.set('to',t); return u; }
+async function loadAudit(more){
+  if(!isAdmin()){ $('s-audit').innerHTML='<div class="hint" style="margin-top:0">Only an owner or admin can read the audit log.</div>'; $('au-bar').hidden=true; return; }
+  var row=function(e){ var x=e.detail||{}, bits=[];
       if(x.title) bits.push(x.title); if(x.gate) bits.push(gateLabel(x.gate)+' → '+x.decision+(x.approvals?' ('+x.approvals+')':'')); if(x.stage&&!x.gate) bits.push(sl(x.stage)); if(x.text) bits.push('“'+x.text+'”'); if(x.reqId) bits.push(x.reqId+': '+(x.reason||'')); if(x.name) bits.push(x.name); if(x.source) bits.push('via '+x.source);
-      return '<div class="arow"><span class="at">'+esc(fmtWhen(e.at))+'</span><div class="rt"><b>'+esc(who(e.actor))+'</b> '+esc(AUDIT_LABEL[e.action]||e.action)+'<span class="rs">'+esc(bits.join(' · ').slice(0,300))+'</span></div><span class="chip mut">'+esc(e.role)+'</span></div>'; }).join('')||'<div class="hint" style="margin-top:0">Nothing recorded yet.</div>';
+      return '<div class="arow"><span class="at">'+esc(fmtWhen(e.at))+'</span><div class="rt"><b>'+esc(who(e.actor))+'</b> '+esc(AUDIT_LABEL[e.action]||e.action)+'<span class="rs">'+esc(bits.join(' · ').slice(0,300))+'</span></div><span class="chip mut">'+esc(e.role)+'</span></div>'; };
+  var u=auParams(); $('au-csv').href=T+S.tid+'/audit.csv?'+u.toString();
+  if(more&&AU_NEXT) u.set('cursor',AU_NEXT); u.set('limit','50');
+  try{ var d=await api(T+S.tid+'/audit?'+u.toString()); AU_NEXT=d.next||null;
+    var h=(d.entries||[]).map(row).join('');
+    if(more) $('s-audit').insertAdjacentHTML('beforeend',h); else $('s-audit').innerHTML=h||'<div class="hint" style="margin-top:0">Nothing matches.</div>';
+    $('au-more').hidden=!AU_NEXT;
   }catch(e){ if(e.message!=='session expired') $('s-audit').innerHTML='<div class="setmsg err">'+esc(e.message)+'</div>'; }
 }
+(function(){ var t=null; var re=function(){ clearTimeout(t); t=setTimeout(function(){ AU_NEXT=null; loadAudit(); },300); };
+  $('au-q').addEventListener('input',re); ['au-action','au-from','au-to'].forEach(function(id){ $(id).addEventListener('change',re); }); $('au-more').onclick=function(){ loadAudit(true); }; })();
 $('s-wssave').onclick=function(){ saveAct($('s-wssave'),'s-wsmsg',async function(){
   var d=await api(T+S.tid+'/workspace',{name:$('s-wsname').value.trim()});
   S.tenant=d.tenant; S.ws=d.tenant.name; $('crumb').textContent=d.tenant.name;
@@ -2453,6 +2889,23 @@ function fileBox(inputId,listId,msgId){
 }
 var NFILES=fileBox('n-file','n-files','n-err'), CFILES=fileBox('c-file','c-files','c-msgerr');
 async function workItems(){ return (await api(T+S.tid+'/work-items')).items||[]; }
+// ---- server-side lists: search, filter and page on the server ----
+var LQ={};
+function alertMsg(t){ var el=$('an-body'); if(el) el.insertAdjacentHTML('afterbegin','<div class="setmsg err" style="margin-bottom:10px">'+esc(t)+'</div>'); }
+function lq(key,d){ return LQ[key]||(LQ[key]=Object.assign({q:'',status:'',offset:0,limit:25},d||{})); }
+function wiUrl(p){ var u=new URLSearchParams(); ['q','status','source','has','limit','offset'].forEach(function(k){ if(p[k]) u.set(k,String(p[k])); }); return T+S.tid+'/work-items?'+u.toString(); }
+/** Search box (+ status pills with server counts) above a list. */
+function listBar(key,ph,pills,counts){ var st=lq(key);
+  return '<div class="lbar"><input class="inp lsearch" id="'+key+'-q" type="search" maxlength="200" placeholder="'+esc(ph)+'" value="'+esc(st.q)+'" aria-label="'+esc(ph)+'">'
+    +(pills?'<div class="pills">'+pills.map(function(pl){ var n=counts&&counts[pl[0]||'all']; return '<button class="pill'+(st.status===pl[0]?' on':'')+'" data-lqs="'+pl[0]+'">'+esc(pl[1])+(n?' <b>'+n+'</b>':'')+'</button>'; }).join('')+'</div>':'')+'</div>'; }
+function listPager(key,total){ var st=lq(key); if(!total) return ''; var a=st.offset+1, b=Math.min(st.offset+st.limit,total);
+  return '<div class="lpager"><span>'+a+'–'+b+' of '+total+'</span><button class="btn sm" data-lqp="-1"'+(st.offset<=0?' disabled':'')+'>‹ Previous</button><button class="btn sm" data-lqp="1"'+(b>=total?' disabled':'')+'>Next ›</button></div>'; }
+function bindListBar(key,reload){ var st=lq(key), q=$(key+'-q'), t=null;
+  if(q){ q.oninput=function(){ clearTimeout(t); t=setTimeout(function(){ st.q=q.value.trim(); st.offset=0; reload(); },300); }; }
+  document.querySelectorAll('[data-lqs]').forEach(function(b){ if(!b.closest('#'+key+'-bar')) return; b.onclick=function(){ st.status=b.getAttribute('data-lqs'); st.offset=0; reload(); }; });
+  document.querySelectorAll('#'+key+'-pager [data-lqp]').forEach(function(b){ b.onclick=function(){ st.offset=Math.max(0,st.offset+Number(b.getAttribute('data-lqp'))*st.limit); reload(); }; }); }
+/** Keep the caret in the search box when the list is re-drawn under it. */
+function keepFocus(id,fn){ var had=document.activeElement&&document.activeElement.id===id, pos=had?document.activeElement.selectionStart:0; fn(); if(had){ var el=$(id); if(el){ el.focus(); try{ el.setSelectionRange(pos,pos); }catch(e){} } } }
 function listRows(el,items,sel,emptyHtml,onPick){
   $(el).innerHTML=items.length?items.map(function(w){ var where=w.gate?gateLabel(w.gate.kind):(w.stage?sl(w.stage):'starting');
     return '<div class="trow'+(w.id===sel?' sel':'')+'" data-wid="'+esc(w.id)+'" style="grid-template-columns:minmax(0,1fr) auto"><div class="tt"><b>'+esc(w.title)+'</b><div class="sub">'+srcTag(w.source)+esc(where)+' · '+esc(fmtWhen(w.createdAt))+'</div></div><div class="tprog">'+statusChip(w.status)+'</div></div>'; }).join(''):emptyHtml;
@@ -2474,8 +2927,9 @@ $('n-pkg').onchange=pkgPick;
 var PRD_SEL=null, PRD_EDIT=false, PRD_T=null, AF_T=null;
 async function loadPrd(wid){
   if(wid) PRD_SEL=wid;
-  try{ var items=(await workItems()).filter(function(w){ return w.prd||w.stage==='prd'||(w.path||[]).indexOf('prd')>=0; });
-    items.sort(function(a,b){ var ga=a.gate&&a.gate.kind==='prd_approval'?0:1, gb=b.gate&&b.gate.kind==='prd_approval'?0:1; return ga-gb||(a.createdAt<b.createdAt?1:-1); });
+  try{ var st=lq('pr',{limit:20}), d0=await api(wiUrl({q:st.q,status:st.status,has:'prd',limit:st.limit,offset:st.offset})), items=d0.items||[];
+    keepFocus('pr-q',function(){ $('pr-bar').innerHTML=listBar('pr','Search PRDs…',[['','All'],['waiting','Awaiting approval'],['done','Shipped']],d0.counts); });
+    $('pr-pager').innerHTML=listPager('pr',d0.total); bindListBar('pr',function(){ loadPrd(); });
     if(!PRD_SEL&&items.length) PRD_SEL=items[0].id;
     listRows('pr-list',items,PRD_SEL,'<div style="padding:26px 18px;text-align:center;color:var(--muted)">No PRDs yet. Draft one above — it will appear here when the PRD agent has written it.</div>',function(id){ PRD_SEL=id; PRD_EDIT=false; setUrl('/app/prd/'+id,true); loadPrd(); });
     if(!PRD_SEL){ $('pr-doc').innerHTML=''; return; }
@@ -2483,18 +2937,18 @@ async function loadPrd(wid){
     var v=await api(T+S.tid+'/work-items/'+encodeURIComponent(wid)); if(VIEW!=='prd'||PRD_SEL!==wid) return;   // a newer selection won
     var e=v.engine||{}, d=e.prd, atGate=v.status==='awaiting_gate'&&v.gate&&v.gate.kind==='prd_approval', cov=e.coverage&&e.coverage.prd, q=e.quality&&e.quality.prd;
     var gov=(await api(T+S.tid+'/governance')).governance, cfg=(await api(T+S.tid+'/config')).config||{}, sm=(cfg.stageModels||{}).prd; if(PRD_SEL!==wid) return;
-    if(!d){ $('pr-doc').innerHTML='<div class="card"><div class="section-h"><h2>'+esc(v.workItem.title)+'</h2></div><p class="lead" style="font-size:13px">'+(v.status==='running'||v.status==='queued'?'The PRD agent is working on this — it will appear here when it reaches the gate.':'This work item has no PRD — it was small enough to go straight to a fix.')+'</p><div class="actions"><button class="btn" id="pr-open">Open in the run console</button></div></div>'; $('pr-open').onclick=function(){ openWork(wid); }; if(v.status==='running'||v.status==='queued'){ clearTimeout(PRD_T); PRD_T=setTimeout(function(){ if(VIEW==='prd') loadPrd(); },3000); } return; }
+    if(!d){ $('pr-doc').innerHTML='<div class="card"><div class="section-h"><h2>'+esc(v.workItem.title)+'</h2></div><p class="lead" style="font-size:13px">'+(v.status==='running'||v.status==='queued'?'The PRD agent is working on this — it will appear here when it reaches the gate.':v.status==='awaiting_input'?'The PRD agent has questions for you before it can write the PRD — answer them in the run console.':v.status==='failed'?'The PRD stage failed before it produced a PRD — see why, and re-run it, in the run console.':v.status==='closed'?'This work item was closed before a PRD was written.':(v.path||[]).indexOf('prd')<0?'This work item has no PRD — it was small enough to go straight to a fix.':'No PRD yet.')+'</p><div class="actions"><button class="btn" id="pr-open">Open in the run console</button></div></div>'; $('pr-open').onclick=function(){ openWork(wid); }; if(v.status==='running'||v.status==='queued'){ clearTimeout(PRD_T); PRD_T=setTimeout(function(){ if(VIEW==='prd') loadPrd(); },3000); } return; }
     var list=function(a){ return (a||[]).length?'<ol class="ears">'+a.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ol>':'<p class="hint" style="margin-top:0">None listed.</p>'; };
     var bodyHtml=PRD_EDIT
       ?'<div class="dlabel">Problem</div><textarea class="inp" id="ps-problem" rows="4">'+esc(d.problem||'')+'</textarea><div class="dlabel">Acceptance criteria — one per line</div><textarea class="inp" id="ps-ac" rows="8">'+esc((d.acceptanceCriteria||[]).join('\n'))+'</textarea><div class="dlabel">Out of scope — one per line</div><textarea class="inp" id="ps-oos" rows="3">'+esc((d.outOfScope||[]).join('\n'))+'</textarea>'
       :'<div class="dlabel">Problem</div><p style="margin:0 0 4px;font-size:13.5px;line-height:1.55">'+esc(d.problem||'')+'</p><div class="dlabel">Acceptance criteria</div>'+list(d.acceptanceCriteria)+((d.scope||[]).length?'<div class="dlabel">Scope</div>'+list(d.scope):'')+'<div class="dlabel">Out of scope</div>'+list(d.outOfScope)+((d.openQuestions||[]).length?'<div class="dlabel">Open questions → flagged for Dev</div>'+list(d.openQuestions):'');
-    $('pr-doc').innerHTML='<div class="card"><div class="section-h"><h2>'+esc(v.workItem.title)+'</h2>'+statusChip(v.status)+'</div>'
+    $('pr-doc').innerHTML='<div class="card"><div class="section-h prdhead"><h2>'+esc(v.workItem.title)+'</h2>'+(atGate?'<span class="chip warn">awaiting approval</span>':d.approvedBy?'<span class="chip good">approved</span>':statusChip(v.status))+'</div>'
       +'<div class="hint" style="margin-top:0">Drafted by the PRD agent'+(d.editedBy?' · edited by '+esc(who(d.editedBy))+' '+esc(fmtWhen(d.editedAt)):'')+' · '+esc((v.repo&&v.repo.fullName)||'')+'</div>'
-      +'<div class="docmeta"><div><span>Approver</span><b>'+(gov.adminOnlyGates.indexOf('prd_approval')>=0?'Owner or admin':'Any member')+'</b></div><div><span>Model used</span><b>'+esc((sm&&sm.model)||cfg.model||'default')+'</b></div><div><span>Human edits</span><b>'+(d.humanEdits||0)+'</b></div><div><span>Coverage check</span><b>'+(cov?(cov.pass?'all covered':(cov.unmet||[]).length+' not covered'):'—')+'</b></div><div><span>Quality</span><b>'+(q?q.score+' / 100':'—')+'</b></div></div>'
+      +'<div class="docmeta"><div><span>Approver</span><b>'+esc(v.whoDecides||(gov.adminOnlyGates.indexOf('prd_approval')>=0?'Owner or admin':'Any member'))+'</b></div><div><span>Model used</span><b>'+esc((sm&&sm.model)||cfg.model||'default')+'</b></div><div><span>Human edits</span><b>'+(d.humanEdits||0)+'</b></div><div><span>Coverage check</span><b>'+(cov?(cov.pass?'all covered':(cov.unmet||[]).length+' not covered'):'—')+'</b></div><div><span>Quality</span><b>'+(q?q.score+' / 100':'—')+'</b></div></div>'
       +bodyHtml
       +'<div class="actions">'+(PRD_EDIT?'<button class="btn pri" id="ps-save">Save edits</button><button class="btn" id="ps-cancel">Cancel</button>'
-        :(atGate?'<button class="btn pri" id="ps-approve"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>Approve PRD</button><button class="btn" id="ps-edit">✎ Edit yourself</button><button class="btn" id="ps-changes">Request changes</button>':'')+'<button class="btn" id="pr-open">Open in the run console</button>')+'</div>'
-      +(atGate&&!PRD_EDIT?'<textarea class="inp" id="ps-note" rows="2" style="margin-top:10px" placeholder="What should change? (for Request changes)"></textarea>':'')
+        :(atGate?'<button class="btn pri" id="ps-approve"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>Approve PRD</button><button class="btn" id="ps-edit"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>✎ Edit yourself</button><button class="btn" id="ps-changes"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>Request changes</button>':'')+'<button class="btn" id="pr-open">Open in the run console</button>')+'</div>'
+      +(atGate&&!PRD_EDIT&&v.canDecide?'<textarea class="inp" id="ps-note" rows="2" style="margin-top:10px" placeholder="What should change? (for Request changes)"></textarea>':'')
       +(atGate?'':'<div class="hint">'+(v.status==='done'||(v.reached||[]).indexOf('dev')>=0||(v.reached||[]).indexOf('ux')>=0?'This PRD was approved. To change it now, revise the PRD stage from the run console — everything after it re-runs.':'')+'</div>')
       +'<div class="setmsg" id="ps-msg"></div></div>';
     var b;
@@ -2514,8 +2968,11 @@ $('pr-go').onclick=async function(){ var t=$('pr-intent').value.trim(); if(t.len
 var AF_SEL=null;
 async function loadAutofix(){
   $('af-curl').textContent='curl -X POST '+location.origin+'/v1/signals \\\n  -H "Authorization: Bearer $SLIPLOOP_API_KEY" -H "Content-Type: application/json" \\\n  -d \'{"kind":"error_spike","title":"Token auto-refresh failed","detail":"<log lines or stack trace>",\n       "source":"log daemon","occurrences":1204,"firstSeen":"07:41 IST","file":"server/services/token.py"}\'';
-  api(T+S.tid+'/governance').then(function(d){ $('af-ci').textContent=d.governance.autoFixCi?'on':'off'; }).catch(function(){});
-  try{ var items=(await workItems()).filter(function(w){ return w.source==='ci'||w.source==='signal'; });
+  api(T+S.tid+'/governance').then(function(d){ var hasApp=((S.gh&&S.gh.installations)||[]).some(function(i){return i.kind==='app'});
+    $('af-ci').textContent=!d.governance.autoFixCi?'off':hasApp?'on':'on — but needs the GitHub App (connect it in Settings → Repositories)'; }).catch(function(){});
+  try{ var st=lq('af',{limit:20}), d0=await api(wiUrl({q:st.q,status:st.status,source:'ci,signal',limit:st.limit,offset:st.offset})), items=d0.items||[];
+    keepFocus('af-q',function(){ $('af-bar').innerHTML=listBar('af','Search fixes…',[['','All'],['waiting','Waiting on you'],['progress','In progress'],['done','Done'],['failed','Failed']],d0.counts); });
+    $('af-pager').innerHTML=listPager('af',d0.total); bindListBar('af',function(){ loadAutofix(); });
     if(!AF_SEL&&items.length) AF_SEL=items[0].id;
     listRows('af-list',items,AF_SEL,'<div style="padding:26px 18px;text-align:center;color:var(--muted)">Nothing has needed fixing yet. When a build fails or your monitoring reports a signal, the fix appears here.</div>',function(id){ AF_SEL=id; loadAutofix(); });
     if(!AF_SEL||!items.some(function(w){return w.id===AF_SEL})){ $('af-doc').innerHTML=''; return; }
@@ -2534,8 +2991,8 @@ async function loadAutofix(){
       +'<div style="margin-top:10px"><div class="okline"><i>'+(files.length?'✓':'·')+'</i><span>'+(files.length?files.length+' file'+(files.length>1?'s':'')+' changed on a branch — nothing merged':'no files changed yet')+'</span></div>'
       +'<div class="okline"><i>'+(green?'✓':'·')+'</i><span>'+(green?'tests pass, including the regression test for this problem':(tests.verdict?'tests: '+esc(tests.verdict):'tests have not run yet'))+'</span></div>'
       +'<div class="okline"><i>'+(pr?'✓':'·')+'</i><span>'+(pr?'draft pull request is open: <a class="prlink" href="'+esc(pr)+'" target="_blank" rel="noopener">review on GitHub ↗</a>':'no pull request yet')+'</span></div></div>'
-      +'<div class="actions">'+(v.status==='awaiting_gate'&&v.gate&&v.gate.kind!=='merge_confirmation'?'<button class="btn pri" id="af-approve"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>Approve · '+esc(gateLabel(v.gate.kind))+'</button><button class="btn" id="af-back">Send back</button>':'')+'<button class="btn" id="af-open">Open in the run console</button></div>'
-      +(v.status==='awaiting_gate'?'<textarea class="inp" id="af-note" rows="2" style="margin-top:10px" placeholder="What is wrong with this fix? (for Send back)"></textarea>':'')
+      +'<div class="actions">'+(v.status==='awaiting_gate'&&v.gate&&v.gate.kind!=='merge_confirmation'?'<button class="btn pri" id="af-approve"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>Approve · '+esc(gateLabel(v.gate.kind))+'</button><button class="btn" id="af-back"'+(v.canDecide?'':' disabled title="This gate is decided by '+esc(v.whoDecides||'an owner or admin')+'"')+'>Send back</button>':'')+'<button class="btn" id="af-open">Open in the run console</button></div>'
+      +(v.status==='awaiting_gate'&&v.canDecide?'<textarea class="inp" id="af-note" rows="2" style="margin-top:10px" placeholder="What is wrong with this fix? (for Send back)"></textarea>':'')
       +'<div class="setmsg" id="af-msg"></div></div>';
     var b;
     $('af-open').onclick=function(){ openWork(wid); };
@@ -2554,20 +3011,21 @@ async function loadAnalytics(){
   try{ var a=await api(T+S.tid+'/analytics'); if(VIEW!=='analytics') return; var d=a.delivery, c=a.cost;
     var tile=function(v,l,sub){ return '<div class="card stat"><div class="n mono">'+v+'</div><div class="l">'+esc(l)+(sub?'<br><span style="color:var(--faint)">'+esc(sub)+'</span>':'')+'</div></div>'; };
     var lead=d.leadTimeHours==null?'—':(d.leadTimeHours<1?Math.max(1,Math.round(d.leadTimeHours*60))+' min':d.leadTimeHours<48?d.leadTimeHours.toFixed(1)+' h':(d.leadTimeHours/24).toFixed(1)+' d');
-    var h='<div class="grid g4" style="margin-bottom:16px">'+tile(d.shipped,'Shipped',d.workItems+' work items · '+d.inFlight+' in flight')+tile(lead,'Lead time','request → shipped, median')+tile(d.autonomyRate==null?'—':d.autonomyRate+'%','Autonomy rate','shipped without rework')+tile(d.tokensPerStep==null?'—':d.tokensPerStep.toLocaleString(),'Tokens per step',d.tokens.toLocaleString()+' in total')+'</div>';
+    var h='<div class="grid g4" style="margin-bottom:16px">'+tile(d.shipped,'Shipped',d.workItems+' work items · '+d.inFlight+' in flight')+tile(lead,'Lead time',lead==='—'?'appears once a work item is shipped (merged and confirmed)':'request → shipped, median')+tile(d.autonomyRate==null?'—':d.autonomyRate+'%','Autonomy rate',d.autonomyRate==null?'appears once a work item is shipped':'shipped without rework')+tile(d.tokensPerStep==null?'—':d.tokensPerStep.toLocaleString(),'Tokens per step',d.tokens.toLocaleString()+' in total')+'</div>';
     h+='<div class="card" style="margin-bottom:16px"><div class="section-h"><h2>Context efficiency</h2><span class="tag" style="margin:0 0 0 auto">input tokens should stay flat as the repository grows</span></div><div class="grid g4"><div class="mcard"><div class="v">'+(d.inputTokensPerStep==null?'—':d.inputTokensPerStep.toLocaleString())+'</div><div class="l">Input tokens per step</div>'+spark(d.inputTrend||[],null)+'</div><div class="mcard"><div class="v">'+(d.cachedShare==null?'—':d.cachedShare+'%')+'</div><div class="l">of input served from the provider\'s prompt cache</div></div></div><div class="hint">Each stage starts from the repository index and the files relevant to its work item instead of exploring the codebase. See Settings → Repositories for what is indexed.</div></div>';
     h+='<div class="card" style="margin-bottom:16px"><div class="section-h"><h2>Insights &amp; proposals</h2><span class="tag" style="margin:0 0 0 auto">read from your numbers</span></div>'
       +(a.proposals.length?a.proposals.map(function(p){ return '<div class="prop"><b>'+esc(p.title)+'</b><p>'+esc(p.why)+'</p><p style="font-family:var(--font-m);font-size:12px">'+esc(p.evidence)+'</p><div class="actions" style="margin-top:10px"><button class="btn pri sm" data-papprove="'+esc(p.id)+'">Approve → open the PRD gate</button><button class="btn sm" data-pdismiss="'+esc(p.id)+'">Dismiss</button></div></div>'; }).join('')
         :'<div class="hint" style="margin-top:0">'+(a.metrics.length?'Every tracked metric is on target and nothing is failing repeatedly. No change proposed.':'Nothing to propose yet. Proposals appear when a product metric goes off its target, or when work items keep failing at the same stage.')+(a.accepted?' '+a.accepted+' proposal'+(a.accepted>1?'s':'')+' accepted so far.':'')+'</div>')+'<div class="setmsg" id="an-msg"></div></div>';
     h+='<div class="card" style="margin-bottom:16px"><div class="section-h"><h2>Product metrics</h2><span class="tag" style="margin:0 0 0 auto">reported by your product</span></div>'
       +(a.metrics.length?'<div class="grid g4">'+a.metrics.map(function(m){ var cls=m.onTarget===null?'':(m.onTarget?'color:var(--good)':'color:var(--crit)');
-          return '<div class="mcard"><div class="v">'+esc(String(m.value))+esc(m.unit)+'</div><div class="l">'+esc(m.label)+(m.feature?' · '+esc(m.feature):'')+'</div><div class="t" style="'+cls+'">'+(m.onTarget===null?'no target set':(m.onTarget?'▲ on target':'▼ off target')+' · '+(m.goodWhen==='below'?'≤ ':'≥ ')+esc(String(m.target))+esc(m.unit))+(m.change==null?'':' · '+(m.change>0?'+':'')+Number(m.change.toFixed(2)))+'</div>'+spark(m.points,m.target)+'</div>'; }).join('')+'</div>'
+          return '<div class="mcard" style="position:relative">'+(isAdmin()?'<button class="xbtn" data-delmetric="'+esc(m.name)+'" title="Stop tracking this metric" aria-label="Remove '+esc(m.label)+'" style="position:absolute;top:6px;right:6px">✕</button>':'')+'<div class="v">'+esc(String(m.value))+esc(m.unit)+'</div><div class="l">'+esc(m.label)+(m.feature?' · '+esc(m.feature):'')+'</div><div class="t" style="'+cls+'">'+(m.onTarget===null?'no target set':(m.onTarget?'▲ on target':'▼ off target')+' · '+(m.goodWhen==='below'?'≤ ':'≥ ')+esc(String(m.target))+esc(m.unit))+(m.change==null?'':' · '+(m.change>0?'+':'')+Number(m.change.toFixed(2)))+'</div>'+spark(m.points,m.target)+'</div>'; }).join('')+'</div>'
         :'<div class="hint" style="margin-top:0">No metrics yet. Have your product (or a nightly job) report the numbers that matter — each with a target — and this page tracks them and proposes a change when one slips.</div><pre class="out" style="white-space:pre-wrap;margin-top:10px">curl -X POST '+esc(location.origin)+'/v1/metrics \\\n  -H "Authorization: Bearer $SLIPLOOP_API_KEY" -H "Content-Type: application/json" \\\n  -d \'{"name":"email_open_rate","label":"Weekly email opens","unit":"%","value":38,"target":25,"feature":"weekly-pnl-email"}\'</pre>')+'</div>';
     h+='<div class="section-h" style="margin:4px 0 10px"><h2>Cost attribution</h2><span class="tag" style="margin:0 0 0 auto">showback · tokens</span></div><div class="grid g2" style="margin-bottom:16px">'+costTable('By repository',c.byRepo,'Repository')+costTable('By member',c.byMember,'Started by')+costTable('By source',c.bySource,'Came from')
       +'<div class="card" style="min-width:0"><div class="section-h"><h2>By stage</h2></div>'+(c.byStage.length?'<table class="ctable"><tr><th>Stage</th><th class="n">Tokens</th></tr>'+c.byStage.map(function(r){return '<tr><td>'+esc(sl(r.stage))+'</td><td class="n">'+r.tokens.toLocaleString()+'</td></tr>'}).join('')+'</table>':'<div class="hint" style="margin-top:0">No per-stage cost recorded yet.</div>')+'</div></div>';
     h+='<div class="card"><div class="section-h"><h2>Most expensive work items</h2></div>'+(c.top.length?'<table class="ctable"><tr><th>Work item</th><th>Status</th><th class="n">Tokens</th></tr>'+c.top.map(function(r){return '<tr data-wid="'+esc(r.id)+'" style="cursor:pointer"><td>'+esc(r.title)+'</td><td>'+statusChip(r.status)+'</td><td class="n">'+r.tokens.toLocaleString()+'</td></tr>'}).join('')+'</table>':'<div class="hint" style="margin-top:0">No runs yet.</div>')+'</div>';
     $('an-body').innerHTML=h;
     $('an-body').querySelectorAll('tr[data-wid]').forEach(function(r){ r.onclick=function(){ openWork(r.getAttribute('data-wid')); }; });
+    $('an-body').querySelectorAll('[data-delmetric]').forEach(function(b){ b.onclick=async function(){ var n=b.getAttribute('data-delmetric'); b.disabled=true; try{ await api(T+S.tid+'/analytics/metrics/'+encodeURIComponent(n),null,'DELETE'); loadAnalytics(); }catch(e){ b.disabled=false; alertMsg(e.message); } }; });
     $('an-body').querySelectorAll('[data-papprove]').forEach(function(b){ b.onclick=async function(){ b.disabled=true; try{ var r=await api(T+S.tid+'/analytics/proposals/'+encodeURIComponent(b.getAttribute('data-papprove')),{action:'approve'}); openWork(r.workItemId); }catch(e){ b.disabled=false; setMsg('an-msg',e.message,false); } }; });
     $('an-body').querySelectorAll('[data-pdismiss]').forEach(function(b){ b.onclick=async function(){ b.disabled=true; try{ await api(T+S.tid+'/analytics/proposals/'+encodeURIComponent(b.getAttribute('data-pdismiss')),{action:'dismiss'}); loadAnalytics(); }catch(e){ b.disabled=false; setMsg('an-msg',e.message,false); } }; });
   }catch(e){ if(e.message!=='session expired') $('an-body').innerHTML='<div class="card"><div class="setmsg err">'+esc(e.message)+'</div></div>'; }
@@ -2609,7 +3067,9 @@ async function loadInvites(){
 }
 $('s-invadd').onclick=function(){ saveAct($('s-invadd'),'s-invmsg',async function(){
   var d=await api(T+S.tid+'/users/invites',{email:$('s-invemail').value.trim(),role:$('s-invrole').value}); $('s-invemail').value='';
-  var box=$('s-invonce'); box.hidden=false; box.innerHTML='<div class="tokenbox"><b>Send this link to '+esc(d.email)+' — it is shown only now.</b><code id="s-invlink"></code><button class="btn sm" id="s-invcopy">Copy link</button></div>';
+  var box=$('s-invonce'); box.hidden=false;
+  if(d.emailed){ box.innerHTML='<div class="tokenbox"><b>Invitation emailed to '+esc(d.email)+'.</b> <span class="dim">The link goes only to their inbox — that is how it proves the address is theirs. It expires in 7 days.</span></div>'; loadInvites(); return; }
+  box.innerHTML='<div class="tokenbox"><b>Send this link to '+esc(d.email)+' — it is shown only now.'+(d.emailError?' <span class="dim">(Not emailed: '+esc(d.emailError)+'.)</span>':'')+'</b><code id="s-invlink"></code><button class="btn sm" id="s-invcopy">Copy link</button></div>';
   $('s-invlink').textContent=d.link; $('s-invcopy').onclick=function(){ navigator.clipboard&&navigator.clipboard.writeText(d.link).then(function(){ $('s-invcopy').textContent='Copied'; }); };
   loadInvites();
 },'Invitation created'); };
@@ -2668,16 +3128,20 @@ $('s-linkgo').onclick=function(){ saveAct($('s-linkgo'),'s-linkmsg',async functi
 async function loadPlans(){
   try{ var d=await api(T+S.tid+'/billing/plans'), admin=isAdmin();
     $('s-plancur').textContent=d.current==='team'?'Team · until '+fmtDate(d.until):'Free';
-    $('s-plans').innerHTML=d.plans.map(function(p){ var cur=p.id===d.current||(p.id==='managed'&&d.model==='managed');
+    $('s-plans').innerHTML=d.plans.map(function(p){ var cur=p.id===d.current, inuse=p.id==='managed'&&d.model==='managed';
       var btn=p.action==='buy'?(admin?'<button class="btn pri sm" data-plan="buy">Buy 30 days</button>':'<span class="hint" style="margin:0">Ask an owner to upgrade</span>'):p.action==='contact'?'<a class="btn sm" href="/contact?topic=sales" target="_blank" rel="noopener">Talk to us</a>':p.action==='remove-key'?'<span class="hint" style="margin:0">Using your own model key. Remove it in Settings → Models to run on ours.</span>':'';
-      return '<div class="mcard"'+(cur?' style="border-color:var(--accent)"':'')+'><div class="l" style="margin:0;font-weight:700;color:var(--fg);font-size:14px">'+esc(p.label)+(cur?' <span class="chip good" style="margin-left:6px">current</span>':'')+'</div><div class="v" style="font-size:18px;margin-top:6px">'+esc(p.price)+'</div><ul style="margin:8px 0 10px;padding-left:18px;font-size:12.5px;color:var(--muted)">'+p.points.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul>'+btn+'</div>'; }).join('');
+      return '<div class="mcard"'+(cur?' style="border-color:var(--accent)"':'')+'><div class="l" style="margin:0;font-weight:700;color:var(--fg);font-size:14px">'+esc(p.label)+(cur?' <span class="chip good" style="margin-left:6px">your plan</span>':inuse?' <span class="chip mut" style="margin-left:6px" title="How model calls are paid — on any plan">model calls billed here</span>':'')+'</div><div class="v" style="font-size:18px;margin-top:6px">'+esc(p.price)+'</div><ul style="margin:8px 0 10px;padding-left:18px;font-size:12.5px;color:var(--muted)">'+p.points.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul>'+btn+'</div>'; }).join('');
     document.querySelectorAll('#s-plans [data-plan]').forEach(function(b){ b.onclick=function(){ buyPlan(b); }; });
   }catch(e){ if(e.message!=='session expired') setMsg('s-planmsg',e.message,false); }
 }
 async function rzpOpen(o,description,done){
   if(!window.Razorpay) await new Promise(function(ok,no){ var sc=document.createElement('script'); sc.src='https://checkout.razorpay.com/v1/checkout.js'; sc.onload=ok; sc.onerror=function(){ no(new Error('could not load the payment page')); }; document.head.appendChild(sc); });
   new window.Razorpay({key:o.keyId,order_id:o.order.id,amount:o.order.amount,currency:'INR',name:'Sliploop',description:description,prefill:{email:S.email},
-    handler:async function(p){ try{ done(await api(T+S.tid+'/billing/verify',{orderId:p.razorpay_order_id,paymentId:p.razorpay_payment_id,signature:p.razorpay_signature})); }catch(e){ done(null,e); } }}).open();
+    // The server applies a payment only once Razorpay's own API shows it captured; that can trail the checkout by a few seconds.
+    handler:async function(p){ var body={orderId:p.razorpay_order_id,paymentId:p.razorpay_payment_id,signature:p.razorpay_signature};
+      try{ for(var k=0;k<10;k++){ var r=await api(T+S.tid+'/billing/verify',body); if(!r.pending) return done(r); await new Promise(function(ok){ setTimeout(ok,3000); }); }
+        done(null,new Error('Payment received — Razorpay is still confirming it. It is applied automatically within a few minutes; no need to pay again.')); }
+      catch(e){ done(null,e); } }}).open();
 }
 async function buyPlan(btn){ setMsg('s-planmsg',''); btn.disabled=true;
   try{ var o=await api(T+S.tid+'/billing/subscribe',{}); await rzpOpen(o,'Team plan · 30 days',function(r,e){ if(e) setMsg('s-planmsg',e.message,false); else { setMsg('s-planmsg','Team plan active',true); loadPlans(); } }); }
@@ -2694,7 +3158,7 @@ async function topUp(amountInr,btn){ setMsg('s-topupmsg',''); btn.disabled=true;
   btn.disabled=false; }
 
 // ---- tasks ----
-var STATUS_META={running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused']};
+var STATUS_META={closed:['mut','closed'],running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused']};
 function statusChip(st){ var m=STATUS_META[st]||['mut',st||'—']; return '<span class="chip '+m[0]+'">'+(m[0]==='mut'?'':'<span class="dot" style="background:var(--'+(m[0]==='acc'?'accent':m[0])+')"></span> ')+esc(m[1])+'</span>'; }
 function prOf(u){ return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
 // CI on the pull request, as one line: shown wherever someone is about to approve or merge it.
@@ -2713,29 +3177,44 @@ function miniPipe(w){
     var c=w.status==='done'||i<cur?'d':i===cur?(w.status==='failed'?'f':w.status==='running'||w.status==='queued'?'r':w.status==='awaiting_gate'||w.status==='awaiting_input'?'g':'i'):'i';
     return '<i class="'+c+'"></i>'; }).join('')+'</span>';
 }
+var pickTimer=null;
+async function loadPicker(){
+  clearTimeout(pickTimer);
+  try{
+    if(BOOT&&BOOT.initial&&BOOT.initial.view==='console') BOOT.initial.items=null;
+    var res=await Promise.all([api(wiUrl({status:'waiting',limit:20})),api(wiUrl({status:'progress',limit:20})),api(wiUrl({status:'done,failed,closed',limit:8}))]); if(VIEW!=='console'||C) return;
+    var waiting=res[0].items||[], running=(res[1].items||[]).filter(function(w){return w.status!=='paused'}), recent=res[2].items||[], totals=[res[0].total||0,(res[1].counts&&res[1].counts.progress)||running.length,0];
+    [waiting,running,recent].forEach(function(l){ l.forEach(function(w){ S.items[w.id]=w; }); });
+    var row=function(w){ var where=w.gate?gateLabel(w.gate.kind)+' · '+sl(w.gate.stage):(w.stage?sl(w.stage):'starting');
+      return '<div class="trow" data-wid="'+esc(w.id)+'"><div class="tt"><b>'+esc(w.title||String(w.rawRequest||'').slice(0,70))+'</b><div class="sub">'+esc(where)+' · '+esc(fmtWhen(w.updatedAt||w.createdAt))+'</div></div><div class="tprog">'+miniPipe(w)+statusChip(w.status)+'</div><div class="meta"><span>'+(w.costTokens?w.costTokens.toLocaleString()+' tok':'')+'</span></div></div>'; };
+    var group=function(t,list,hint,total){ return list.length?'<div class="pickgroup"><div class="dlabel">'+esc(t)+' <span class="dim">'+(total&&total>list.length?list.length+' of '+total:list.length)+'</span></div>'+(hint?'<p class="hint" style="margin:0 0 8px">'+esc(hint)+'</p>':'')+'<div class="tasktable">'+list.map(row).join('')+'</div></div>':''; };
+    var h=group('Waiting on you',waiting,'A gate or a question is holding these — open one to decide.'+(totals[0]>waiting.length?' Tasks lists them all.':''),totals[0])+group('Running now',running,'')+group('Recent',recent,'');
+    $('c-pick').innerHTML=h; $('c-pickempty').hidden=!!h;
+    document.querySelectorAll('#c-pick .trow').forEach(function(r){ r.onclick=function(){ openWork(r.getAttribute('data-wid')); }; });
+    if(running.length) pickTimer=setTimeout(function(){ if(VIEW==='console'&&!C) loadPicker(); },4000);
+  }catch(e){ if(e.message!=='session expired'){ $('c-pick').innerHTML=''; $('c-pickempty').hidden=false; } }
+}
 var TASK_FILTER='all', tasksTimer=null;
 var FILTERS=[['all','All',function(){return true}],['waiting','Waiting on you',function(w){return w.status==='awaiting_gate'||w.status==='awaiting_input'}],['progress','In progress',function(w){return w.status==='running'||w.status==='queued'||w.status==='paused'}],['done','Done',function(w){return w.status==='done'}],['failed','Failed',function(w){return w.status==='failed'}]];
 async function loadTasks(){
   clearTimeout(tasksTimer);
+  var st=lq('tq',{status:''});
   try{
     var seeded=BOOT&&BOOT.initial&&BOOT.initial.items; if(seeded) BOOT.initial.items=null;   // painted from the page itself the first time
-    var d=seeded?cleanData(seeded):await api(T+S.tid+'/work-items'); var items=d.items||[]; S.items={};
-    items.forEach(function(w){S.items[w.id]=w;});
-    var count=function(f){return items.filter(f).length};
-    $('st-active').textContent=count(function(w){return w.status!=='done'&&w.status!=='failed'});
-    $('st-gate').textContent=count(FILTERS[1][2]); $('st-done').textContent=count(FILTERS[3][2]);
-    $('taskFilters').innerHTML=FILTERS.map(function(f){ var n=count(f[2]); return '<button class="pill'+(TASK_FILTER===f[0]?' on':'')+'" data-f="'+f[0]+'">'+esc(f[1])+(f[0]!=='all'&&n?' <b>'+n+'</b>':'')+'</button>'; }).join('');
-    document.querySelectorAll('#taskFilters .pill').forEach(function(b){ b.onclick=function(){ TASK_FILTER=b.getAttribute('data-f'); loadTasks(); }; });
-    var fn=FILTERS.filter(function(f){return f[0]===TASK_FILTER})[0][2], shown=items.filter(fn);
-    if(!items.length){ $('tasktable').innerHTML='<div style="padding:34px 20px;text-align:center;color:var(--muted)">No work items yet. <a style="color:var(--accent-ink);font-weight:600;cursor:pointer" data-newwork="1">Start your first run →</a></div>'; return; }
-    if(!shown.length){ $('tasktable').innerHTML='<div style="padding:30px 20px;text-align:center;color:var(--muted)">Nothing here.</div>'; }
-    else $('tasktable').innerHTML=shown.map(function(w){
+    var d=seeded&&!st.q&&!st.status&&!st.offset?cleanData(seeded):await api(wiUrl({q:st.q,status:st.status,limit:st.limit,offset:st.offset}));
+    var items=d.items||[], c=d.counts||{}; items.forEach(function(w){S.items[w.id]=w;});
+    if(!st.q){ $('st-active').textContent=(c.all||0)-(c.done||0)-(c.failed||0)-(c.closed||0); $('st-gate').textContent=c.waiting||0; $('st-done').textContent=c.done||0; $('st-failed').textContent=c.failed||0; }
+    keepFocus('tq-q',function(){ $('tq-bar').innerHTML=listBar('tq','Search work items by title or request…',[['','All'],['waiting','Waiting on you'],['progress','In progress'],['done','Done'],['failed','Failed'],['closed','Closed']],c); });
+    if(!items.length) $('tasktable').innerHTML=!st.q&&!st.status&&!(c.all)?'<div style="padding:34px 20px;text-align:center;color:var(--muted)">No work items yet. <a style="color:var(--accent-ink);font-weight:600;cursor:pointer" data-newwork="1">Start your first run →</a></div>':'<div style="padding:30px 20px;text-align:center;color:var(--muted)">Nothing matches.</div>';
+    else $('tasktable').innerHTML=items.map(function(w){
       var pr=prOf(w.prUrl), where=w.gate?gateLabel(w.gate.kind)+' · '+sl(w.gate.stage):(w.stage?sl(w.stage):'starting');
       return '<div class="trow" data-wid="'+esc(w.id)+'">'
-        +'<div class="tt"><b>'+esc(w.title||w.rawRequest.slice(0,70))+'</b><div class="sub">'+srcTag(w.source)+(w.kind?'<span class="kindtag">'+esc(w.kind)+'</span> ':'')+esc(where)+' · '+esc(new Date(w.createdAt).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}))+'</div></div>'
+        +'<div class="tt"><b>'+esc(w.title||w.rawRequest.slice(0,70))+'</b><div class="sub">'+srcTag(w.source)+(w.kind?'<span class="kindtag">'+esc(w.kind)+'</span> ':'')+esc(where)+' · by '+esc(who(w.createdByName||w.createdBy))+' · '+esc(fmtWhen(w.createdAt))+(w.updatedBy?' · updated by '+esc(who(w.updatedBy))+' '+esc(fmtWhen(w.updatedAt)):'')+'</div></div>'
         +'<div class="tprog">'+miniPipe(w)+statusChip(w.status)+'</div>'
         +'<div class="meta"><span>'+(w.costTokens?w.costTokens.toLocaleString()+' tok':'')+'</span>'+(pr?'<a class="prlink" href="'+esc(pr)+'" target="_blank" rel="noopener">PR ↗</a>':'')+'</div></div>';
     }).join('');
+    $('tq-pager').innerHTML=listPager('tq',d.total);
+    bindListBar('tq',loadTasks);
     document.querySelectorAll('#tasktable .trow').forEach(function(row){ row.onclick=function(ev){ if(ev.target.closest('a')) return; openWork(row.getAttribute('data-wid')); }; });
     if(items.some(function(w){return w.status==='running'||w.status==='queued'}) && VIEW==='tasks') tasksTimer=setTimeout(function(){ if(VIEW==='tasks') loadTasks(); },4000);
   }catch(e){ if(e.message!=='session expired') $('tasktable').innerHTML='<div style="padding:30px;text-align:center;color:var(--crit)">'+esc(e.message)+'</div>'; }
@@ -2798,7 +3277,7 @@ async function openWork(wid,o){
   }catch(e){
     if(C!==mine||e.message==='session expired') return;
     closeWork(); $('c-live').hidden=true; $('c-empty').hidden=false; show('console',{path:'/app/work',replace:true});
-    $('c-empty').querySelector('.lead').textContent=/not found/i.test(e.message)?'That work item was not found in this workspace.':'Could not open that work item ('+e.message+'). Try again from Tasks.';
+    $('c-pickempty').hidden=false; $('c-pickempty').querySelector('.lead').textContent=/not found/i.test(e.message)?'That work item was not found in this workspace.':'Could not open that work item ('+e.message+'). Try again from Tasks.';
   }
 }
 var LAST_WID=null;
@@ -2860,8 +3339,8 @@ function timings(){
   var t={}, open={}, gate={}, now=Date.now();
   var g=function(s){ return t[s]||(t[s]={work:0,wait:0,runs:0}); };
   C.events.forEach(function(e){ var p=e.payload||{}, s=p.stage, ts=Date.parse(e.ts);
-    if(e.type==='stage_start'&&s){ open[s]=ts; g(s).runs++; }
-    else if((e.type==='stage_done'||e.type==='error')&&s&&open[s]){ g(s).work+=ts-open[s]; delete open[s]; }
+    if(e.type==='stage_start'&&s){ open[s]=ts; g(s).runs++; if(!g(s).first) g(s).first=e.ts; }
+    else if((e.type==='stage_done'||e.type==='error')&&s&&open[s]){ g(s).work+=ts-open[s]; delete open[s]; g(s).last=e.ts; }
     else if(e.type==='run.finished'||e.type==='run.error'){ Object.keys(open).forEach(function(k){ g(k).work+=ts-open[k]; delete open[k]; }); }
     else if(e.type==='gate_open'&&s){ gate[s]=ts; }
     else if(e.type==='gate_decided'&&s&&gate[s]){ g(s).wait+=ts-gate[s]; delete gate[s]; }
@@ -2895,8 +3374,22 @@ function renderHeader(){
     (e.triage.risk||[]).filter(function(r){return r!=='standard'}).forEach(function(r){ chips+='<span class="mtag risk">'+esc(r)+'</span>'; }); }
   if(e.repairAttempts) chips+='<span class="mtag risk">repair ×'+esc(e.repairAttempts)+'</span>';
   var hpr=prOf(v.prUrl);
-  $('c-meta').innerHTML=chips+'<span>'+esc(v.repo?v.repo.fullName:'')+' · '+esc(fmtWhen(wi.createdAt))+'</span>'+(hpr?' <a class="prlink" href="'+esc(hpr)+'" target="_blank" rel="noopener">Pull request #'+esc(prNum(hpr))+' ↗</a>':'')+(v.ci&&v.ci.state==='failing'?' <a class="prlink cibad" href="'+esc(hpr+'/checks')+'" target="_blank" rel="noopener">✗ CI failing</a>':v.ci&&v.ci.state==='passing'?' <span class="prlink ciok">✓ CI</span>':'');
+  $('c-meta').innerHTML=chips+'<span>'+esc(v.repo?v.repo.fullName:'')+' · created by '+esc(who(v.createdByName||wi.createdBy))+' '+esc(fmtWhen(wi.createdAt))+(v.updatedBy?' · updated by '+esc(who(v.updatedBy))+' '+esc(fmtWhen(v.updatedAt)):'')+'</span>'+(hpr?' <a class="prlink" href="'+esc(hpr)+'" target="_blank" rel="noopener">Pull request #'+esc(prNum(hpr))+' ↗</a>':'')+(v.ci&&v.ci.state==='failing'?' <a class="prlink cibad" href="'+esc(hpr+'/checks')+'" target="_blank" rel="noopener">✗ CI failing</a>':v.ci&&v.ci.state==='passing'?' <span class="prlink ciok">✓ CI</span>':'');
   var m=STATUS_META[v.status]||['mut',v.status]; $('c-state').className='chip '+m[0]; $('c-state').textContent=(v.stage?sl(v.stage)+' · ':'')+m[1];
+  // Who may stop a step or close the item: its submitter, or someone who runs the workspace (the server decides; this only hides buttons).
+  var can=!!v.canControl, cl=v.closed;
+  $('c-ctl').innerHTML=can?((v.status==='running'?'<button class="btn sm danger" id="c-stop" title="Stops the step that is running now. The work item keeps what it had saved before this step; you can revise or continue it later.">■ Stop this step</button>':'')
+    +(cl?'':'<button class="btn sm" id="c-close" title="Ends this work item: nothing more runs, and its gates can no longer be decided. A running step is stopped first. It can be reopened.">Close work item</button>')):'';
+  $('c-closed').hidden=!cl; $('c-closed').innerHTML=cl?'<b>Closed</b> by '+esc(who(cl.by))+' · '+esc(fmtWhen(cl.at))+(cl.reason?' — “'+esc(cl.reason)+'”':'')+'. Nothing more runs on it.'+(can?' <button class="btn sm" id="c-reopen">Reopen</button>':''):'';
+  if(v.repo&&v.repo.removed&&!cl){ $('c-closed').hidden=false; $('c-closed').innerHTML='<b>'+esc(v.repo.fullName)+'</b> was removed from this workspace. This work item keeps its history; connect the repository again in Settings → Repositories to continue it.'; }
+  var ctl=async function(verb,body,btn){ btn.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/'+verb,body||{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(false); } }catch(e){ btn.disabled=false; setMsg('c-msgerr',e.message,false); } };
+  on('c-stop',function(b){ ctl('stop',{},b); });
+  // Closing is confirmed in place (no browser dialog): a short line with an optional reason.
+  on('c-close',function(b){ var box=$('c-closed'); box.hidden=false;
+    box.innerHTML='<b>Close this work item?</b> Nothing more will run on it'+(v.status==='running'?', and the running step is stopped':'')+'. It can be reopened.<div class="setrow" style="margin-top:8px"><input class="inp" id="c-closewhy" maxlength="500" placeholder="Why? (optional)"><button class="btn sm danger" id="c-closeyes">Close it</button><button class="btn sm" id="c-closeno">Keep it open</button></div>';
+    on('c-closeno',function(){ box.hidden=true; box.innerHTML=''; });
+    on('c-closeyes',function(y){ ctl('close',{reason:$('c-closewhy').value.trim()},y); }); });
+  on('c-reopen',function(b){ ctl('reopen',{},b); });
   $('c-elapsed').textContent=leadTime();
   $('c-request').textContent=wi.rawRequest; $('c-reqbox').hidden=!wi.rawRequest||wi.rawRequest.trim()===String(wi.title||'').trim();
   var turn=$('c-turn'), path=v.path, i=path.indexOf(v.stage)+1;
@@ -2968,9 +3461,22 @@ function renderTab(){
   if(C.tab==='coverage'){ pane.innerHTML=coverageHtml(e,s); bindCoverage(); return; }
   if(C.tab==='cost'){ pane.innerHTML=costHtml(e); return; }
 }
+function stageWho(s,e,tm){
+  var dec=null; for(var i=C.events.length-1;i>=0;i--){ var x=C.events[i]; if(x.type==='obs.gate.decided'||x.type==='gate_decided'){ var p=(x.payload&&(x.payload.payload||x.payload))||{}; if(p.stage===s){ dec={by:p.by,decision:p.decision,at:x.ts}; break; } } }
+  var appr=({prd:e.prd,ux:e.design,deploy:e.deploy,gtm:e.gtm,infra_plan:e.infra})[s];
+  var bits=[];
+  if(tm&&tm.first) bits.push('<div><span>Started</span><b>'+esc(fmtWhen(tm.first))+'</b></div>');
+  if(tm&&tm.last) bits.push('<div><span>Last finished</span><b>'+esc(fmtWhen(tm.last))+'</b></div>');
+  if(tm&&tm.runs>1) bits.push('<div><span>Runs of this stage</span><b>'+tm.runs+'</b></div>');
+  var by=(appr&&appr.approvedBy)||(dec&&dec.decision==='approve'&&dec.by);
+  if(by) bits.push('<div><span>Approved by</span><b>'+esc(by==='auto'||/^auto/.test(by)?'auto-approved':who(by))+'</b></div>');
+  else if(dec&&dec.by) bits.push('<div><span>Decided by</span><b>'+esc(who(dec.by))+' ('+esc(dec.decision)+')</b></div>');
+  return bits.length?'<div class="docmeta" style="margin-bottom:10px">'+bits.join('')+'</div>':'';
+}
 function overviewHtml(s,e,st){
   var q=e.quality&&e.quality[s], cost=e.trace&&e.trace.perStageCost&&e.trace.perStageCost[s], tm=timings()[s], h='';
   if(st==='pending'&&!(cost!=null)) return notRun(s);
+  h+=stageWho(s,e,tm);
   if(s==='triage'&&e.triage){ h+='<p class="lead" style="font-size:13.5px">'+esc(e.triage.rationale||'')+'</p>'+kv('Kind',esc(e.triage.kind))+kv('Surface',esc(e.triage.surface))+kv('Complexity',esc(e.triage.complexity))+kv('Risk',esc((e.triage.risk||[]).join(', ')))+kv('Path chosen',esc(C.view.path.map(sl).join(' → '))); }
   else if(s==='research'&&e.research){ h+='<p class="lead" style="font-size:13.5px">'+esc(e.research.findings||'')+'</p>'+listHtml('Assumptions',e.research.assumptions)+(e.research.recommendation?'<div class="dlabel">Recommendation</div><p class="lead" style="font-size:13px">'+esc(e.research.recommendation)+'</p>':''); }
   else if(s==='prd'&&e.prd&&C.editPrd){ h+='<div class="dlabel">Problem</div><textarea class="inp" id="p-problem" rows="3">'+esc(e.prd.problem||'')+'</textarea><div class="dlabel">Acceptance criteria — one per line</div><textarea class="inp" id="p-ac" rows="7">'+esc((e.prd.acceptanceCriteria||[]).join('\n'))+'</textarea><div class="dlabel">Out of scope — one per line</div><textarea class="inp" id="p-oos" rows="3">'+esc((e.prd.outOfScope||[]).join('\n'))+'</textarea><div class="actions"><button class="btn pri sm" id="p-save">Save edits</button><button class="btn sm" id="p-cancel">Cancel</button></div><div class="setmsg" id="p-msg"></div>'; }
@@ -2982,6 +3488,8 @@ function overviewHtml(s,e,st){
     h+=(pr?'<a class="btn pri" href="'+esc(pr)+'" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:10px">Open the pull request ↗</a>':'<p class="lead" style="font-size:13.5px">The pull request opens when the PR gate is approved. Nothing is merged by the platform.</p>')
       +(e.deploy&&e.deploy.approvedBy?kv('PR approved by',esc(e.deploy.approvedBy)):'')+(e.deploy&&e.deploy.mergedBy?kv('Merged — confirmed by',esc(e.deploy.mergedBy)+' · '+esc(fmtWhen(e.deploy.mergedAt))):'')+(e.deploy&&e.deploy.rolledBack?kv('Rolled back','yes'):''); }
   else h+='<p class="lead" style="font-size:13.5px">'+(st==='running'?'Working…':'No artifact recorded for this stage.')+'</p>';
+  h+=memUsedHtml(s);
+  var ku=C.view&&C.view.knowledgeUsed; if(ku&&ku.files&&ku.files.length&&s===(C.view.reached||[])[0]) h+='<div class="dlabel" style="margin-top:14px">Knowledge files given to this work item <span class="dim">· ~'+ku.tokens+' tokens</span></div><div class="hint" style="margin-top:4px">'+ku.files.map(esc).join(' · ')+'</div>';
   h+='<div style="margin-top:12px">'+kv('Status','<span style="text-transform:capitalize">'+esc(st.replace(/_/g,' '))+'</span>')+(q?kv('Quality',q.score+' / 100 <span class="dim">(bar '+q.bar+')</span>'):'')+(cost!=null?kv('Tokens','<span class="mono">'+Number(cost).toLocaleString()+'</span>'):'')+(tm&&tm.work?kv('Time',esc(fmtDur(tm.work))+(tm.runs>1?' <span class="dim">· '+tm.runs+' runs</span>':'')):'')+'</div>';
   return h;
 }
@@ -3038,7 +3546,7 @@ function bindCoverage(){ document.querySelectorAll('#c-tabpane [data-defer]').fo
 function costHtml(e){
   var per=(e.trace&&e.trace.perStageCost)||{}, keys=C.view.path.filter(function(s){return per[s]!=null}), max=1, tot=0; keys.forEach(function(k){ max=Math.max(max,per[k]); tot+=per[k]; });
   var h=keys.length?keys.map(function(k){ return '<div class="crow"><span class="vn">'+esc(sl(k))+'</span><span class="vbar"><i class="w" style="width:'+(per[k]/max*100)+'%"></i></span><span class="vt mono">'+Number(per[k]).toLocaleString()+'</span></div>'; }).join('')+kv('Total across stages','<span class="mono">'+tot.toLocaleString()+' tokens</span>'):'<div class="empty">No token usage recorded yet.</div>';
-  var runs=C.view.runs||[]; if(runs.length) h+='<div class="dlabel" style="margin-top:14px">Steps</div>'+runs.map(function(r,i){ return '<div class="kv"><span class="k">'+(i+1)+' · '+esc(r.action||'start')+' <span class="dim">· '+esc(fmtWhen(r.createdAt))+'</span></span><b class="mono">'+esc(String(r.state).replace(/_/g,' '))+' · '+Number(r.costTokens||0).toLocaleString()+'</b></div>'; }).join('');
+  var runs=C.view.runs||[]; if(runs.length) h+='<div class="dlabel" style="margin-top:14px">Steps</div>'+runs.map(function(r,i){ return '<div class="kv"><span class="k">'+(i+1)+' · '+esc(r.action||'start')+(r.by?' by '+esc(who(r.by)):'')+' <span class="dim">· '+esc(fmtWhen(r.createdAt))+(r.updatedAt&&r.updatedAt!==r.createdAt?' → '+esc(fmtClock(r.updatedAt)):'')+'</span></span><b class="mono">'+esc(String(r.state).replace(/_/g,' '))+' · '+Number(r.costTokens||0).toLocaleString()+'</b></div>'; }).join('');
   if(e.budget&&e.budget.ceilingTokens) h+=kv('Budget ceiling','<span class="mono">'+Number(e.budget.spentTokens||0).toLocaleString()+' / '+Number(e.budget.ceilingTokens).toLocaleString()+'</span>');
   return h;
 }
@@ -3250,7 +3758,7 @@ function renderRight(){
       +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>'+(k==='pr_approval'?'Approve the pull request':k==='prd_approval'?'Approve PRD':'Approve')+'</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='failed'){
     var lastErr=''; for(var i=C.events.length-1;i>=0;i--){ var ev=C.events[i]; if(ev.type==='error'||ev.type==='run.error'){ lastErr=String((ev.payload||{}).error||''); break; } }
-    h='<div class="gatebox bad"><div class="gh"><b>Stopped at '+esc(sl(v.stage||'triage'))+'</b></div>'+(lastErr?'<p class="gp mono" style="overflow-wrap:anywhere">'+esc(lastErr.slice(0,400))+'</p>':'')+(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':'<p class="gp">Submit the request again from New work.</p>')+'<div class="setmsg" id="g-err"></div></div>';
+    h='<div class="gatebox bad"><div class="gh"><b>Stopped at '+esc(sl(v.stage||'triage'))+'</b></div>'+(lastErr?'<p class="gp mono" style="overflow-wrap:anywhere">'+esc(lastErr.slice(0,400))+'</p>':'')+(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':(v.canControl?'<div class="actions"><button class="btn sm" id="g-restart">↻ Start again</button></div>':'<p class="gp">It stopped before saving any progress — whoever started it can start it again.</p>'))+'<div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='done'){
     h='<div class="gatebox ok"><div class="gh"><b>Shipped</b></div><p class="gp">Merged — confirmed by '+esc(who(e.deploy&&e.deploy.mergedBy)||'a human')+'.</p>'+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener">Open the pull request ↗</a>':'')+'</div>';
   }
@@ -3261,6 +3769,7 @@ function renderRight(){
   var b;
   on('g-approve',function(b){ act('gate',{decision:'approve'},b,'g-err'); });
   on('g-cifix',function(b){ act('ci-fix',{},b,'g-err'); });
+  on('g-restart',function(b){ act('restart',{},b,'g-err'); });
   on('g-cifollow',async function(b){ b.disabled=true; try{ var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/ci-followup',{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(false); } setMsg('g-err',(r.existing?'Already opened: ':'Opened ')+'a work item to fix those tests.',true); }catch(e){ b.disabled=false; setMsg('g-err',e.message,false); } });
   on('g-reject',function(b){ act('gate',{decision:'reject',note:$('c-msg').value.trim()||undefined},b,'g-err'); });
   on('g-changes',function(b){ var txt=$('c-msg').value.trim(); if(!txt){ $('c-msg').focus(); setMsg('g-err','Write what should change in the message box below, then press Request changes',false); return; } act('message',{text:txt,attachmentIds:CFILES.ids()},b,'g-err').then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); });
@@ -3271,15 +3780,35 @@ function renderRight(){
   var items=[]; (e.conversation||[]).forEach(function(c){ items.push({at:c.at,role:c.role,stage:c.stage,by:c.by,text:c.text}); });
   (e.questions||[]).forEach(function(r){ items.push({at:r.askedAt,role:'agent',stage:r.stage,text:r.questions.map(function(q,i){return (i+1)+'. '+q}).join('\n')}); if(r.answeredAt) items.push({at:r.answeredAt,role:'user',stage:r.stage,by:r.answeredBy,text:(r.answers||[]).map(function(a,i){return (i+1)+'. '+a}).join('\n')}); });
   items.sort(function(a,b){ return a.at<b.at?-1:1; });
-  $('c-convo').innerHTML=items.length?items.map(function(c){ return '<div class="cmsg '+(c.role==='user'?'me':'ag')+'"><div class="mh">'+(c.role==='user'?esc(who(c.by)||'you'):esc(sl(c.stage))+' agent')+' <span>· '+esc(sl(c.stage))+' · '+esc(fmtWhen(c.at))+'</span></div><div class="mb">'+esc(c.text)+'</div></div>'; }).join('')
-    :'<div class="empty" style="padding:12px 0">No messages yet. Tell the agent what to change, or revise a stage and everything after it re-runs.</div>';
+  CONVO_ITEMS=items;
+  $('c-convo').innerHTML=(items.length?items.map(function(c,i){ return '<div class="cmsg '+(c.role==='user'?'me':'ag')+'"><div class="mh">'+(c.role==='user'?esc(who(c.by)||'you'):esc(sl(c.stage))+' agent')+' <span>· '+esc(sl(c.stage))+' · '+esc(fmtWhen(c.at))+'</span>'+(c.role==='user'&&c.text&&c.text.length>=5?' <button class="linkbtn" data-remember="'+i+'" title="Keep this for later work">Remember this</button>':'')+'</div><div class="mb">'+esc(c.text)+'</div><div class="rembox" id="rem-'+i+'" hidden></div></div>'; }).join('')
+    :'<div class="empty" style="padding:12px 0">No messages yet. Tell the agent what to change, or revise a stage and everything after it re-runs.</div>')
+    +(((v.meta&&v.meta.attachments)||[]).length?'<div class="dlabel" style="margin-top:12px">Files attached to this work item</div><div class="attrow">'+v.meta.attachments.map(function(a){ return '<span class="fchip"><span title="'+esc(a.name)+'">'+esc(a.name)+'</span><button data-kn-save="'+esc(a.id)+'" title="Save as a knowledge file for later work">Save to knowledge</button></span>'; }).join('')+'</div><div class="setmsg" id="c-knmsg"></div>':'');
   var busy=isRunning(), reached=(v.reached||[]).indexOf(s)>=0;
   $('c-send').disabled=busy||!e.status; $('c-revise').disabled=busy||!reached; $('c-msg').disabled=busy;
   $('c-msg').placeholder=busy?'A step is running — you can message once it stops.':'Message the '+sl(v.stage||s)+' agent…';
   $('c-revise').innerHTML='↻ Revise '+esc(sl(s))+' &amp; re-run downstream';
 }
 $('c-rule').onclick=async function(){ var txt=$('c-msg').value.trim(); if(txt.length<5){ $('c-msg').focus(); setMsg('c-msgerr','Write the rule in the message box first',false); return; }
-  try{ await api(T+S.tid+'/rules',{text:txt,source:'conversation'}); setMsg('c-msgerr','Saved as a rule — every future run will follow it',true); }catch(e){ if(e.message!=='session expired') setMsg('c-msgerr',e.message,false); } };
+  try{ if(isAdmin()){ await api(T+S.tid+'/rules',{text:txt,source:'conversation'}); setMsg('c-msgerr','Saved as a rule — every future run will follow it',true); }
+    else { var r=await api(T+S.tid+'/memory',{level:'workspace',kind:'convention',text:txt}); setMsg('c-msgerr',r.duplicate?'A memory saying nearly the same is already there':'Proposed as a workspace memory — an admin can approve it or promote it to a rule',true); } }
+  catch(e){ if(e.message!=='session expired') setMsg('c-msgerr',e.message,false); } };
+var CONVO_ITEMS=[];
+document.addEventListener('click',async function(ev){
+  var b=ev.target.closest&&ev.target.closest('[data-remember],[data-remsave],[data-kn-save]'); if(!b||!C) return;
+  if(b.hasAttribute('data-kn-save')){ var id=b.getAttribute('data-kn-save'); b.disabled=true;
+    try{ var r=await api(T+S.tid+'/knowledge',{attachmentId:id,scope:'repo',repoId:C.view.workItem.repoId,workItemId:C.view.workItem.id}); b.textContent=r.file.status==='proposed'?'✓ proposed':'✓ saved'; }
+    catch(e){ b.disabled=false; setMsg('c-knmsg',e.message,false); } return; }
+  if(b.hasAttribute('data-remember')){ var i=b.getAttribute('data-remember'), box=$('rem-'+i), it=CONVO_ITEMS[Number(i)]; if(!box||!it) return;
+    if(!box.hidden){ box.hidden=true; return; }
+    box.hidden=false; box.innerHTML='<div class="setrow"><select class="inp" id="remlv-'+i+'" style="flex:0 0 200px"><option value="person">Just me</option><option value="workitem">This work item</option><option value="stage">'+esc(sl(it.stage))+' stage on this repository</option><option value="repo">This repository</option><option value="workspace">Whole workspace</option></select>'
+      +'<input class="inp" id="remtx-'+i+'" maxlength="300" value="'+esc(String(it.text).replace(/\s+/g,' ').slice(0,300))+'"><button class="btn sm pri" data-remsave="'+i+'">Save</button></div><div class="setmsg" id="remmsg-'+i+'"></div>';
+    return; }
+  if(b.hasAttribute('data-remsave')){ var j=b.getAttribute('data-remsave'), item=CONVO_ITEMS[Number(j)], lv=$('remlv-'+j).value; b.disabled=true;
+    try{ var w=C.view.workItem, r2=await api(T+S.tid+'/memory',{level:lv,text:$('remtx-'+j).value.trim(),kind:lv==='person'?'preference':'lesson',repoId:w.repoId,workItemId:w.id,stage:(lv==='stage'||lv==='workitem')?item.stage:undefined});
+      setMsg('remmsg-'+j,r2.duplicate?'Already remembered':r2.memory.status==='proposed'?'Proposed — used once someone approves it':'Remembered',true); }
+    catch(e){ b.disabled=false; setMsg('remmsg-'+j,e.message,false); } }
+});
 $('c-send').onclick=function(){ var txt=$('c-msg').value.trim(); if(txt.length<2){ setMsg('c-msgerr','Write a message',false); return; } act('message',{text:txt,attachmentIds:CFILES.ids()},$('c-send')).then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); };
 $('c-revise').onclick=function(){ if(!C) return; var txt=$('c-msg').value.trim(); if(txt.length<2){ $('c-msg').focus(); setMsg('c-msgerr','Say what to change in '+sl(C.sel)+', then press Revise',false); return; } act('revise',{stage:C.sel,text:txt,attachmentIds:CFILES.ids()},$('c-revise')).then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); };
 </script>

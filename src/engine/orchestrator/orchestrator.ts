@@ -4,6 +4,7 @@
 // LocalDispatcher or isolated JobDispatcher). Humans are in the loop at every gate + via clarify
 // questions. Nothing merges or deploys unless AIDLC_AUTO_MERGE is explicitly enabled. See AIDLC-DESIGN.md.
 
+import { pickForStage, memoryBrief, DEFAULT_MEMORY_BUDGET, type MemoryNote } from '../../memory/pick';
 import type { Model, DecisionLog } from '../types';
 import type {
     Orchestrator, WorkItem, WorkItemStore, Stage, Gate, GateDecision, Dag,
@@ -30,6 +31,7 @@ export type AidlcEvent =
     | { type: 'gate_open'; stage: Stage; workItemId: string; gate: Gate }
     | { type: 'gate_decided'; stage: Stage; workItemId: string; decision: GateDecision; by?: string }
     | { type: 'repair'; workItemId: string; attempt: number }
+    | { type: 'memory_used'; stage: Stage; workItemId: string; ids: string[]; tokens: number }
     | { type: 'error'; stage: Stage; workItemId: string; error: string };
 
 export interface SupervisorConfig {
@@ -67,6 +69,9 @@ export interface SupervisorDeps {
     /** The team's standing rules ("correct it once, it holds across every run") — injected into EVERY
      *  stage's brief, so each agent follows them without being told again. */
     rules?: string[];
+    /** Team memories for this work item (control-plane ranked); each stage takes its share within memoryBudget tokens. */
+    memories?: MemoryNote[];
+    memoryBudget?: number;
     /** The repository's code map from the context index — stable text placed at the head of every brief. */
     contextMap?: string;
     /** Reference material the human attached (already rendered as text) — appended to every stage's brief. */
@@ -79,6 +84,7 @@ function slugifyKey(s: string): string {
 }
 
 export class Supervisor implements Orchestrator {
+    private memoryReported = new Set<string>();
     private readonly dag: Dag;
     constructor(private readonly deps: SupervisorDeps) {
         this.dag = deps.dag || AIDLC_DAG;
@@ -852,7 +858,10 @@ export class Supervisor implements Orchestrator {
             ? `\nWORKSPACE RULES (standing instructions from this team — follow every one; they hold across every run and outrank your defaults):\n${rules.slice(0, 40).map((r) => `- ${r}`).join('\n')}\n`
             : '';
         const refPart = this.deps.reference ? `\n${this.deps.reference}\n` : '';
-        const clarifyBlock = clarifyPart + convPart + attachPart + refPart + rulesPart;
+        const mem = pickForStage(this.deps.memories, stage, this.deps.memoryBudget ?? DEFAULT_MEMORY_BUDGET);
+        // Reported once per stage per step: a quality-revise rebuilds the brief, but that is not a second use.
+        if (mem.notes.length && !this.memoryReported.has(`${wi.id}/${stage}`)) { this.memoryReported.add(`${wi.id}/${stage}`); this.emit({ type: 'memory_used', stage, workItemId: wi.id, ids: mem.notes.map((n) => n.id), tokens: mem.tokens }); }
+        const clarifyBlock = clarifyPart + convPart + attachPart + refPart + rulesPart + memoryBrief(mem.notes);
         // Dev/Fix/re-planned-PRD get the feature's prior change chain so they build on the latest state.
         const lineage = (stage === 'dev' || stage === 'fix' || stage === 'prd') ? await this.featureHistoryBlock(wi) : '';
         const box = wi.sandbox;
@@ -863,13 +872,19 @@ export class Supervisor implements Orchestrator {
         const repairBlock = (wi.repairAttempts || 0) > 0 && wi.tests?.verdict === 'red'
             ? `\nREPAIR — Testing failed your previous attempt (repair ${wi.repairAttempts}/${MAX_REPAIR_ATTEMPTS}). FIX these specific failures, don't rebuild from scratch:\n${wi.tests.functional?.details || 'see testing output'}\n`
             : '';
+        // Re-running the PRD (a request for changes, a revise, a message) starts FROM the current PRD — including the
+        // human's own edits — and changes only what was asked. It is never silently rewritten from scratch.
+        const prdNow = wi.prd as (Prd & { humanEdits?: number; editedBy?: string }) | undefined;
+        const currentPrdBlock = prdNow
+            ? `\nCURRENT PRD — revise THIS, do not start over. ${prdNow.humanEdits ? `A person edited it by hand (${prdNow.humanEdits} edit${prdNow.humanEdits > 1 ? 's' : ''}${prdNow.editedBy ? `, last by ${prdNow.editedBy}` : ''}): keep their wording and criteria unless the new instruction changes them. ` : ''}Apply the latest instruction from the conversation and keep everything else:\n${J({ problem: prdNow.problem, acceptanceCriteria: prdNow.acceptanceCriteria, outOfScope: prdNow.outOfScope, scope: (prdNow as any).scope })}\n`
+            : '';
         switch (stage) {
             case 'triage':
                 return `Classify this request:\n"""${wi.origin.rawRequest}"""\n${clarifyBlock}Ground briefly in the codebase, then output the triage JSON (kind/surface/complexity/risk/rationale) — or a needsInput clarify request if the type is genuinely ambiguous.`;
             case 'research':
                 return `Ambiguous/open-ended request:\n"""${wi.origin.rawRequest}"""\nTriage: ${J(wi.triage)}\n${clarifyBlock}Investigate and propose 2-3 approaches with trade-offs + a recommendation. Output the JSON.`;
             case 'prd':
-                return `Feature request:\n"""${wi.origin.rawRequest}"""\nTriage: ${J(wi.triage)}\n${lineage}${clarifyBlock}Establish the feature lineage (feature.search/history), ground it in the codebase, and produce the PRD JSON (or a needsInput clarify request).`;
+                return `Feature request:\n"""${wi.origin.rawRequest}"""\nTriage: ${J(wi.triage)}\n${lineage}${currentPrdBlock}${clarifyBlock}Establish the feature lineage (feature.search/history), ground it in the codebase, and produce the PRD JSON (or a needsInput clarify request).`;
             case 'ux':
                 return `PRD:\n${J(wi.prd)}\n${clarifyBlock}Produce the design spec JSON (conform to the existing design system).`;
             case 'fix':

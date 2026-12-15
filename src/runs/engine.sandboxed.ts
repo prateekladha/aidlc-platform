@@ -50,7 +50,7 @@ export class SandboxedEngine implements Engine {
         const job: RunJob = {
             runId: run.id, tenantId: ctx.tenantId, engine, config, secrets,
             action: input.action || { type: 'start' }, engineItem: input.engineItem, autoApproveStages: input.autoApproveStages || [],
-            rules: input.rules, workflow: input.workflow, attachments: input.attachments, startBranch: input.startBranch,
+            rules: input.rules, memories: input.memories, memoryBudget: input.memoryBudget, knowledge: input.knowledge, workflow: input.workflow, attachments: input.attachments, startBranch: input.startBranch,
             modelViaProxy: viaProxy || undefined, mode: input.mode, spine: (input.spine as RunJob['spine']) ?? null, semanticPaths: input.semanticPaths,
             workItem: { title: wi.title, rawRequest: wi.rawRequest, createdBy: wi.createdBy },
             repo: { fullName: repo.fullName, defaultBranch: repo.defaultBranch },

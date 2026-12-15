@@ -13,7 +13,9 @@ import { setting } from '../config/secrets';
 export type SsoProvider = 'google' | 'github';
 export interface SsoProfile { provider: SsoProvider; email: string; name?: string; login?: string;
     /** As the provider gave them (Google), or the best split of a single display name (GitHub). The person can correct both. */
-    firstName?: string; lastName?: string }
+    firstName?: string; lastName?: string; avatarUrl?: string }
+/** A provider's photo URL, only if it is a plain https address on that provider's image hosts. */
+const photo = (v: unknown, hosts: RegExp): string | undefined => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' && hosts.test(u.hostname) ? u.href.slice(0, 500) : undefined; } catch { return undefined; } };
 const clean = (v: unknown): string => (typeof v === 'string' ? v : '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 /** A single display name → first word, and the rest. Wrong for some names, which is why it is shown for correction. */
 export function splitName(name: unknown): { firstName: string; lastName: string } { const p = clean(String(name || '').slice(0, 90)).split(' ').filter(Boolean); return { firstName: clean(p[0] || ''), lastName: clean(p.slice(1).join(' ')) }; }
@@ -85,7 +87,7 @@ export async function googleExchange(code: string, redirectUri: string, nonce: s
     if (!claims.email || claims.email_verified === false || claims.email_verified === 'false') throw new Error('Your Google account has no verified email address');
     // Google states the given and family name separately (the `profile` scope); fall back to splitting the display name.
     const split = splitName(claims.name), firstName = clean(claims.given_name) || split.firstName, lastName = claims.given_name ? clean(claims.family_name) : split.lastName;
-    return { provider: 'google', email: String(claims.email).toLowerCase(), name: clean(claims.name) || `${firstName} ${lastName}`.trim() || undefined, firstName: firstName || undefined, lastName: lastName || undefined };
+    return { provider: 'google', email: String(claims.email).toLowerCase(), name: clean(claims.name) || `${firstName} ${lastName}`.trim() || undefined, firstName: firstName || undefined, lastName: lastName || undefined, avatarUrl: photo(claims.picture, /(^|\.)googleusercontent\.com$/) };
 }
 
 // ── GitHub (user authorization for the platform GitHub App) ─────────────────────────────────────────────
@@ -120,7 +122,7 @@ export async function githubProfile(userToken: string): Promise<SsoProfile> {
     if (!best?.email) throw new Error('Your GitHub account has no verified email address we can read — sign in with email instead');
     // GitHub has one free-text name (often empty): split it, and let the person correct it.
     const split = splitName(u.name);
-    return { provider: 'github', email: String(best.email).toLowerCase(), name: clean(u.name) || undefined, login: String(u.login), firstName: split.firstName || undefined, lastName: split.lastName || undefined };
+    return { provider: 'github', email: String(best.email).toLowerCase(), name: clean(u.name) || undefined, login: String(u.login), firstName: split.firstName || undefined, lastName: split.lastName || undefined, avatarUrl: photo(u.avatar_url, /(^|\.)githubusercontent\.com$/) };
 }
 
 /** Which of the installation's repositories can THIS GitHub user write to? Seeing an installation is not the

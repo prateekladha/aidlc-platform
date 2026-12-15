@@ -21,7 +21,9 @@ const SA_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
 export interface K8sSandboxOptions {
     hub: RunnerHub;
-    callbackBaseUrl: string | (() => string);            // how a runner pod reaches the control plane, e.g. http://aidlc.aidlc.svc
+    callbackBaseUrl: string | (() => string);            // how a runner pod reaches the control plane that started it (its own pod address)
+    /** Any control-plane instance (the Service). The runner switches to it if the one that started it is gone. */
+    fallbackUrl?: string;
     image: string;                      // the runner image (the platform image)
     namespace?: string;
     apiBase?: string;                   // default: the in-cluster API
@@ -173,7 +175,8 @@ class K8sJobSandbox implements Sandbox {
                 },
                 // The Secret holds only a one-time code. The runner trades it for the job (keys, tokens) over the callback
                 // as it starts; code that runs later in the pod finds a spent code in the mounted file.
-                stringData: { 'job.json': JSON.stringify({ bootstrap: { url: `${cbUrl(o.callbackBaseUrl)}/internal/runs/${job.runId}`, code: o.hub.bootstrap(job.runId, { job, callback: { url: `${cbUrl(o.callbackBaseUrl)}/internal/runs/${job.runId}`, token } }) } }) },
+                stringData: { 'job.json': JSON.stringify((() => { const url = `${cbUrl(o.callbackBaseUrl)}/internal/runs/${job.runId}`, fallbackUrl = o.fallbackUrl ? `${o.fallbackUrl.replace(/\/+$/, '')}/internal/runs/${job.runId}` : undefined;
+                    return { bootstrap: { url, fallbackUrl, code: o.hub.bootstrap(job.runId, { job, callback: { url, token, fallbackUrl } }) } }; })()) },
             });
             if (s.status >= 300) throw new SandboxStartError(`could not create the run's secret (${s.status}): ${String(s.json?.message || '').slice(0, 300)}`);
 
@@ -234,12 +237,32 @@ export class K8sJobSandboxProvider implements SandboxProvider {
     constructor(private readonly o: K8sSandboxOptions) { this.api = new K8sApi(o); }
     static available(): boolean { return !!process.env.KUBERNETES_SERVICE_HOST && fs.existsSync(`${SA_DIR}/token`); }
     async create(spec: SandboxSpec): Promise<Sandbox> { return new K8sJobSandbox(spec, this.api, this.o); }
+    private nameOf(ref: string): string | null { const m = /^k8s:([^/]+)\/([a-z0-9-]{1,63})$/.exec(ref || ''); return m && m[1] === this.api.namespace ? m[2] : null; }
+    async status(ref: string): Promise<'active' | 'succeeded' | 'failed' | 'gone' | 'unknown'> {
+        const name = this.nameOf(ref); if (!name) return 'unknown';
+        try {
+            const r = await this.api.request('GET', `/apis/batch/v1/namespaces/${this.api.namespace}/jobs/${name}`);
+            if (r.status === 404) return 'gone';
+            if (r.status >= 300) return 'unknown';
+            const c: any[] = r.json?.status?.conditions || [];
+            if (c.some((x) => x.type === 'Failed' && x.status === 'True')) return 'failed';
+            if (c.some((x) => x.type === 'Complete' && x.status === 'True')) return 'succeeded';
+            return 'active';
+        } catch { return 'unknown'; }
+    }
+    async cleanup(ref: string): Promise<void> {
+        const name = this.nameOf(ref); if (!name) return;
+        await this.api.request('DELETE', `/apis/batch/v1/namespaces/${this.api.namespace}/jobs/${name}`, { propagationPolicy: 'Background' }).catch(() => undefined);
+        await this.api.request('DELETE', `/api/v1/namespaces/${this.api.namespace}/secrets/${name}`).catch(() => undefined);
+    }
 }
 
 /** Try the primary provider; if it cannot START a run, run it on the fallback and say so in the event
  *  trail. A run that started and then failed is NOT retried elsewhere. */
 export class FallbackSandboxProvider implements SandboxProvider {
     constructor(private readonly primary: SandboxProvider, private readonly fallback: SandboxProvider) {}
+    status(ref: string) { return this.primary.status ? this.primary.status(ref) : Promise.resolve('unknown' as const); }
+    async cleanup(ref: string): Promise<void> { await this.primary.cleanup?.(ref); }
     async create(spec: SandboxSpec): Promise<Sandbox> {
         const a = await this.primary.create(spec);
         let b: Sandbox | undefined;

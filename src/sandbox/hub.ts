@@ -21,8 +21,17 @@ interface Pending {
 const MAX_EVENT_BYTES = 6 * 1024 * 1024;
 const STATES = new Set(['queued', 'running', 'awaiting_gate', 'awaiting_input', 'passed', 'failed']);
 
+/** What must outlive this process for a run to be finished by another instance (see app.ts → run takeover). */
+export interface HubPersistence {
+    registered(runId: string, tenantId: string, secrets: Record<string, string>): void;
+    bootstrapped(runId: string, codeHash: string, payload: unknown): void;
+    proxied(runId: string, tokens: number): void;
+}
 export class RunnerHub {
     private pending = new Map<string, Pending>();
+    persist?: HubPersistence;
+    /** A stop already requested for this run (see dispatch.requestCancel): a run registering after it ends at once. */
+    cancelled?: (runId: string) => string | undefined;
 
     /** Register an in-flight run. Returns the run-scoped token for the runner + a promise of its output. */
     register(runId: string, tenantId: string, emit: JobEmit, secrets: Record<string, string>, ttlSeconds = 45 * 60): { token: string; done: Promise<JobOutput> } {
@@ -32,6 +41,9 @@ export class RunnerHub {
         const token = signToken({ sub: runId, tid: tenantId, role: 'runner' }, ttlSeconds);
         // The run's own token is a credential too (callbacks, and the model proxy): never let it into an event or an error.
         this.pending.set(runId, { tenantId, emit, secrets: { ...secrets, RUN_TOKEN: token }, resolve, reject, chain: Promise.resolve(), settled: false });
+        if (!runId.startsWith('idx_')) this.persist?.registered(runId, tenantId, { ...secrets, RUN_TOKEN: token });   // index runs are not taken over
+        const why = this.cancelled?.(runId);
+        if (why) { const p = this.pending.get(runId)!; p.settled = true; p.reject(new Error(why)); }
         return { token, done };
     }
 
@@ -44,6 +56,9 @@ export class RunnerHub {
     }
 
     has(runId: string): boolean { return this.pending.has(runId); }
+    /** Runs this process is still waiting on (a draining control plane stays up until this is 0). */
+    activeCount(): number { return this.pending.size; }
+    activeIds(): string[] { return [...this.pending.keys()]; }
     tenantOf(runId: string): string | null { return this.pending.get(runId)?.tenantId ?? null; }
 
     /** What the sandbox is handed on disk is a ONE-TIME code, not the job. The runner exchanges it for the job and
@@ -52,7 +67,9 @@ export class RunnerHub {
     private boots = new Map<string, { hash: string; payload: unknown }>();
     bootstrap(runId: string, payload: unknown): string {
         const code = crypto.randomBytes(32).toString('base64url');
-        this.boots.set(runId, { hash: crypto.createHash('sha256').update(code).digest('hex'), payload });
+        const hash = crypto.createHash('sha256').update(code).digest('hex');
+        this.boots.set(runId, { hash, payload });
+        if (!runId.startsWith('idx_')) this.persist?.bootstrapped(runId, hash, payload);
         return code;
     }
     claim(runId: string, code: unknown): unknown | null {
@@ -115,6 +132,14 @@ export class RunnerHub {
             inputTokens: Math.max(0, Number(o.inputTokens) || 0), cachedTokens: Math.max(0, Number(o.cachedTokens) || 0) });
     }
 
+    /** Settle a run this process was waiting on because ANOTHER instance has finished it: the waiter must not finish it twice. */
+    settledElsewhere(runId: string): void {
+        const p = this.pending.get(runId);
+        if (!p || p.settled) return;
+        p.settled = true;
+        p.reject(Object.assign(new Error('this step was finished by another control-plane instance'), { elsewhere: true }));
+    }
+
     /** The sandbox died / timed out before the runner reported. */
     fail(runId: string, err: Error): void {
         const p = this.pending.get(runId);
@@ -125,7 +150,7 @@ export class RunnerHub {
 
     /** Tokens this run consumed through the model proxy (counted by the control plane, not reported by the sandbox). */
     private proxied = new Map<string, number>();
-    addProxied(runId: string, tokens: number): number { const n = (this.proxied.get(runId) || 0) + Math.max(0, tokens || 0); this.proxied.set(runId, n); return n; }
+    addProxied(runId: string, tokens: number): number { const n = (this.proxied.get(runId) || 0) + Math.max(0, tokens || 0); this.proxied.set(runId, n); if (tokens > 0) this.persist?.proxied(runId, tokens); return n; }
     proxiedTokens(runId: string): number { return this.proxied.get(runId) || 0; }
 
     /** The refreshed repository index from this run. Like state, it has its own channel. */

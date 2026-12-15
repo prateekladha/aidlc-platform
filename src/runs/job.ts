@@ -1,3 +1,4 @@
+import type { MemoryNote } from '../memory/pick';
 // RunJob — everything ONE run needs, as plain data. This is the contract between the control plane and the
 // isolated runner (src/runs/runner.ts): the control plane resolves the tenant's config + JIT secrets + a
 // repo-scoped git token into a job, hands it to a sandbox, and the runner executes it with NO database
@@ -46,6 +47,11 @@ export interface RunJob {
     autoApproveStages: string[];
     /** The workspace's standing rules — injected into every stage's brief. */
     rules?: string[];
+    /** Team memories for this work item, best first; each stage takes the ones meant for it within memoryBudget tokens. */
+    memories?: MemoryNote[];
+    memoryBudget?: number;
+    /** Passages from the team's knowledge files (reference material). */
+    knowledge?: string;
     /** Reference files the human attached to this work item (text is inlined into the brief; images/PDFs are
      *  given to models that can read them). */
     attachments?: JobAttachment[];

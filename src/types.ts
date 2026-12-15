@@ -28,6 +28,8 @@ export interface User {
     authProvider?: 'password' | 'google' | 'github';   // how the account was created
     sessionVersion?: number; // bumped to sign the user out everywhere (and on a password change)
     name?: string;
+    /** Profile photo from the identity provider (Google `picture`, GitHub `avatar_url`). https only. */
+    avatarUrl?: string;
     createdAt: string;
     emailVerified?: boolean; // the address was proven (an identity provider vouched for it)
     disabled?: boolean;      // removed from the workspace: cannot sign in; the record stays for the audit trail
@@ -73,6 +75,7 @@ export interface Run {
     state: RunState;
     stage?: string;
     action?: string;         // what this step did: start | gate | answer | message | revise | defer
+    by?: string;             // who asked for this step (email; the submitter for a start)
     prUrl?: string;
     costTokens: number;      // AI cost (the #6 observability + #C cost wedge feed)
     sandboxRef?: string;

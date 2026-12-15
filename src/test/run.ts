@@ -253,6 +253,22 @@ it('postgres store: tenant isolation + persistence round-trip through real SQL (
     await store.putSecret({ tenantId: a.tenant.id, name: 'K', ciphertext: 'c1' } as any);
     await store.putSecret({ tenantId: a.tenant.id, name: 'K', ciphertext: 'c2' } as any);
     assert.strictEqual((await store.listSecrets(a.tenant.id)).length, 1, 'secret upsert kept one row');
+    // compare-and-swap through the real SQL: a stale version is refused, the right one wins once, readers never see _v
+    await store.docPut(a.tenant.id, 'credits', 'wallet', { balance: 5 });
+    assert.deepStrictEqual(await store.docGetV(a.tenant.id, 'credits', 'wallet'), { data: { balance: 5 }, v: 0 });
+    assert.strictEqual(await store.docSwap(a.tenant.id, 'credits', 'wallet', 0, { balance: 6, _v: 1 }), true);
+    assert.strictEqual(await store.docSwap(a.tenant.id, 'credits', 'wallet', 0, { balance: 99, _v: 1 }), false, 'stale version refused');
+    assert.deepStrictEqual(await store.docGet(a.tenant.id, 'credits', 'wallet'), { balance: 6 });
+    assert.strictEqual(await store.docSwap(a.tenant.id, 'credits', 'nope', 0, { x: 1 }), false, 'nothing to swap');
+    const { docMutate } = await import('../db/store');
+    await store.docPut(a.tenant.id, 'credits', 'wallet2', { n: 0 });   // (pg-mem misreports ON CONFLICT DO NOTHING, so the create race is covered by the in-memory test; this exercises the swap SQL)
+    await Promise.all(Array.from({ length: 12 }, (_, i) => docMutate<{ n: number }>(store, a.tenant.id, 'credits', 'wallet2', (cur) => ({ n: (cur?.n || 0) + 1 }))));
+    assert.deepStrictEqual(await store.docGet(a.tenant.id, 'credits', 'wallet2'), { n: 12 }, 'twelve concurrent increments, none lost');
+    // A plain write moves the version on, so a compare-and-swap that read before it cannot overwrite it.
+    const before = (await store.docGetV(a.tenant.id, 'credits', 'wallet2'))!.v;
+    await store.docPut(a.tenant.id, 'credits', 'wallet2', { n: 99 });
+    assert.strictEqual((await store.docGetV(a.tenant.id, 'credits', 'wallet2'))!.v, before + 1);
+    assert.strictEqual(await store.docSwap(a.tenant.id, 'credits', 'wallet2', before, { n: 1, _v: before + 1 }), false, 'a stale swap after a plain write is refused');
 });
 
 // ── Razorpay billing (signature verification + credits wallet) ──────────────────

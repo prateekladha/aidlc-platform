@@ -8,7 +8,7 @@
 // in-process Pool in tests. Call init() once to create the schema.
 
 import type { DataStore, } from './store';
-import { newId } from './store';
+import { newId, unv } from './store';
 import type {
     Tenant, User, Installation, Repo, WorkItem, Run, RunEvent, SecretRecord, TenantConfigRow,
 } from '../types';
@@ -18,7 +18,7 @@ export interface SqlPool { query(sql: string, params?: any[]): Promise<{ rows: a
 const now = (): string => new Date().toISOString();
 const parse = <T>(d: any): T => (typeof d === 'string' ? JSON.parse(d) : d) as T;
 const rows = <T>(r: { rows: any[] }, col = 'data'): T[] => r.rows.map((x) => parse<T>(x[col]));
-const one = <T>(r: { rows: any[] }, col = 'data'): T | null => (r.rows[0] ? parse<T>(r.rows[0][col]) : null);
+const one = <T>(r: { rows: any[] }, col = 'data'): T | null => (r.rows[0] ? unv(parse<T>(r.rows[0][col])) : null);
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tenants       (id text PRIMARY KEY, slug text UNIQUE, created_at text, data jsonb);
@@ -85,7 +85,8 @@ export class PostgresDataStore implements DataStore {
     async getUser(tenantId: string, id: string): Promise<User | null> { return one<User>(await this.q('SELECT data FROM users WHERE id=$1 AND tenant_id=$2', [id, tenantId])); }
     async getUserByEmail(email: string): Promise<User | null> { return one<User>(await this.q(`SELECT data FROM users WHERE lower(data->>'email')=lower($1) LIMIT 1`, [email.trim()])); }
     async listUsers(tenantId: string): Promise<User[]> { return rows<User>(await this.q('SELECT data FROM users WHERE tenant_id=$1', [tenantId])); }
-    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User> {
+    async listUsersByEmail(email: string): Promise<User[]> { return rows<User>(await this.q(`SELECT data FROM users WHERE lower(data->>'email')=lower($1) ORDER BY created_at`, [email.trim()])); }
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider' | 'avatarUrl'>>): Promise<User> {
         const cur = await this.getUser(tenantId, id);
         if (!cur) throw new Error(`user not found in tenant: ${id}`);
         const next = { ...cur, ...patch, id: cur.id, tenantId: cur.tenantId, email: cur.email } as User;
@@ -99,6 +100,7 @@ export class PostgresDataStore implements DataStore {
         await this.q('INSERT INTO installations(id,tenant_id,gh_install_id,created_at,data) VALUES($1,$2,$3,$4,$5)', [full.id, full.tenantId, full.installationId, full.createdAt, JSON.stringify(full)]);
         return full;
     }
+    async listInstallationsByGh(installationId: number): Promise<Installation[]> { const r: any = await this.q('SELECT data FROM installations WHERE gh_install_id=$1', [installationId]); return (r.rows || []).map((x: any) => (typeof x.data === 'string' ? JSON.parse(x.data) : x.data) as Installation); }
     async getInstallationByGh(installationId: number): Promise<Installation | null> { return one<Installation>(await this.q('SELECT data FROM installations WHERE gh_install_id=$1', [installationId])); }
     async listInstallations(tenantId: string): Promise<Installation[]> { return rows<Installation>(await this.q('SELECT data FROM installations WHERE tenant_id=$1', [tenantId])); }
     async deleteInstallationByGh(installationId: number): Promise<void> { await this.q('DELETE FROM installations WHERE gh_install_id=$1', [installationId]); }
@@ -120,7 +122,7 @@ export class PostgresDataStore implements DataStore {
     }
     async getWorkItem(tenantId: string, id: string): Promise<WorkItem | null> { return one<WorkItem>(await this.q('SELECT data FROM work_items WHERE id=$1 AND tenant_id=$2', [id, tenantId])); }
     async listWorkItems(tenantId: string, opts?: { limit?: number; offset?: number }): Promise<{ items: WorkItem[]; total: number }> {
-        const offset = Math.max(0, opts?.offset ?? 0), limit = Math.min(100, Math.max(1, opts?.limit ?? 20));
+        const offset = Math.max(0, opts?.offset ?? 0), limit = Math.min(5000, Math.max(1, opts?.limit ?? 20));   // callers that take a limit from a request clamp it themselves
         const total = Number((await this.q('SELECT count(*)::int AS n FROM work_items WHERE tenant_id=$1', [tenantId])).rows[0]?.n || 0);
         const items = rows<WorkItem>(await this.q('SELECT data FROM work_items WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3', [tenantId, limit, offset]));
         return { items, total };
@@ -172,16 +174,38 @@ export class PostgresDataStore implements DataStore {
         return one<T>(await this.q('SELECT data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k=$3', [tenantId, kind, key]));
     }
     async docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void> {
+        // A plain write still moves the concurrency version on, so a compare-and-swap that read before it fails and retries.
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+            const r: any = await this.q(`SELECT data->>'_v' AS v FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k=$3`, [tenantId, kind, key]);
+            if (r.rows[0]) data = { ...(data as object), _v: (Number(r.rows[0].v) || 0) + 1 } as T;
+        }
         await this.q(`INSERT INTO tenant_docs(tenant_id,kind,k,updated_at,data) VALUES($1,$2,$3,$4,$5)
                       ON CONFLICT (tenant_id,kind,k) DO UPDATE SET updated_at=EXCLUDED.updated_at, data=EXCLUDED.data`, [tenantId, kind, key, new Date().toISOString(), JSON.stringify(data)]);
+    }
+    async docGetV<T = unknown>(tenantId: string, kind: string, key: string): Promise<{ data: T; v: number } | null> {
+        const r: any = await this.q('SELECT data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k=$3', [tenantId, kind, key]);
+        if (!r.rows[0]) return null; const d: any = parse(r.rows[0].data); return { data: unv(d) as T, v: Number(d?._v) || 0 };
+    }
+    async docSwap<T = unknown>(tenantId: string, kind: string, key: string, expectedV: number, data: T): Promise<boolean> {
+        const r: any = await this.q(`UPDATE tenant_docs SET updated_at=$4, data=$5 WHERE tenant_id=$1 AND kind=$2 AND k=$3 AND COALESCE((data->>'_v')::bigint, 0) = $6`,
+            [tenantId, kind, key, new Date().toISOString(), JSON.stringify(data), expectedV]);
+        return (r?.rowCount ?? 0) === 1;
+    }
+    async docCreate<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<boolean> {
+        // RETURNING says whether THIS statement inserted the row (none comes back when the key already existed).
+        const r: any = await this.q(`INSERT INTO tenant_docs(tenant_id,kind,k,updated_at,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,kind,k) DO NOTHING RETURNING k`, [tenantId, kind, key, new Date().toISOString(), JSON.stringify(data)]);
+        return (r?.rows?.length ?? 0) === 1;
     }
     async docDelete(tenantId: string, kind: string, key: string): Promise<void> {
         await this.q('DELETE FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k=$3', [tenantId, kind, key]);
     }
-    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>> {
+    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean; before?: string }): Promise<Array<{ key: string; data: T }>> {
         const l = Math.min(1000, Math.max(1, opts?.limit ?? 200));
-        const r: any = await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} LIMIT $3`, [tenantId, kind, l]);
-        return (r.rows || []).map((x: any) => ({ key: String(x.k), data: (typeof x.data === 'string' ? JSON.parse(x.data) : x.data) as T }));
+        // `before`: the next page of a newest-first listing — keys strictly before the last one already seen.
+        const r: any = opts?.before
+            ? await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 AND k < $4 ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} LIMIT $3`, [tenantId, kind, l, opts.before])
+            : await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=$1 AND kind=$2 ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} LIMIT $3`, [tenantId, kind, l]);
+        return (r.rows || []).map((x: any) => ({ key: String(x.k), data: unv((typeof x.data === 'string' ? JSON.parse(x.data) : x.data) as T) }));
     }
     async getConfigRow(tenantId: string): Promise<TenantConfigRow | null> { return one<TenantConfigRow>(await this.q('SELECT data FROM tenant_configs WHERE tenant_id=$1', [tenantId])); }
     async setConfigRow(row: TenantConfigRow): Promise<TenantConfigRow> {

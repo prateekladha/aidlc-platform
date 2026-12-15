@@ -21,12 +21,16 @@ export interface DataStore {
     // users
     createUser(u: Omit<User, 'id' | 'createdAt'>): Promise<User>;
     getUser(tenantId: string, id: string): Promise<User | null>;
-    getUserByEmail(email: string): Promise<User | null>;   // global (sign-in): email is unique across tenants
+    getUserByEmail(email: string): Promise<User | null>;   // global: the first membership found for this email
+    /** Every workspace membership of one person (one user row per workspace), removed ones included. */
+    listUsersByEmail(email: string): Promise<User[]>;
     listUsers(tenantId: string): Promise<User[]>;
-    updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User>;
+    updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider' | 'avatarUrl'>>): Promise<User>;
     // installations
     createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation>;
     getInstallationByGh(installationId: number): Promise<Installation | null>; // global — webhook resolves → tenant
+    /** Every workspace that connected this GitHub installation (one installation can serve several workspaces). */
+    listInstallationsByGh(installationId: number): Promise<Installation[]>;
     listInstallations(tenantId: string): Promise<Installation[]>;
     deleteInstallationByGh(installationId: number): Promise<void>;             // global — GitHub says it was uninstalled
     // repos
@@ -57,8 +61,14 @@ export interface DataStore {
     // append-only audit trail ('audit'), governance settings ('settings'), the credits wallet ('credits').
     docGet<T = unknown>(tenantId: string, kind: string, key: string): Promise<T | null>;
     docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void>;
+    /** Create the document only if it does not exist — atomically. true = this call created it (it "won"). */
+    docCreate<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<boolean>;
+    /** Compare-and-swap: write only if the stored document's `_v` is still `expectedV` (0 = no `_v`). Atomic in every store. */
+    docSwap<T = unknown>(tenantId: string, kind: string, key: string, expectedV: number, data: T): Promise<boolean>;
+    /** docGet with the concurrency version (`_v`, 0 when never swapped). Plain docGet / docList never show `_v`. */
+    docGetV<T = unknown>(tenantId: string, kind: string, key: string): Promise<{ data: T; v: number } | null>;
     /** Newest first (by key, descending) — keys for ordered kinds are time-sortable. */
-    docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>>;
+    docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean; before?: string }): Promise<Array<{ key: string; data: T }>>;
     /** Remove one document. Missing is not an error. */
     docDelete(tenantId: string, kind: string, key: string): Promise<void>;
 }
@@ -94,7 +104,7 @@ export class InMemoryDataStore implements DataStore {
         const full: User = { ...u, id: newId('usr'), createdAt: now() };
         this.users.set(full.id, full); return clone(full);
     }
-    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User> {
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider' | 'avatarUrl'>>): Promise<User> {
         const u = this.users.get(id);
         if (!u || u.tenantId !== tenantId) throw new Error(`user not found in tenant: ${id}`);
         const next: User = { ...u, ...patch, id: u.id, tenantId: u.tenantId, email: u.email };
@@ -110,11 +120,16 @@ export class InMemoryDataStore implements DataStore {
     async listUsers(tenantId: string): Promise<User[]> {
         return [...this.users.values()].filter((u) => u.tenantId === tenantId).map(clone);
     }
+    async listUsersByEmail(email: string): Promise<User[]> {
+        const e = email.trim().toLowerCase();
+        return [...this.users.values()].filter((u) => u.email.trim().toLowerCase() === e).map(clone);
+    }
 
     async createInstallation(i: Omit<Installation, 'id' | 'createdAt'>): Promise<Installation> {
         const full: Installation = { ...i, id: newId('ins'), createdAt: now() };
         this.installs.set(full.id, full); return clone(full);
     }
+    async listInstallationsByGh(installationId: number): Promise<Installation[]> { return [...this.installs.values()].filter((i) => i.installationId === installationId).map((i) => clone(i)); }
     async getInstallationByGh(installationId: number): Promise<Installation | null> {
         return clone([...this.installs.values()].find((i) => i.installationId === installationId) ?? null);
     }
@@ -146,7 +161,7 @@ export class InMemoryDataStore implements DataStore {
     async listWorkItems(tenantId: string, opts?: { limit?: number; offset?: number }): Promise<{ items: WorkItem[]; total: number }> {
         const all = [...this.workItems.values()].filter((w) => w.tenantId === tenantId)
             .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-        const offset = Math.max(0, opts?.offset ?? 0), limit = Math.min(100, Math.max(1, opts?.limit ?? 20));
+        const offset = Math.max(0, opts?.offset ?? 0), limit = Math.min(5000, Math.max(1, opts?.limit ?? 20));   // callers that take a limit from a request clamp it themselves
         return { items: all.slice(offset, offset + limit).map(clone), total: all.length };
     }
 
@@ -201,16 +216,61 @@ export class InMemoryDataStore implements DataStore {
     private docs = new Map<string, unknown>();
     private dk = (t: string, kind: string, key: string) => `${t}\u0000${kind}\u0000${key}`;
     async docGet<T = unknown>(tenantId: string, kind: string, key: string): Promise<T | null> {
-        const v = this.docs.get(this.dk(tenantId, kind, key)); return v === undefined ? null : (clone(v) as T);
+        const v = this.docs.get(this.dk(tenantId, kind, key)); return v === undefined ? null : (unv(clone(v)) as T);
+    }
+    async docGetV<T = unknown>(tenantId: string, kind: string, key: string): Promise<{ data: T; v: number } | null> {
+        const v = this.docs.get(this.dk(tenantId, kind, key)) as any; return v === undefined ? null : { data: unv(clone(v)) as T, v: Number(v?._v) || 0 };
     }
     async docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void> {
-        this.docs.set(this.dk(tenantId, kind, key), clone(data));
+        // A plain write still moves the concurrency version on, so a compare-and-swap that read before it fails and retries.
+        const k = this.dk(tenantId, kind, key), cur = this.docs.get(k) as any;
+        const d = clone(data) as any;
+        this.docs.set(k, cur !== undefined && d && typeof d === 'object' && !Array.isArray(d) ? { ...d, _v: (Number(cur?._v) || 0) + 1 } : d);   // same as the SQL stores: a new row starts at 0
+    }
+    async docSwap<T = unknown>(tenantId: string, kind: string, key: string, expectedV: number, data: T): Promise<boolean> {
+        const k = this.dk(tenantId, kind, key), cur = this.docs.get(k) as any;
+        if (cur === undefined || (Number(cur?._v) || 0) !== expectedV) return false;
+        this.docs.set(k, clone(data)); return true;
+    }
+    async docCreate<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<boolean> {
+        const k = this.dk(tenantId, kind, key); if (this.docs.has(k)) return false; this.docs.set(k, clone(data)); return true;
     }
     async docDelete(tenantId: string, kind: string, key: string): Promise<void> { this.docs.delete(`${tenantId}\u0000${kind}\u0000${key}`); }
-    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>> {
+    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean; before?: string }): Promise<Array<{ key: string; data: T }>> {
         const prefix = `${tenantId}\u0000${kind}\u0000`;
-        return [...this.docs.entries()].filter(([k]) => k.startsWith(prefix))
-            .map(([k, v]) => ({ key: k.slice(prefix.length), data: clone(v) as T }))
+        return [...this.docs.entries()].filter(([k]) => k.startsWith(prefix) && (opts?.before === undefined || k.slice(prefix.length) < opts.before))
+            .map(([k, v]) => ({ key: k.slice(prefix.length), data: unv(clone(v)) as T }))
             .sort((a, b) => ((a.key < b.key ? 1 : -1) * (opts?.asc ? -1 : 1))).slice(0, Math.min(1000, Math.max(1, opts?.limit ?? 200)));
+    }
+}
+
+
+/** Read-modify-write that is safe across servers: re-reads and retries when another writer got there first (optimistic
+ *  concurrency on the document's `_v`). `fn` gets the current document (or null) and returns the new one, or the SAME
+ *  object / undefined to leave it unchanged. Throws after `tries` lost races (each a real conflicting write). */
+export async function docMutate<T extends object>(store: DataStore, tenantId: string, kind: string, key: string, fn: (cur: T | null) => T | undefined | Promise<T | undefined>, tries = 12): Promise<T | null> {
+    for (let i = 0; i < tries; i++) {
+        const got = await store.docGetV<T>(tenantId, kind, key);
+        const next = await fn(got ? (JSON.parse(JSON.stringify(got.data)) as T) : null);
+        if (next === undefined) return got ? got.data : null;
+        const v = got?.v || 0, out = { ...(next as object), _v: v + 1 } as T & { _v: number };
+        const ok = got ? await store.docSwap(tenantId, kind, key, v, out) : await store.docCreate(tenantId, kind, key, out);
+        if (ok) return unv(out) as T;
+        await new Promise((r) => setTimeout(r, 5 + Math.random() * 20 * (i + 1)));
+    }
+    throw new Error(`could not save ${kind}/${key}: it kept changing underneath — try again`);
+}
+
+/** Documents carry their concurrency version as `_v`; nothing but docMutate should ever see it. */
+export function unv<T>(d: T): T { if (d && typeof d === 'object' && '_v' in (d as object)) { const { _v, ...rest } = d as any; return rest as T; } return d; }
+
+/** Every document of a kind, page by page (stores return at most 1000 per call). Newest-first key order. */
+export async function docListAll<T = unknown>(store: DataStore, tenantId: string, kind: string, max = 20_000): Promise<Array<{ key: string; data: T }>> {
+    const out: Array<{ key: string; data: T }> = []; let before: string | undefined;
+    for (;;) {
+        const page = await store.docList<T>(tenantId, kind, { limit: 1000, ...(before !== undefined ? { before } : {}) });
+        out.push(...page);
+        if (page.length < 1000 || out.length >= max) return out;
+        before = page[page.length - 1].key;
     }
 }

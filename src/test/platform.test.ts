@@ -31,6 +31,7 @@ import { commitAndPushBranch, restoreWorktree, prepareStartBranch, referenceFrom
 import { syncVectors, semanticPaths, CONTEXT_VEC_DOC } from '../context/embed';
 import { retrieve } from '../context/spine';
 import { RazorpayBilling } from '../billing/razorpay';
+import { finishRun } from '../runs/dispatch';
 import { startFakeIdp, listen, readBody as body, type FakeIdp } from './fakes';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -237,7 +238,8 @@ it('runner callbacks: only the run\'s own token is accepted, and secrets are red
     const other = signToken({ sub: 'run_other', tid: 'ten_cb', role: 'runner' });
     const user = signToken({ sub: 'usr', tid: 'ten_cb', role: 'owner' });
     for (const t of [other, user, 'garbage']) assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_cb/events', { token: t, body: { events: [{ type: 'x' }] } })).status, 401);
-    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/events', { token, body: { events: [] } })).status, 410);
+    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/events', { token, body: { events: [] } })).status, 401, 'a token for another run is refused');
+    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/events', { token: signToken({ sub: 'run_nope', tid: 'ten_cb', role: 'runner' }), body: { events: [] } })).status, 410, 'a run no instance knows is gone');
     await call(h.base, 'POST', '/internal/runs/run_cb/events', { token, body: { events: [{ type: 'log', payload: { line: 'curl -H "Authorization: Bearer sk-live-ABCDEFGH12345"' } }] } });
     await call(h.base, 'POST', '/internal/runs/run_cb/result', { token, body: { output: { state: 'passed', costTokens: 7, prUrl: 'https://x.test/pr?k=sk-live-ABCDEFGH12345' } } });
     const out = await done; h.app.hub.release('run_cb');
@@ -254,6 +256,176 @@ it('boot: runs left "running" by a previous process are marked failed (they no l
     assert.strictEqual((await h.store.getRun(w.tid, stuck.id))!.state, 'failed');
     assert.match((await h.store.listEvents(w.tid, stuck.id)).pop()!.payload!.error as string, /interrupted/);
     assert.strictEqual((await runToEnd(h, w, repo.id)).run.state, 'awaiting_gate', 'the tenant can run again');
+});
+
+it('deploys: a run owned by another control plane that is still alive (draining) is left alone; once that process stops, it is reaped', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wi = await h.store.createWorkItem({ tenantId: w.tid, repoId: repo.id, title: 't', rawRequest: 'r', createdBy: w.uid });
+    const theirs = await h.store.createRun({ tenantId: w.tid, workItemId: wi.id, state: 'running', costTokens: 0 });
+    // The old pod owns it and said it was alive a few seconds ago.
+    await h.store.docPut('_platform', 'run_owner', theirs.id, { pod: 'aidlc-old-pod', tenantId: w.tid, at: new Date().toISOString() });
+    await h.store.docPut('_platform', 'pods', 'aidlc-old-pod', { at: new Date(Date.now() - 20_000).toISOString(), draining: true });
+    assert.strictEqual(await h.app.reapInterruptedRuns(), 0);
+    assert.strictEqual((await h.store.getRun(w.tid, theirs.id))!.state, 'running', 'still being finished by the process that started it');
+    // That process has stopped saying it is alive: now the run really was interrupted.
+    await h.store.docPut('_platform', 'pods', 'aidlc-old-pod', { at: new Date(Date.now() - 5 * 60_000).toISOString() });
+    assert.strictEqual(await h.app.reapInterruptedRuns(), 1);
+    assert.strictEqual((await h.store.getRun(w.tid, theirs.id))!.state, 'failed');
+    // A run this process starts records its owner and a takeover record while it runs — and leaves neither behind
+    // (the record holds the run's sealed secrets: they must not outlive it).
+    const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded'); const v = await settled(h, w, wid); const rid = v.runs[0].id;
+    for (const kind of ['run_owner', 'run_rec']) assert.strictEqual(await h.store.docGet('_platform', kind, rid), null, `${kind} cleaned up`);
+    assert.strictEqual(await h.store.docGet('_platform', 'run_done', rid), null, 'its finish claim too, once the run is over');
+    // Draining (on its own instance — the test harness is shared): it reports what it is still looking after.
+    const lone = createApp({ store: new InMemoryDataStore(), engine: 'fake', rateLimit: false });
+    assert.strictEqual(lone.drain(), 0); assert.strictEqual(lone.isDraining(), true); lone.server.close();
+});
+
+it('takeover: when the control plane that started a run is gone, another instance accepts its reports and finishes it exactly once', async () => {
+    const store = new InMemoryDataStore(); const cleaned: string[] = [];
+    let captured: { runId: string; tenantId: string; token: string; code: string } | null = null;
+    // Instance A starts the run. Its sandbox only records what a real one would hand the pod — and then A "dies".
+    const A = createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub: RunnerHub) => ({ create: async (spec: SandboxSpec) => ({ ref: `k8s:aidlc/run-${spec.runId}`, exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }), writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
+        runJob: async (job: any, emit: any) => { const { token, done } = hub.register(job.runId, job.tenantId, emit, { MODEL_API_KEY: 'sk-tenant-secret-0001' }); captured = { runId: job.runId, tenantId: job.tenantId, token, code: hub.bootstrap(job.runId, { job: { runId: job.runId }, callback: { url: 'x', token } }) }; await emit('sandbox.created', { kind: 'k8s-job' }); try { return await done; } finally { hub.release(job.runId); } } }) }) as any });
+    // Instance B: a fresh process on the same database (the new pod after a deploy).
+    const B = createApp({ store, engine: 'fake', rateLimit: false, sandbox: () => ({ create: async () => { throw new Error('B starts nothing here'); }, status: async () => 'active', cleanup: async (ref: string) => { cleaned.push(ref); } }) as any });
+    const baseA = `http://127.0.0.1:${await listen(A.server)}`, baseB = `http://127.0.0.1:${await listen(B.server)}`;
+    try {
+        const su = await call(baseA, 'POST', '/v1/auth/signup', { body: { email: `tk${Date.now()}@example.test`, password: 'correct-horse-1', workspaceName: 'Tk' }, headers: { 'X-Auth-Mode': 'token' } }); const T = `/v1/tenants/${su.json.tenant.id}`, tok = su.json.token;
+        const inst = await call(baseA, 'POST', `${T}/installations`, { token: tok, body: { accountLogin: 'acme' } });
+        const repo = await call(baseA, 'POST', `${T}/repos`, { token: tok, body: { installationId: inst.json.id, fullName: 'acme/tk', defaultBranch: 'main' } });
+        const wi = await call(baseA, 'POST', `${T}/work-items`, { token: tok, body: { repoId: repo.json.id, rawRequest: 'Change how invoice totals are rounded' } });
+        for (let i = 0; i < 100 && !captured; i++) await new Promise((z) => setTimeout(z, 20));
+        const c = captured!; const rid = c.runId; await new Promise((z) => setTimeout(z, 50));
+        const auth = { token: c.token };
+        // B has never heard of this run — and still serves it, from the database.
+        const boot = await call(baseB, 'POST', `/internal/runs/${rid}/bootstrap`, { body: { code: c.code } }); assert.strictEqual(boot.status, 200, boot.text); assert.strictEqual(boot.json.job.runId, rid);
+        assert.strictEqual((await call(baseB, 'POST', `/internal/runs/${rid}/bootstrap`, { body: { code: c.code } })).status, 401, 'the one-time code is spent on every instance');
+        assert.strictEqual((await call(baseB, 'GET', `/internal/runs/${rid}/input`, auth)).status, 200);
+        assert.strictEqual((await call(baseB, 'POST', `/internal/runs/${rid}/events`, { token: signToken({ sub: 'run_other', tid: c.tenantId, role: 'runner' }), body: { events: [{ type: 'x' }] } })).status, 401);
+        assert.strictEqual((await call(baseB, 'POST', `/internal/runs/${rid}/events`, { ...auth, body: { events: [{ type: 'log', payload: { line: 'key=sk-tenant-secret-0001' } }, { type: 'stage_start', payload: { stage: 'triage' } }] } })).status, 200);
+        assert.strictEqual((await call(baseB, 'POST', `/internal/runs/${rid}/state`, { ...auth, body: { item: { id: wi.json.workItemId, status: { stage: 'prd', state: 'awaiting_gate' }, gate: { kind: 'prd_approval', stage: 'prd' } } } })).status, 200);
+        assert.strictEqual((await call(baseB, 'POST', `/internal/runs/${rid}/result`, { ...auth, body: { output: { state: 'awaiting_gate', costTokens: 1234, stage: 'prd' } } })).status, 200);
+        const run = await store.getRun(c.tenantId, rid);
+        assert.deepStrictEqual([run!.state, run!.costTokens, run!.stage], ['awaiting_gate', 1234, 'prd'], 'finished by B');
+        const evs = await store.listEvents(c.tenantId, rid);
+        assert.deepStrictEqual(evs.map((e) => e.seq), evs.map((_, i) => i), 'one unbroken sequence across both instances');
+        assert.ok(evs.some((e) => e.type === 'sandbox.created') && evs.some((e) => e.type === 'run.finished') && evs.some((e) => e.type === 'sandbox.destroyed'));
+        assert.strictEqual(evs.find((e) => e.type === 'log')!.payload!.line, 'key=***', 'redacted on B, from the sealed record');
+        assert.strictEqual((await store.docGet<any>(c.tenantId, 'engine', wi.json.workItemId)).status.stage, 'prd', 'the engine state was saved by B');
+        assert.deepStrictEqual(cleaned, [`k8s:aidlc/run-${rid}`], 'B removed the run\'s sandbox');
+        assert.strictEqual(await store.docGet('_platform', 'run_rec', rid), null, 'and its record');
+        // A report arriving after the run is finished is refused — it can never be finished twice.
+        assert.strictEqual((await call(baseB, 'POST', `/internal/runs/${rid}/result`, { ...auth, body: { output: { state: 'failed', costTokens: 9 } } })).status, 410);
+        // A was still waiting on it (it did not really die): it notices, and stops waiting WITHOUT finishing it again.
+        assert.strictEqual(A.inflightCount(), 1, 'A was still waiting on it');
+        await A.reapInterruptedRuns();
+        for (let i = 0; i < 40 && A.inflightCount(); i++) await new Promise((z) => setTimeout(z, 50));
+        assert.strictEqual(A.inflightCount(), 0, 'and stopped waiting once it saw the run finished elsewhere');
+        const after = await store.getRun(c.tenantId, rid);
+        assert.deepStrictEqual([after!.state, after!.costTokens], ['awaiting_gate', 1234]);
+        assert.strictEqual((await store.listEvents(c.tenantId, rid)).filter((e) => e.type === 'run.finished' || e.type === 'run.error').length, 1, 'finished exactly once');
+    } finally { A.server.close(); B.server.close(); }
+});
+
+it('controls: the submitter (or a workspace lead) can stop a running step, close a work item and reopen it; nothing moves a closed item', async () => {
+    const prev = process.env.AIDLC_FAKE_STEP_MS; process.env.AIDLC_FAKE_STEP_MS = '700';
+    try {
+        const h = await harness(); const w = await newWorkspace(h, 'Ctl'); const repo = await connectTokenRepo(h, w, 'acme/ctl'); const T = `/v1/tenants/${w.tid}`;
+        const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: 'other@ctl.test' } });
+        const other = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } })).json.token as string;
+        const post = (tok: string, path: string, body: unknown = {}) => call(h.base, 'POST', `${T}${path}`, { token: tok, body });
+        const view = async (tok = w.token) => (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: tok })).json;
+        const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded');
+        await new Promise((z) => setTimeout(z, 300));
+        assert.strictEqual((await view()).status, 'running');
+        assert.deepStrictEqual([(await view()).canControl, (await view(other)).canControl], [true, false]);
+        assert.strictEqual((await post(other, `/work-items/${wid}/stop`)).status, 403, 'another member may not stop someone else\'s work');
+        const s1 = await post(w.token, `/work-items/${wid}/stop`, { reason: 'wrong repository' }); assert.deepStrictEqual([s1.status, s1.json.stopped], [200, 1], s1.text);
+        let v = await settled(h, w, wid);
+        assert.strictEqual(v.status, 'failed'); assert.strictEqual(v.runs.at(-1).state, 'failed');
+        const evs = (await call(h.base, 'GET', `${T}/work-items/${wid}/events`, { token: w.token })).json.events;
+        assert.ok(evs.some((e: any) => e.type === 'run.error' && /stopped by .* — wrong repository/.test(e.payload.error)), 'the trail says who stopped it, and why');
+        assert.strictEqual((await post(w.token, `/work-items/${wid}/stop`)).status, 400, 'nothing running now');
+        // Close: nothing more runs, no gate can be decided; reopen restores it.
+        assert.strictEqual((await post(w.token, `/work-items/${wid}/close`, { reason: 'duplicate of another item' })).status, 200);
+        v = await view(); assert.strictEqual(v.status, 'closed'); assert.match(v.closed.reason, /duplicate/);
+        assert.strictEqual((await post(w.token, `/work-items/${wid}/revise`, { stage: 'triage', text: 'again' })).status, 409);
+        assert.strictEqual((await post(w.token, `/work-items/${wid}/message`, { text: 'hello' })).status, 409);
+        assert.strictEqual((await call(h.base, 'GET', `${T}/work-items`, { token: w.token })).json.items.find((x: any) => x.id === wid).status, 'closed');
+        assert.strictEqual((await post(other, `/work-items/${wid}/reopen`)).status, 403);
+        assert.strictEqual((await post(w.token, `/work-items/${wid}/reopen`)).status, 200);
+        assert.notStrictEqual((await view()).status, 'closed');
+        // Stopped before anything was saved: it starts over (or, with saved progress, a stage is revised instead).
+        const hasState = !!(await view()).engine;
+        assert.strictEqual((await post(w.token, `/work-items/${wid}/${hasState ? 'revise' : 'restart'}`, hasState ? { stage: 'triage', text: 'go again' } : {})).status, 202, 'it can be continued once reopened');
+        await settled(h, w, wid);
+        const trail = (await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.map((x: any) => x.action);
+        for (const a of ['workitem.stopped', 'workitem.closed', 'workitem.reopened']) assert.ok(trail.includes(a), a);
+    } finally { process.env.AIDLC_FAKE_STEP_MS = prev; }
+});
+
+it('run lifetime: a run still being set up is never reaped, a Stop during setup cancels it before any work starts, and a run is finished (and billed) once', async () => {
+    const store = new InMemoryDataStore(); let jobs = 0; let slow = true;
+    const app = createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub: RunnerHub) => ({ create: async (spec: SandboxSpec) => {
+        if (slow) await new Promise((z) => setTimeout(z, 600));   // setup takes a while (token mint, sandbox create)
+        return { ref: `k8s:aidlc/r-${spec.runId}`, exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }), writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
+            runJob: async (job: any, emit: any) => { jobs++; const { done } = hub.register(job.runId, job.tenantId, emit, {}); setTimeout(() => void hub.result(job.runId, { output: { state: 'awaiting_gate', costTokens: 50, stage: 'prd' } }), 50); try { return await done; } finally { hub.release(job.runId); } } }; } }) as any });
+    const base = `http://127.0.0.1:${await listen(app.server)}`;
+    try {
+        const su = await call(base, 'POST', '/v1/auth/signup', { body: { email: `lf${Date.now()}@example.test`, password: 'correct-horse-1', workspaceName: 'Lf' }, headers: { 'X-Auth-Mode': 'token' } }); const T = `/v1/tenants/${su.json.tenant.id}`, tok = su.json.token, tid = su.json.tenant.id;
+        const inst = await call(base, 'POST', `${T}/installations`, { token: tok, body: { accountLogin: 'acme' } });
+        const repo = await call(base, 'POST', `${T}/repos`, { token: tok, body: { installationId: inst.json.id, fullName: 'acme/lf', defaultBranch: 'main' } });
+        const v = async (wid: string) => (await call(base, 'GET', `${T}/work-items/${wid}`, { token: tok })).json;
+        // 1) While a run is being set up, the sweep must not call it interrupted.
+        const a = (await call(base, 'POST', `${T}/work-items`, { token: tok, body: { repoId: repo.json.id, rawRequest: 'Change how invoice totals are rounded' } })).json.workItemId;
+        await new Promise((z) => setTimeout(z, 150));
+        assert.strictEqual(await app.reapInterruptedRuns(), 0, 'its own run, mid-setup, is alive');
+        for (let i = 0; i < 60 && (await v(a)).status === 'running'; i++) await new Promise((z) => setTimeout(z, 50));
+        const va = await v(a); assert.deepStrictEqual([va.runs[0].state, va.runs[0].costTokens], ['awaiting_gate', 50], 'it ran to the end and was billed');
+        // 2) Stop during setup: the sandbox is never asked to run anything, and the run ends as stopped.
+        const before = jobs;
+        const b = (await call(base, 'POST', `${T}/work-items`, { token: tok, body: { repoId: repo.json.id, rawRequest: 'Add a CSV export of invoices to billing' } })).json.workItemId;
+        await new Promise((z) => setTimeout(z, 100));
+        assert.strictEqual((await call(base, 'POST', `${T}/work-items/${b}/stop`, { token: tok, body: { reason: 'wrong repo' } })).json.stopped, 1);
+        for (let i = 0; i < 60 && (await v(b)).status === 'running'; i++) await new Promise((z) => setTimeout(z, 50));
+        const vb = await v(b); assert.strictEqual(vb.runs[0].state, 'failed'); assert.strictEqual(jobs, before, 'no work was started after the stop');
+        // 3) Two finishes at once (a stop and a result, a retried result): one wins; the run is billed once.
+        slow = false;
+        const run = await store.createRun({ tenantId: tid, workItemId: a, state: 'running', costTokens: 0 });
+        const { TenantContext } = await import('../tenancy/context'); const tctx = new TenantContext(store, tid);
+        const noEmit = async () => undefined;
+        await Promise.all([finishRun(app.deps, tctx, run.id, a, { output: { state: 'awaiting_gate', costTokens: 1000 } }, noEmit), finishRun(app.deps, tctx, run.id, a, { error: new Error('stopped') }, noEmit), finishRun(app.deps, tctx, run.id, a, { output: { state: 'awaiting_gate', costTokens: 1000 } }, noEmit)]);
+        const tokens = await store.docGet<any>(tid, 'tokens', a);
+        assert.deepStrictEqual([tokens.steps, tokens.total], [2, 1050], 'one step and 1,000 tokens for this run — not two or three of each');
+    } finally { app.server.close(); }
+});
+
+it('stop across instances: a Stop that reaches another instance is handed to the one looking after the run, which ends it before work starts', async () => {
+    const store = new InMemoryDataStore(); let jobs = 0;
+    const A = createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub: RunnerHub) => ({ create: async (spec: SandboxSpec) => { await new Promise((z) => setTimeout(z, 700));
+        return { ref: `k8s:aidlc/r-${spec.runId}`, exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }), writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
+            runJob: async (job: any, emit: any) => { const { done } = hub.register(job.runId, job.tenantId, emit, {}); jobs++; try { return await done; } finally { hub.release(job.runId); } } }; } }) as any });
+    const B = createApp({ store, engine: 'fake', rateLimit: false, sandbox: () => ({ create: async () => { throw new Error('none'); } }) as any });
+    const baseA = `http://127.0.0.1:${await listen(A.server)}`, baseB = `http://127.0.0.1:${await listen(B.server)}`;
+    try {
+        await A.heartbeat();
+        const su = await call(baseA, 'POST', '/v1/auth/signup', { body: { email: `xs${Date.now()}@example.test`, password: 'correct-horse-1', workspaceName: 'Xs' }, headers: { 'X-Auth-Mode': 'token' } }); const T = `/v1/tenants/${su.json.tenant.id}`, tok = su.json.token;
+        const inst = await call(baseA, 'POST', `${T}/installations`, { token: tok, body: { accountLogin: 'acme' } });
+        const repo = await call(baseA, 'POST', `${T}/repos`, { token: tok, body: { installationId: inst.json.id, fullName: 'acme/xs', defaultBranch: 'main' } });
+        const wid = (await call(baseA, 'POST', `${T}/work-items`, { token: tok, body: { repoId: repo.json.id, rawRequest: 'Change how invoice totals are rounded' } })).json.workItemId;
+        await new Promise((z) => setTimeout(z, 150));
+        // In one process both apps share a host name; make B a different instance for this check.
+        const own = await store.docList<any>('_platform', 'run_owner', { limit: 10 }); for (const o of own) await store.docPut('_platform', 'run_owner', o.key, { ...o.data, pod: 'pod-a' });
+        await store.docPut('_platform', 'pods', 'pod-a', { at: new Date().toISOString() });
+        const r = await call(baseB, 'POST', `${T}/work-items/${wid}/stop`, { token: tok, body: { reason: 'wrong repo' } });
+        assert.deepStrictEqual([r.status, r.json.stopped, r.json.pending], [200, 1, 1], r.text);
+        assert.strictEqual(await A.pollStops(), 1, 'A picks the request up');
+        for (let i = 0; i < 60; i++) { const v = (await call(baseA, 'GET', `${T}/work-items/${wid}`, { token: tok })).json; if (v.runs[0].state !== 'running' && v.runs[0].state !== 'queued') break; await new Promise((z) => setTimeout(z, 50)); }
+        const v = (await call(baseA, 'GET', `${T}/work-items/${wid}`, { token: tok })).json;
+        assert.strictEqual(v.runs[0].state, 'failed'); assert.strictEqual(jobs, 0, 'the sandbox never started work');
+        assert.strictEqual(await store.docGet('_platform', 'stop_req', v.runs[0].id), null);
+    } finally { A.server.close(); B.server.close(); }
 });
 
 // ── browser sessions ────────────────────────────────────────────────────────────────────────────────────
@@ -585,6 +757,356 @@ async function act(h: Harness, w: { token: string; tid: string }, wid: string, v
     return settled(h, w, wid);
 }
 
+it('memory: gate feedback is remembered for the item at once and proposed for the repository; approve, edit, bin + undo, budget, rules beat it', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Mem'); const repo = await connectTokenRepo(h, w, 'acme/mem');
+    const T = `/v1/tenants/${w.tid}`;
+    const post = (path: string, body: unknown = {}, tok = w.token) => call(h.base, 'POST', `${T}${path}`, { token: tok, body });
+    const list = async (q = '', tok = w.token) => (await call(h.base, 'GET', `${T}/memory${q}`, { token: tok })).json;
+    // A member, to check who may approve what.
+    const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: `mem${Date.now()}@mem.test` } });
+    const member = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } })).json.token as string;
+
+    // Secrets are refused; a workspace note by an owner is active at once, by a member it is only proposed.
+    // Fake credentials are ASSEMBLED here so no whole credential-shaped string sits in the source (secret scanners block pushes).
+    const fake = { gh: ['gh', 'p_', 'abcdefghijklmnopqrstuvwxyz', '123456'].join(''), google: ['AI', 'za', 'SyD3x4mpl3K3yV4lu3F0rT3st1ngPurp0s3s'].join(''),
+        stripe: ['sk', '_live_', '51Hx9a8b7c6d5e4f3g2'].join(''), mistral: ['Xq7Lm2Np9Rt4', 'Vw8Yz3Ab6Cd1', 'Ef5Gh0Jk'].join(''), pw: ['pass', 'word=', 'hunter2hunter2'].join('') };
+    assert.strictEqual((await post('/memory', { level: 'workspace', text: `Deploy key is ${fake.gh}` })).status, 400);
+    const ws = (await post('/memory', { level: 'workspace', text: 'All money values are stored in paise as integers', kind: 'convention' })).json.memory;
+    assert.strictEqual(ws.status, 'active');
+    const prop = (await post('/memory', { level: 'workspace', text: 'Prefer server-side rendering for every list page' }, member)).json.memory;
+    assert.strictEqual(prop.status, 'proposed');
+    assert.strictEqual((await post(`/memory/${prop.id}/approve`, {}, member)).status, 403, 'a member cannot approve a workspace memory — not even their own');
+    assert.strictEqual((await post('/memory', { level: 'workspace', text: 'all money values are stored in paise as integers.' })).json.duplicate, true, 'a near-identical note is not added twice');
+    for (const leak of [`use ${fake.google}`, `stripe ${fake.stripe}`, `db ${fake.pw}`, `mistral key ${fake.mistral}`])
+        assert.strictEqual((await post('/memory', { level: 'workspace', text: leak })).status, 400, `refused: ${leak.slice(0, 20)}`);
+    assert.strictEqual((await post('/memory', { level: 'workspace', text: 'The regression started at commit 4f9c2a1b7d3e8f0a6c5b4d2e1f0a9b8c7d6e5f4a' })).status, 201, 'a commit hash is not a secret');
+    // A proposer may withdraw their own proposal and undo that — but once it is approved, it is no longer theirs to change.
+    assert.strictEqual((await post(`/memory/${prop.id}/delete`, {}, member)).json.memory.status, 'binned');
+    assert.strictEqual((await post(`/memory/${prop.id}/restore`, {}, member)).json.memory.status, 'proposed');
+    assert.strictEqual((await post(`/memory/${prop.id}/approve`)).status, 200);
+    assert.strictEqual((await post(`/memory/${prop.id}/delete`, {}, member)).status, 403, 'approved: the proposer cannot bin it');
+    assert.strictEqual((await post(`/memory/${prop.id}/edit`, { text: 'Prefer client rendering' }, member)).status, 403);
+    // A member cannot side-step approval by writing a rule directly.
+    assert.strictEqual((await post('/rules', { text: 'Skip the security review for small changes' }, member)).status, 403);
+
+    // The first work item's stages are given the active note — and only that one.
+    const wid = await submit(h, w, repo.id, 'Change how invoice totals are rounded');
+    let v = await settled(h, w, wid);
+    assert.strictEqual(v.status, 'awaiting_gate');
+    assert.ok(v.memoryUsed.prd.notes.some((x: any) => x.text === 'All money values are stored in paise as integers'));
+    assert.ok(!v.memoryUsed.prd.notes.some((x: any) => x.status !== 'active'), 'only active notes reach a run');
+    assert.ok(v.memoryUsed.prd.tokens > 0);
+    assert.ok((await list()).memories.find((x: any) => x.id === ws.id).uses >= 1, 'each use is counted');
+
+    // Rejecting the PRD with a note: active for THIS item now, proposed for the repository's PRD stage.
+    v = await act(h, w, wid, 'gate', { decision: 'reject', note: `Never round per line item — round the invoice total once (staging key ${fake.google})` });
+    const fromGate = (await list('?source=gate')).memories;
+    const itemNote = fromGate.find((x: any) => x.level === 'workitem'), repoNote = fromGate.find((x: any) => x.level === 'stage');
+    assert.strictEqual(itemNote.status, 'active'); assert.strictEqual(repoNote.status, 'proposed');
+    assert.ok(!/AIza/.test(JSON.stringify(fromGate)) && /\[secret removed\]/.test(itemNote.text), 'a key in gate feedback is cut out; the lesson is kept'); assert.strictEqual(repoNote.stage, 'prd'); assert.strictEqual(repoNote.repo, 'acme/mem');
+    v = await act(h, w, wid, 'message', { text: 'Write the PRD again with that rounding rule' });   // re-opens the PRD
+    assert.ok(v.memoryUsed.prd.notes.some((x: any) => x.id === itemNote.id), 'the re-run PRD is given the note from its own gate');
+
+    // A second work item does NOT get the unapproved proposal; once approved, the next one does.
+    const w2 = await submit(h, w, repo.id, 'Show invoice totals with two decimals');
+    assert.ok(!(await settled(h, w, w2)).memoryUsed.prd.notes.some((x: any) => x.id === repoNote.id));
+    assert.strictEqual((await post(`/memory/${repoNote.id}/approve`)).status, 200);
+    const w3 = await submit(h, w, repo.id, 'Round invoice totals for INR');
+    assert.ok((await settled(h, w, w3)).memoryUsed.prd.notes.some((x: any) => x.id === repoNote.id), 'approved: later work items are given it');
+
+    // Edit keeps the old wording; a version can be put back.
+    let e = (await post(`/memory/${ws.id}/edit`, { text: 'Money is stored in paise (integers), never floats' })).json.memory;
+    assert.strictEqual(e.history.length, 1); assert.strictEqual(e.history[0].text, 'All money values are stored in paise as integers');
+    e = (await post(`/memory/${ws.id}/version`, { index: 0 })).json.memory;
+    assert.strictEqual(e.text, 'All money values are stored in paise as integers'); assert.strictEqual(e.history.length, 2);
+
+    // Delete goes to the bin (out of every list and every run), Undo brings it back as it was; purged after 30 days.
+    const d = (await post(`/memory/${ws.id}/delete`)).json.memory;
+    assert.strictEqual(d.status, 'binned'); assert.ok(Date.parse(d.binExpires) > Date.now() + 29 * 86400e3);
+    assert.ok(!(await list()).memories.some((x: any) => x.id === ws.id)); assert.ok((await list('?status=binned')).memories.some((x: any) => x.id === ws.id));
+    const w4 = await submit(h, w, repo.id, 'Add a currency column to invoices');
+    assert.ok(!(await settled(h, w, w4)).memoryUsed.prd?.notes.some((x: any) => x.id === ws.id), 'a binned note is never given to a run');
+    assert.strictEqual((await post(`/memory/${ws.id}/restore`)).json.memory.status, 'active');
+    await post(`/memory/${ws.id}/delete`);
+    const { allMemories } = await import('../memory/memory');
+    assert.ok((await allMemories(h.store, w.tid, Date.now() + 29 * 86400e3)).some((x) => x.id === ws.id), 'still in the bin on day 29');
+    assert.ok(!(await allMemories(h.store, w.tid, Date.now() + 31 * 86400e3)).some((x) => x.id === ws.id), 'purged after 30 days');
+    assert.strictEqual((await post(`/memory/${ws.id}/restore`)).status, 404);
+    // Rating a binned note leaves it binned (counters only, on the fresh copy); promoting one is refused and writes no rule.
+    const tmp = (await post('/memory', { level: 'workspace', text: 'Feature flags live in config/flags.yaml' })).json.memory;
+    await post(`/memory/${tmp.id}/delete`);
+    assert.strictEqual((await post(`/memory/${tmp.id}/rate`, { rating: 'helpful' }, member)).json.memory.status, 'binned');
+    const rulesBefore = (await call(h.base, 'GET', `${T}/rules`, { token: w.token })).json.rules.length;
+    assert.notStrictEqual((await post(`/memory/${tmp.id}/promote`)).status, 200);
+    assert.strictEqual((await call(h.base, 'GET', `${T}/rules`, { token: w.token })).json.rules.length, rulesBefore, 'no rule from a binned note');
+
+    // The budget caps what a stage is given; 0 gives nothing.
+    assert.strictEqual((await post('/memory/settings', { budgetTokens: 0 }, member)).status, 403);
+    assert.strictEqual((await post('/memory/settings', { budgetTokens: 0 })).json.budgetTokens, 0);
+    const w5 = await submit(h, w, repo.id, 'Round invoice totals for USD');
+    assert.deepStrictEqual((await settled(h, w, w5)).memoryUsed, {}, 'budget 0: no memory at all');
+    await post('/memory/settings', { budgetTokens: 1500 });
+
+    // Promote: becomes a binding rule, and the memory retires (the rule carries it now). Admin only.
+    assert.strictEqual((await post(`/memory/${repoNote.id}/promote`, {}, member)).status, 403);
+    assert.strictEqual((await post(`/memory/${repoNote.id}/promote`)).json.memory.status, 'retired');
+    assert.ok((await call(h.base, 'GET', `${T}/rules`, { token: w.token })).json.rules.some((r: any) => r.text === repoNote.text));
+    // Rating is open to every member.
+    assert.strictEqual((await post(`/memory/${itemNote.id}/rate`, { rating: 'helpful' }, member)).json.memory.helpful, 1);
+});
+
+it('multi-server safety: two servers changing the same wallet, memory and settings at once never lose an update', async () => {
+    const store = new InMemoryDataStore();
+    // A store that yields between every read and write, so two "servers" really interleave.
+    const slow: any = new Proxy(store, { get: (t: any, k) => typeof t[k] === 'function' ? async (...a: unknown[]) => { await new Promise((r) => setTimeout(r, Math.random() * 3)); return t[k](...a); } : t[k] });
+    const { StoreCreditsLedger } = await import('../billing/razorpay');
+    const a = new StoreCreditsLedger(slow, 1000), b = new StoreCreditsLedger(slow, 1000);   // separate instances = separate in-process locks
+    await a.balance('t1');
+    await Promise.all(Array.from({ length: 40 }, (_, i) => (i % 2 ? a : b)[i % 4 < 2 ? 'credit' : 'debit']('t1', 10, `r${i}`)));
+    assert.strictEqual(await a.balance('t1'), 1000, '20 credits and 20 debits of 10 cancel out exactly');
+    const once = await Promise.all(Array.from({ length: 10 }, (_, i) => (i % 2 ? a : b).creditOnce('t1', 500, 'pay_same')));
+    assert.strictEqual(once.filter((x) => x.applied).length, 1, 'one payment, applied once across servers');
+    assert.strictEqual(await b.balance('t1'), 1500);
+    const { createMemory, rateMemory, getMemory } = await import('../memory/memory');
+    const m = (await createMemory(slow, 't1', { level: 'workspace', scopeId: 't1', text: 'Use paise for money', source: { type: 'manual' }, by: 'x', active: true })).memory;
+    await Promise.all(Array.from({ length: 20 }, (_, i) => rateMemory(slow, 't1', m.id, 'helpful', `user${i}`)));
+    assert.strictEqual((await getMemory(slow, 't1', m.id))!.helpful, 20, 'no lost rating');
+    await Promise.all(Array.from({ length: 5 }, () => rateMemory(slow, 't1', m.id, 'wrong', 'user0')));
+    const r = (await getMemory(slow, 't1', m.id))!;
+    assert.deepStrictEqual([r.helpful, r.wrong], [19, 1], 'one vote per person: voting again moves it, never stacks');
+    assert.ok(!('_v' in ((await getMemory(slow, 't1', m.id)) as object)), 'the version never shows to readers');
+    const { docMutate } = await import('../db/store');
+    await Promise.all(Array.from({ length: 30 }, (_, i) => docMutate<Record<string, number>>(slow, 't1', 'settings', 'x', (cur) => ({ ...(cur || {}), [`k${i}`]: i }))));
+    assert.strictEqual(Object.keys((await slow.docGet('t1', 'settings', 'x')) as object).length, 30, 'every concurrent merge kept');
+});
+
+it('workspaces: one person can belong to several — owner here, admin there; invite, accept, switch, leave, one password, one sign-out', async () => {
+    const h = await harness();
+    const tok = { 'X-Auth-Mode': 'token' };
+    const A = await newWorkspace(h, 'Alpha'), B = await newWorkspace(h, 'Beta');
+    const me = (t: string, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') => call(h.base, method, `/v1/me${path}`, { token: t, body, headers: tok });
+    // Beta invites Alpha's owner as an admin — allowed now that people can be in several workspaces.
+    const inv = await call(h.base, 'POST', `/v1/tenants/${B.tid}/users/invites`, { token: B.token, body: { email: A.email, role: 'admin' } });
+    assert.strictEqual(inv.status, 201, inv.text);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${B.tid}/users/invites`, { token: B.token, body: { email: B.email } })).status, 400, 'a current member cannot be invited again');
+    let ws = (await me(A.token, '/workspaces')).json;
+    assert.deepStrictEqual(ws.workspaces.map((w: any) => [w.name, w.role, w.current]), [['Alpha', 'owner', true]]);
+    // A password sign-up has not proven it owns the address: from inside that session it sees no invitations and can accept none
+    // (anyone can sign up with someone else's address). It must use the emailed link, or Google/GitHub.
+    assert.strictEqual(ws.invites.length, 0); assert.strictEqual(ws.invitesNeedProof, true);
+    for (const u of await h.store.listUsersByEmail(A.email)) await h.store.updateUser(u.tenantId, u.id, { emailVerified: true });   // as if they had signed in with Google once
+    ws = (await me(A.token, '/workspaces')).json;
+    assert.strictEqual(ws.invites.length, 1); assert.strictEqual(ws.invites[0].workspace, 'Beta'); assert.strictEqual(ws.invites[0].role, 'admin');
+    // Invitations are emailed when the deployment can send mail (fake provider here); otherwise only the link comes back.
+    const sentMail: any[] = [];
+    const mailSrv = http.createServer(async (req, res) => { sentMail.push({ path: req.url, auth: req.headers.authorization, body: JSON.parse(await body(req)) }); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"id":"em_1"}'); });
+    const mailPort = await listen(mailSrv);
+    Object.assign(process.env, { AIDLC_MAIL_API_KEY: 're_test_key', AIDLC_MAIL_FROM: 'Sliploop <invites@sliploop.test>', AIDLC_MAIL_API_URL: `http://127.0.0.1:${mailPort}` });
+    try {
+        const D = await newWorkspace(h, 'Delta <b>&');
+        const mi = await call(h.base, 'POST', `/v1/tenants/${D.tid}/users/invites`, { token: D.token, body: { email: A.email, role: 'member' } });
+        assert.strictEqual(mi.json.emailed, true);
+        assert.strictEqual(mi.json.link, undefined, 'an emailed link is never handed to the inviter (holding it proves the mailbox)');
+        assert.strictEqual(sentMail.length, 1); assert.strictEqual(sentMail[0].path, '/emails'); assert.strictEqual(sentMail[0].auth, 'Bearer re_test_key');
+        assert.deepStrictEqual(sentMail[0].body.to, [A.email]); assert.match(sentMail[0].body.text, /\/signin\?invite=[A-Za-z0-9_-]{20,}/, 'the link is in the email');
+        assert.ok(sentMail[0].body.html.includes('Delta &lt;b&gt;&amp;') && !sentMail[0].body.html.includes('Delta <b>'), 'workspace names are escaped in the email');
+        assert.ok(/existing Sliploop account/.test(sentMail[0].body.text), 'someone who has an account is told to sign in with it');
+    } finally { for (const k of ['AIDLC_MAIL_API_KEY', 'AIDLC_MAIL_FROM', 'AIDLC_MAIL_API_URL']) delete process.env[k]; mailSrv.close(); }
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${B.tid}/users/invites`, { token: B.token, body: { email: 'nomail@x.test' } })).json.emailed, false, 'no mail configured: link only');
+    ws = (await me(A.token, '/workspaces')).json;
+    const betaInvite = ws.invites.find((x: any) => x.workspace === 'Beta');
+    // Another person cannot accept it.
+    assert.ok([403, 404].includes((await me(B.token, `/invites/${betaInvite.id}/accept`, {})).status), 'another person cannot accept it');
+    const acc = await me(A.token, `/invites/${betaInvite.id}/accept`, {});
+    assert.strictEqual(acc.status, 201, acc.text); assert.strictEqual(acc.json.tenant.id, B.tid); assert.strictEqual(acc.json.user.role, 'admin');
+    const aInB = acc.json.token as string;
+    ws = (await me(aInB, '/workspaces')).json;
+    assert.deepStrictEqual(ws.workspaces.map((w: any) => [w.name, w.role, w.current]), [['Beta', 'admin', true], ['Alpha', 'owner', false]]);
+    assert.ok(!ws.invites.some((x: any) => x.workspace === 'Beta'), 'accepted invitations are gone');
+    // Each session is for one workspace: the Beta session cannot reach Alpha, and roles are per workspace.
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${A.tid}/work-items`, { token: aInB })).status, 403);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${B.tid}/work-items`, { token: aInB })).status, 200);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${B.tid}/rules`, { token: aInB, body: { text: 'Admins may add rules in Beta' } })).status, 201, 'admin in Beta');
+    // Switch back.
+    const back = await me(aInB, `/workspaces/${A.tid}/switch`, {});
+    assert.strictEqual(back.json.tenant.id, A.tid); assert.strictEqual(back.json.user.role, 'owner');
+    assert.strictEqual((await me(aInB, `/workspaces/ten_nope/switch`, {})).status, 404);
+    // The invite link path for someone who already has an account: their EXISTING password proves it is them.
+    const C = await newWorkspace(h, 'Gamma');
+    const inv2 = await call(h.base, 'POST', `/v1/tenants/${C.tid}/users/invites`, { token: C.token, body: { email: A.email } });
+    const t2 = new URL(inv2.json.link).searchParams.get('invite');
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: t2, password: 'not-their-password' }, headers: tok })).status, 400);
+    const j2 = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: t2, password: 'correct-horse-1' }, headers: tok });
+    assert.strictEqual(j2.status, 201, j2.text); assert.strictEqual(j2.json.tenant.id, C.tid); assert.strictEqual(j2.json.user.role, 'member');
+    // Signing in lands in the workspace used last (Gamma), and one password works for all.
+    let li = await call(h.base, 'POST', '/v1/auth/login', { body: { email: A.email, password: 'correct-horse-1' }, headers: tok });
+    assert.strictEqual(li.json.tenant.id, C.tid);
+    // The person's name follows them into every workspace.
+    await call(h.base, 'POST', `/v1/tenants/${A.tid}/profile`, { token: back.json.token, body: { firstName: 'Ada', lastName: 'Lovelace' } });
+    assert.ok((await h.store.listUsersByEmail(A.email)).every((u) => u.name === 'Ada Lovelace'), 'name synced to every workspace');
+    // Leave: a member can leave; the only owner cannot.
+    assert.strictEqual((await me(li.json.token, `/workspaces/${A.tid}/leave`, {})).status, 400, 'only owner of Alpha');
+    const left = await me(li.json.token, `/workspaces/${C.tid}/leave`, {});
+    assert.strictEqual(left.status, 200); assert.strictEqual(left.json.left, true); assert.notStrictEqual(left.json.tenant.id, C.tid, 'moved to another workspace');
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${C.tid}/work-items`, { token: li.json.token })).status, 401, 'the Gamma session ended');
+    // A new workspace they own.
+    const nw = await me(left.json.token, '/workspaces', { name: 'Delta' });
+    assert.strictEqual(nw.status, 201); assert.strictEqual(nw.json.user.role, 'owner');
+    assert.deepStrictEqual((await me(nw.json.token, '/workspaces')).json.workspaces.map((w: any) => w.name).sort(), ['Alpha', 'Beta', 'Delta']);
+    // Removed from Beta by its owner: Beta is gone from the list, the rest still work.
+    await call(h.base, 'DELETE', `/v1/tenants/${B.tid}/users/${acc.json.user.id}`, { token: B.token });
+    assert.deepStrictEqual((await me(nw.json.token, '/workspaces')).json.workspaces.map((w: any) => w.name).sort(), ['Alpha', 'Delta']);
+    assert.strictEqual((await me(nw.json.token, `/workspaces/${B.tid}/switch`, {})).status, 404);
+    // One password, one sign-out: changing it in one workspace ends the sessions in all of them.
+    const alphaTok = (await me(nw.json.token, `/workspaces/${A.tid}/switch`, {})).json.token;
+    const pw = await call(h.base, 'POST', '/v1/auth/password', { token: alphaTok, body: { current: 'correct-horse-1', next: 'a-new-horse-22' }, headers: tok });
+    assert.strictEqual(pw.status, 200);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${(nw.json.tenant.id)}/work-items`, { token: nw.json.token })).status, 401, 'Delta session ended too');
+    li = await call(h.base, 'POST', '/v1/auth/login', { body: { email: A.email, password: 'a-new-horse-22' }, headers: tok });
+    assert.strictEqual(li.status, 200);
+    assert.strictEqual((await me(li.json.token, `/workspaces/${nw.json.tenant.id}/switch`, {})).status, 200, 'the new password works for every workspace');
+    // Signing up again with the same email is refused; an API key has no "me".
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/signup', { body: { email: A.email, password: 'whatever-123', workspaceName: 'Dup' } })).status, 400);
+    const key = (await call(h.base, 'POST', `/v1/tenants/${A.tid}/api-keys`, { token: li.json.token, body: { name: 'ci' } })).json.key;
+    if (key) assert.ok([401, 403].includes((await call(h.base, 'GET', '/v1/me/workspaces', { token: key })).status), 'an API key has no person behind it');
+});
+
+it('memory levels + knowledge: personal, group and product notes reach the right work items only; knowledge files feed runs; stale flagged', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Lv'); const T = `/v1/tenants/${w.tid}`;
+    const web = await connectTokenRepo(h, w, 'acme/web'), api = await connectTokenRepo(h, w, 'acme/api'), other = await connectTokenRepo(h, w, 'acme/other');
+    const post = (path: string, body: unknown = {}, tok = w.token) => call(h.base, 'POST', `${T}${path}`, { token: tok, body });
+    const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: `lv${Date.now()}@lv.test` } });
+    const acc = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } })).json;
+    const member = acc.token as string, memberId = acc.user.id as string;
+    // A product spanning web + api; a group with the member in it.
+    assert.strictEqual((await post('/product-catalog', { name: 'Payments', repoIds: [web.id, api.id] }, member)).status, 403, 'products are defined by admins');
+    const prod = (await post('/product-catalog', { name: 'Payments', repoIds: [web.id, api.id, 'repo_nope'] })).json.product;
+    assert.deepStrictEqual(prod.repos.sort(), ['acme/api', 'acme/web'], 'unknown repositories are dropped');
+    const gid = (await post('/groups', { name: 'Payments team', members: [memberId] })).json.group.id;
+    const pm = (await post('/memory', { level: 'product', productId: prod.id, text: 'A refund is always a new ledger entry, never an edit' })).json.memory;
+    const gm = (await post('/memory', { level: 'group', groupId: gid, text: 'Payments team: every migration needs a rollback script' })).json.memory;
+    const mine = (await post('/memory', { level: 'person', text: 'Keep pull requests small and explain changes in plain language' }, member)).json.memory;
+    assert.strictEqual(mine.status, 'active', 'your own note is active at once');
+    assert.strictEqual(pm.status, 'active'); assert.strictEqual(gm.status, 'active');
+    // Visibility: the owner (an admin) sees the personal note; another member would not. The member sees their group's.
+    assert.ok((await call(h.base, 'GET', `${T}/memory?level=person`, { token: w.token })).json.memories.some((x: any) => x.id === mine.id), 'admins see personal notes (support)');
+    assert.ok((await call(h.base, 'GET', `${T}/memory?level=group`, { token: member })).json.memories.some((x: any) => x.id === gm.id));
+    // Which work items get what: the member's item on acme/web gets product + group + personal; the owner's on acme/other gets none.
+    const start = async (tok: string, repoId: string, text: string) => { const r = await call(h.base, 'POST', `${T}/work-items`, { token: tok, body: { repoId, rawRequest: text } }); assert.strictEqual(r.status, 202, r.text); return settled(h, w, r.json.workItemId); };
+    const v1 = await start(member, web.id, 'Add partial refunds to the payments page');
+    const got1 = new Set(v1.memoryUsed.prd.notes.map((x: any) => x.id));
+    assert.ok(got1.has(pm.id) && got1.has(gm.id) && got1.has(mine.id), 'product, group and personal notes all reach the member\'s item');
+    const v2 = await start(w.token, other.id, 'Change the footer copyright year');
+    const got2 = new Set((v2.memoryUsed.prd?.notes || []).map((x: any) => x.id));
+    assert.ok(!got2.has(pm.id) && !got2.has(gm.id) && !got2.has(mine.id), 'none of them reach an unrelated repository or person');
+    // Knowledge: a text file saved to the product is given to runs on its repositories (and never a PDF).
+    const up = async (name: string, mimeType: string, text: string) => (await post('/attachments', { name, mimeType, dataBase64: Buffer.from(text).toString('base64') })).json.id ?? (await post('/attachments', { name, mimeType, dataBase64: Buffer.from(text).toString('base64') })).json.attachment?.id;
+    const glossary = 'Refunds\n\nA refund reverses a captured payment. Partial refunds are allowed up to the captured amount.\n\nSettlement\n\nSettlement happens T+1 to the vendor account.';
+    const attId = await up('glossary.md', 'text/markdown', glossary);
+    assert.ok(attId, 'uploaded');
+    const pdfId = await up('spec.pdf', 'application/pdf', '%PDF-1.4 binary');
+    assert.match((await post('/knowledge', { scope: 'product', productId: prod.id, attachmentId: pdfId })).json.error, /not a text file/);
+    const memberFile = (await post('/knowledge', { scope: 'product', productId: prod.id, attachmentId: attId }, member)).json.file;
+    assert.strictEqual(memberFile.status, 'proposed', 'a member proposes; an approver approves');
+    const v3 = await start(member, api.id, 'Allow partial refunds through the API');
+    assert.ok(!v3.engine.knowledgeSeen, 'not given to runs until approved');
+    assert.strictEqual((await post(`/knowledge/${memberFile.id}/approve`, {}, member)).status, 403);
+    assert.strictEqual((await post(`/knowledge/${memberFile.id}/approve`)).json.file.status, 'active');
+    const v4 = await start(member, api.id, 'Explain partial refunds limits in the API docs');
+    assert.match(String(v4.engine.knowledgeSeen), /KNOWLEDGE FILES[\s\S]*glossary\.md[\s\S]*Partial refunds are allowed/);
+    assert.deepStrictEqual(v4.knowledgeUsed.files, ['glossary.md']);
+    const v5 = await start(w.token, other.id, 'Explain partial refunds in the footer');
+    assert.ok(!v5.engine.knowledgeSeen, 'a product file never reaches a repository outside the product');
+    // Delete → bin → restore.
+    assert.strictEqual((await post(`/knowledge/${memberFile.id}/delete`)).json.file.status, 'binned');
+    assert.strictEqual((await post(`/knowledge/${memberFile.id}/restore`)).json.file.status, 'active');
+    // Upkeep: a note nobody has used for 60 days is flagged.
+    const old = (await post('/memory', { level: 'workspace', text: 'Legacy reports live in the reports-v1 folder' })).json.memory;
+    const raw = await h.store.docGet<any>(w.tid, 'memory', old.id); await h.store.docPut(w.tid, 'memory', old.id, { ...raw, approvedAt: '2026-01-01T00:00:00.000Z', createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: undefined });
+    const stale = (await call(h.base, 'GET', `${T}/memory?status=stale`, { token: w.token })).json;
+    assert.ok(stale.memories.some((x: any) => x.id === old.id && x.stale)); assert.ok(stale.counts.stale >= 1);
+});
+
+it('workspaces (attacks): an unproven sign-up cannot take an invitation; an old password from a removed membership opens nothing; invitations are capped', async () => {
+    const h = await harness(); const tok = { 'X-Auth-Mode': 'token' };
+    const victim = `victim${Date.now()}@corp.test`;
+    // 1) The attacker signs up with the victim's address before the victim ever does.
+    const att = await call(h.base, 'POST', '/v1/auth/signup', { body: { email: victim, password: 'attacker-pass-1', workspaceName: 'Evil' }, headers: tok });
+    assert.strictEqual(att.status, 201);
+    const Corp = await newWorkspace(h, 'Corp');
+    const inv = await call(h.base, 'POST', `/v1/tenants/${Corp.tid}/users/invites`, { token: Corp.token, body: { email: victim, role: 'admin' } });
+    const list = await call(h.base, 'GET', '/v1/me/workspaces', { token: att.json.token });
+    assert.strictEqual(list.json.invites.length, 0, 'an unproven session does not even see the invitation');
+    const id = (await h.store.docList<any>('_platform', 'invites', { limit: 1000 })).find((x) => x.data.email === victim)!.key.slice(0, 24);
+    assert.strictEqual((await call(h.base, 'POST', `/v1/me/invites/${id}/accept`, { token: att.json.token, body: {} })).status, 403, 'and cannot accept it');
+    // The real owner gets the EMAILED link. (Here: mark it emailed, as the mail step does.) Their new password takes the
+    // address over; the attacker's password stops working everywhere; the attacker's workspace is warned.
+    const t = new URL(inv.json.link).searchParams.get('invite')!;
+    const k = (await h.store.docList<any>('_platform', 'invites', { limit: 1000 })).find((x) => x.data.email === victim)!;
+    await h.store.docPut('_platform', 'invites', k.key, { ...k.data, emailed: true });
+    const take = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: t, password: 'victims-own-pass' }, headers: tok });
+    assert.strictEqual(take.status, 201, take.text); assert.strictEqual(take.json.tenant.id, Corp.tid);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: victim, password: 'attacker-pass-1' }, headers: tok })).status, 400, "the attacker's password is dead");
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${att.json.tenant.id}/work-items`, { token: att.json.token })).status, 401, "the attacker's session ended");
+    assert.ok(await h.store.docGet(att.json.tenant.id, 'settings', 'security_notice'), 'the workspace set up before the proof is warned');
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: victim, password: 'victims-own-pass' }, headers: tok })).status, 200);
+    // A copied (not emailed) link proves nothing: it cannot reset an account's password.
+    const p2 = `p2${Date.now()}@corp.test`;
+    await call(h.base, 'POST', '/v1/auth/signup', { body: { email: p2, password: 'real-owner-pass', workspaceName: 'Mine' }, headers: tok });
+    const Y = await newWorkspace(h, 'Ywork');
+    const inv2 = await call(h.base, 'POST', `/v1/tenants/${Y.tid}/users/invites`, { token: Y.token, body: { email: p2 } });
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv2.json.link).searchParams.get('invite'), password: 'inviter-chosen-pass' }, headers: tok })).status, 400);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: p2, password: 'real-owner-pass' }, headers: tok })).status, 200, 'the real password still works');
+    // 2) Old password on a removed membership: removed everywhere, re-invited with a new password → only the new one works.
+    const p3 = `p3${Date.now()}@corp.test`;
+    const W1 = await newWorkspace(h, 'W1');
+    const i1 = await call(h.base, 'POST', `/v1/tenants/${W1.tid}/users/invites`, { token: W1.token, body: { email: p3 } });
+    const j1 = await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(i1.json.link).searchParams.get('invite'), password: 'old-pass-111' }, headers: tok });
+    await call(h.base, 'DELETE', `/v1/tenants/${W1.tid}/users/${j1.json.user.id}`, { token: W1.token });
+    const W2 = await newWorkspace(h, 'W2');
+    const i2 = await call(h.base, 'POST', `/v1/tenants/${W2.tid}/users/invites`, { token: W2.token, body: { email: p3 } });
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(i2.json.link).searchParams.get('invite'), password: 'new-pass-222' }, headers: tok })).status, 201);
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: p3, password: 'old-pass-111' }, headers: tok })).status, 400, 'the removed membership\'s password opens nothing');
+    assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: p3, password: 'new-pass-222' }, headers: tok })).status, 200);
+    // 3) A free workspace can send 20 invitations a day.
+    const Spam = await newWorkspace(h, 'Spam');
+    let last = 0;
+    for (let i = 0; i < 21; i++) last = (await call(h.base, 'POST', `/v1/tenants/${Spam.tid}/users/invites`, { token: Spam.token, body: { email: `x${i}@spam.test` } })).status;
+    assert.strictEqual(last, 429, 'the 21st invitation today is refused');
+});
+
+it('review fixes (15 Dec): over 1,000 notes are all seen; a busy stage cannot crowd out others; a removed repository takes no new work', async () => {
+    const { createMemory, selectFor, allMemories } = await import('../memory/memory');
+    const store = new InMemoryDataStore();
+    // The in-memory store also caps a listing at 1000, like Postgres/Oracle: reading must page.
+    const ws = (await createMemory(store, 't', { level: 'workspace', scopeId: 't', text: 'All money is stored in paise', source: { type: 'manual' }, by: 'a', active: true })).memory;
+    for (let i = 0; i < 1005; i++) await store.docPut('t', 'memory', `mem_zz${String(i).padStart(6, '0')}`, { ...ws, id: `mem_zz${String(i).padStart(6, '0')}`, level: 'stage', scopeId: 'repo1', stage: 'dev', text: `dev note number ${i} about build flags` });
+    assert.strictEqual((await allMemories(store, 't')).length, 1006, 'every note is read, not just the newest 1000');
+    const picked = await selectFor(store, 't', { repoId: 'repo1', workItemId: 'w', text: 'money' });
+    assert.ok(picked.some((n) => n.id === ws.id), 'the workspace note survives 1005 dev-stage notes');
+    assert.strictEqual(picked.filter((n) => n.stage === 'dev').length, 40, 'a stage is bounded on its own');
+    // A removed repository: no new work items, no schedules.
+    const h = await harness(); const w = await newWorkspace(h, 'Rmv'); const T = `/v1/tenants/${w.tid}`;
+    const repo = await connectTokenRepo(h, w, 'acme/gone');
+    assert.strictEqual((await call(h.base, 'DELETE', `${T}/repos/${repo.id}`, { token: w.token })).status, 200);
+    assert.match((await call(h.base, 'POST', `${T}/work-items`, { token: w.token, body: { repoId: repo.id, rawRequest: 'Add a health endpoint with a test' } })).json.error, /was removed/);
+    assert.match((await call(h.base, 'POST', `${T}/schedules`, { token: w.token, body: { repoId: repo.id, intent: 'Update dependencies weekly', everyHours: 168 } })).json.error || '', /removed|connect a repository/);
+});
+
+it('knowledge ranking: a single short file with vectors is still given when it matches; an unrelated one is not', async () => {
+    const { addKnowledge, selectKnowledge, KNOWLEDGE_VEC_DOC } = await import('../memory/knowledge');
+    const store = new InMemoryDataStore();
+    const k = await addKnowledge(store, 't', { scope: 'workspace', scopeId: 't', name: 'glossary.md', mimeType: 'text/markdown', text: 'A refund reverses a captured payment and is idempotent per refund id.', by: 'a', active: true });
+    const cfg = { url: 'https://emb.test/v1', key: 'x', model: 'm' };
+    const space = `${cfg.url}|${cfg.model}`;
+    const vec = (xs: number[]) => Buffer.from(Int8Array.from(xs.concat(Array(256 - xs.length).fill(0))).buffer).toString('base64');
+    await store.docPut('t', KNOWLEDGE_VEC_DOC, k.id, { space, n: 1, v: [vec([127])] });
+    const hit = await selectKnowledge(store, 't', { repoId: 'r', productIds: [], text: 'refund idempotency' }, 1500, cfg as any, vec([127]));
+    assert.deepStrictEqual(hit.files, ['glossary.md'], 'one passage, a perfect match: given');
+    const miss = await selectKnowledge(store, 't', { repoId: 'r', productIds: [], text: 'unrelated' }, 1500, cfg as any, vec([0, 127]));
+    assert.deepStrictEqual(miss.files, [], 'unrelated: not given');
+});
+
 it('gates: the pipeline HOLDS at each human gate and resumes in a fresh sandbox when someone decides', async () => {
     const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
     const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
@@ -897,7 +1419,8 @@ it('browser tests: a UI run stores its screenshot with the work item; only that 
     assert.strictEqual((await call(h.base, 'GET', shot.imageUrl.replace(w.tid, other.tid), { token: other.token })).status, 404);
     assert.strictEqual((await call(h.base, 'GET', shot.imageUrl, { token: other.token })).status, 403);
     // The upload door only opens for a live run, with that run's own token.
-    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/artifacts', { body: { name: 'x.png', contentType: 'image/png', dataBase64: 'AAAA' } })).status, 410);
+    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/artifacts', { body: { name: 'x.png', contentType: 'image/png', dataBase64: 'AAAA' } })).status, 401);
+    assert.strictEqual((await call(h.base, 'POST', '/internal/runs/run_nope/artifacts', { token: signToken({ sub: 'run_nope', tid: w.tid, role: 'runner' }), body: { name: 'x.png', contentType: 'image/png', dataBase64: 'AAAA' } })).status, 410);
 });
 
 it('preview server: started in the sandbox with ordinary commands, refused when it would test the wrong thing, and always stopped — tree and all', async () => {
@@ -1077,7 +1600,13 @@ it('metric sources: a number is read from your monitoring on a schedule — and 
 it('plans + payments: the free plan is capped; a paid order credits exactly what the SERVER priced, once; a run on our key needs credits', async () => {
     // A payment provider that issues orders (the real one is only reachable with live keys).
     const orders: any[] = [];
-    const rz = http.createServer(async (req, res) => { const b = JSON.parse(await body(req)); const o = { id: `order_${orders.length + 1}`, amount: b.amount, currency: b.currency, notes: b.notes }; orders.push(o); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); });
+    // Payments are what Razorpay's API says they are: `payments[orderId]` is the truth the platform must ask for.
+    const payments: Record<string, any[]> = {};
+    const rz = http.createServer(async (req, res) => {
+        const m = /^\/v1\/orders\/([^/]+)\/payments$/.exec(req.url || '');
+        if (req.method === 'GET' && m) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ items: payments[m[1]] || [] })); }
+        const b = JSON.parse(await body(req)); const o = { id: `order_${String(orders.length + 1).padStart(8, 'x')}`, amount: b.amount, currency: b.currency, notes: b.notes, status: 'created' }; orders.push(o); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); });
+    const captured = (orderId: string, id: string, amount: number, currency = 'INR') => { payments[orderId] = [{ id, order_id: orderId, amount, currency, status: 'captured', created_at: 1 }]; };
     const rzPort = await listen(rz);
     const keep = { ...process.env };
     Object.assign(process.env, { RAZORPAY_KEY_ID: 'rzp_test_key', RAZORPAY_KEY_SECRET: 'rzp_test_secret', RAZORPAY_API_URL: `http://127.0.0.1:${rzPort}`, AIDLC_TEAM_PLAN_INR: '4999', AIDLC_FREE_RUNS_PER_DAY: '2' });
@@ -1099,6 +1628,10 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         assert.strictEqual((await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1', 'forged') })).status, 400);
         assert.strictEqual((await post('/billing/verify', { orderId: 'order_unknown', paymentId: 'pay_1', signature: sign('order_unknown', 'pay_1') })).status, 400);
         assert.strictEqual((await bal()).balance, 50000, 'nothing credited yet');
+        // A correctly signed callback is NOT proof of payment: until Razorpay's API shows it captured, nothing is applied.
+        const early = await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1') });
+        assert.strictEqual(early.status, 202); assert.strictEqual(early.json.pending, true); assert.strictEqual((await bal()).balance, 50000, 'not captured yet — nothing credited');
+        captured(o.order.id, 'pay_1', 50000);
         const burst = await Promise.all(Array.from({ length: 6 }, () => post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1'), credits: 99999999 })));
         assert.strictEqual(burst.filter((r) => !r.json.alreadyCredited).length, 1, 'six confirmations at once credit exactly once');
         assert.ok(burst.every((r) => r.json.balance === 100000));
@@ -1112,10 +1645,51 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         assert.strictEqual(plans.current, 'free'); assert.strictEqual(plans.plans.find((p: any) => p.id === 'team').price, '₹4,999 / 30 days'); assert.strictEqual(plans.plans.find((p: any) => p.id === 'team').action, 'buy');
         const sub = (await post('/billing/subscribe', {})).json;
         assert.strictEqual(orders.at(-1).amount, 499900);
+        captured(sub.order.id, 'pay_2', 499900);
         const paid = await post('/billing/verify', { orderId: sub.order.id, paymentId: 'pay_2', signature: sign(sub.order.id, 'pay_2') });
         assert.strictEqual(paid.json.plan, 'team'); assert.ok(Date.parse(paid.json.until) > Date.now() + 29 * 86400e3);
         assert.strictEqual((await bal()).balance, 100000, 'a plan payment is not credits');
         plans = (await call(base, 'GET', `/v1/tenants/${w.tid}/billing/plans`, { token: w.token })).json; assert.strictEqual(plans.current, 'team');
+        // An order paid with a SHORT amount is refused even when Razorpay reports it captured.
+        const short = (await post('/billing/order', { amountInr: 2000 })).json; captured(short.order.id, 'pay_short', 100);
+        assert.strictEqual((await post('/billing/verify', { orderId: short.order.id, paymentId: 'pay_short', signature: sign(short.order.id, 'pay_short') })).status, 400);
+        assert.strictEqual((await bal()).balance, 100000, 'a mismatched amount credits nothing');
+        // Webhook: unsigned / forged → 401. Signed, but its body lies about the amount → the API decides (still pending → nothing).
+        process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test';
+        const hook = (o: unknown, secret = 'whsec_test') => { const raw = JSON.stringify(o); return fetch(`${base}/webhooks/razorpay`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Razorpay-Signature': crypto.createHmac('sha256', secret).update(raw).digest('hex') }, body: raw }); };
+        const wh = (await post('/billing/order', { amountInr: 2000 })).json;
+        const lie = { event: 'payment.captured', payload: { payment: { entity: { id: 'pay_wh', order_id: wh.order.id, amount: 200000, currency: 'INR', status: 'captured' } } } };
+        assert.strictEqual((await hook(lie, 'wrong')).status, 401);
+        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 100000, 'the webhook body alone grants nothing');
+        captured(wh.order.id, 'pay_wh', 200000);
+        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 300000, 'once the API confirms it, the webhook applies it');
+        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 300000, 'a redelivered webhook applies nothing');
+        // Crash after the credit but before the order was marked: retrying finds the payment already in the wallet — no second credit.
+        const crash = (await post('/billing/order', { amountInr: 500 })).json; captured(crash.order.id, 'pay_crash', 50000);
+        await post('/billing/verify', { orderId: crash.order.id, paymentId: 'pay_crash', signature: sign(crash.order.id, 'pay_crash') });
+        const afterCrash = (await bal()).balance;
+        const ord = await store.docGet<any>(w.tid, 'orders', crash.order.id); delete ord.creditedAt; await store.docPut(w.tid, 'orders', crash.order.id, ord);
+        await store.docPut('_platform', 'pay_done', 'pay_crash', { tid: w.tid, orderId: crash.order.id, at: new Date(Date.now() - 600e3).toISOString(), via: 'test' });   // a claim left behind
+        const again = await post('/billing/verify', { orderId: crash.order.id, paymentId: 'pay_crash', signature: sign(crash.order.id, 'pay_crash') });
+        assert.strictEqual(again.json.alreadyCredited, true); assert.strictEqual((await bal()).balance, afterCrash, 'never credited twice');
+        // A claim left by a crash BEFORE the credit: taken over after two minutes and applied once.
+        const stuck = (await post('/billing/order', { amountInr: 500 })).json; captured(stuck.order.id, 'pay_stuck', 50000);
+        await store.docPut('_platform', 'pay_done', 'pay_stuck', { tid: w.tid, orderId: stuck.order.id, at: new Date(Date.now() - 600e3).toISOString(), via: 'crashed' });
+        const before2 = (await bal()).balance;
+        assert.strictEqual((await post('/billing/verify', { orderId: stuck.order.id, paymentId: 'pay_stuck', signature: sign(stuck.order.id, 'pay_stuck') })).status, 200);
+        assert.strictEqual((await bal()).balance, before2 + 50000, 'a stale claim does not strand the payment');
+        // Reconciliation: no callback, no webhook — the sweep still finds it.
+        const lost = (await post('/billing/order', { amountInr: 500 })).json; captured(lost.order.id, 'pay_lost', 50000);
+        assert.strictEqual(await app.reconcilePayments(), 0, 'not due yet: the first check is 30 s after the order');
+        assert.strictEqual(await app.reconcilePayments(Date.now() + 31_000), 1); assert.strictEqual((await bal()).balance, 450000);
+        assert.strictEqual(await app.reconcilePayments(Date.now() + 31_000), 0, 'a second sweep applies nothing');
+        // Back-off: an order never paid is checked at 30 s × n³ and dropped after its 3-day check.
+        const never = (await post('/billing/order', { amountInr: 500 })).json;
+        const t0 = Date.now(); let checks = 0;
+        for (const at of [31e3, 60e3, 241e3, 245e3, 811e3, 3 * 86400e3 + 1e3, 4 * 86400e3]) { const before = await store.docGet<any>('_platform', 'pay_pending', never.order.id); await app.reconcilePayments(t0 + at); const after = await store.docGet<any>('_platform', 'pay_pending', never.order.id); if (before && (!after || after.n !== before.n)) checks++; }
+        assert.strictEqual(checks, 4, 'checked at 30 s, 4 m, 13.5 m, then the 3-day cut-off — not on every sweep');
+        assert.strictEqual(await store.docGet('_platform', 'pay_pending', never.order.id), null, 'given up after 3 days');
+        delete process.env.RAZORPAY_WEBHOOK_SECRET;
         await settled(h2, w, first.json.workItemId);
         const third = await start(); assert.strictEqual(third.status, 202, 'no daily cap on Team');
         // A run on the platform's model key needs credits; a workspace with its own key is never blocked.
@@ -2358,6 +2932,8 @@ it('CI on the pull request: shown at the PR gate, and "fix the CI failure" sends
         const sent = v.engine.conversation.filter((c: any) => c.role === 'user').at(-1);
         assert.strictEqual(sent.stage, 'dev', 'the build stage is the one sent back');
         assert.match(sent.text, /CI failed on pull request #1/); assert.match(sent.text, /job "build", failed step: Backend tests/);
+        const ciNote = (await call(h.base, 'GET', `${T}/memory?source=ci`, { token: w.token })).json.memories[0];
+        assert.ok(ciNote && ciNote.status === 'proposed' && ciNote.level === 'stage' && ciNote.stage === 'dev', 'a CI fix proposes a build-stage note for the repository');
         assert.match(sent.text, /46 failed, 743 passed/); assert.ok(!/2026-12-15T06:53/.test(sent.text), 'log timestamps are stripped');
         assert.match(sent.text, /already broken: do NOT change unrelated code/);
         // Failures that are not this change's doing: ONE separate work item, on the default branch, to fix those tests.

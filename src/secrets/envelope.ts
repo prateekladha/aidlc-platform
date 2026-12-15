@@ -54,3 +54,21 @@ export class EnvelopeSecretProvider implements SecretProvider {
         return out;
     }
 }
+
+/** Seal a small JSON value with the master key (AES-256-GCM). Used for what an in-flight run must be able to
+ *  recover on ANY control-plane instance — its redaction set and one-time job hand-off — and nothing else. */
+export function sealJson(v: unknown): string {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv(ALG, kek(), iv);
+    const enc = Buffer.concat([cipher.update(JSON.stringify(v), 'utf8'), cipher.final()]);
+    return [iv.toString('base64'), cipher.getAuthTag().toString('base64'), enc.toString('base64')].join(':');
+}
+export function openJson<T>(sealed: unknown): T | null {
+    const [ivb, tagb, datab] = String(sealed || '').split(':');
+    if (!ivb || !tagb || !datab) return null;
+    try {
+        const d = crypto.createDecipheriv(ALG, kek(), Buffer.from(ivb, 'base64'));
+        d.setAuthTag(Buffer.from(tagb, 'base64'));
+        return JSON.parse(Buffer.concat([d.update(Buffer.from(datab, 'base64')), d.final()]).toString('utf8')) as T;
+    } catch { return null; }
+}

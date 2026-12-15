@@ -35,4 +35,8 @@ export interface SandboxProvider {
      *  JIT secrets as env, enforce the egress allow-list + timeout. Never shares a kernel/FS/net with another
      *  tenant's run. The caller MUST destroy() in a finally. */
     create(spec: SandboxSpec): Promise<Sandbox>;
+    /** Is the sandbox behind this reference still working? ('unknown' = cannot tell from here.) */
+    status?(ref: string): Promise<'active' | 'succeeded' | 'failed' | 'gone' | 'unknown'>;
+    /** Remove the sandbox behind this reference (and its secrets) — from any instance. */
+    cleanup?(ref: string): Promise<void>;
 }

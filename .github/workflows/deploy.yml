@@ -46,6 +46,8 @@ jobs:
           TEAM_PLAN_INR: ${{ vars.AIDLC_TEAM_PLAN_INR }}
           EMBEDDINGS_BASE_URL: ${{ vars.AIDLC_EMBEDDINGS_BASE_URL }}
           EMBEDDINGS_MODEL: ${{ vars.AIDLC_EMBEDDINGS_MODEL }}
+          MAIL_FROM: ${{ vars.AIDLC_MAIL_FROM }}
+          MAIL_PROVIDER: ${{ vars.AIDLC_MAIL_PROVIDER }}
           FREE_RUNS_PER_DAY: ${{ vars.AIDLC_FREE_RUNS_PER_DAY }}
           PUBLIC_DOMAIN: ${{ vars.AIDLC_DOMAIN }}
           DOMAIN_ALIASES: ${{ vars.AIDLC_DOMAIN_ALIASES }}   # optional, comma-separated, e.g. www.sliploop.dev (DNS must already resolve)
@@ -65,10 +67,15 @@ jobs:
             --set integrations.github=${{ vars.AIDLC_ENABLE_GITHUB_APP == 'true' }} \
             --set integrations.google=${{ vars.AIDLC_ENABLE_GOOGLE_SIGNIN == 'true' }} \
             --set integrations.embeddings=${{ vars.AIDLC_ENABLE_EMBEDDINGS == 'true' }} \
+            --set integrations.leads=${{ vars.AIDLC_ENABLE_LEADS_TELEGRAM == 'true' }} \
+            --set integrations.razorpayWebhook=${{ vars.AIDLC_ENABLE_RAZORPAY_WEBHOOK == 'true' }} \
+            --set integrations.mail=${{ vars.AIDLC_ENABLE_MAIL == 'true' }} \
             --set-string "app.extraEnv.AIDLC_PLATFORM_ADMINS=${PLATFORM_ADMINS//,/\\,}" \
             --set-string "app.extraEnv.AIDLC_TEAM_PLAN_INR=${TEAM_PLAN_INR//,/}" \
             --set-string "app.extraEnv.AIDLC_EMBEDDINGS_BASE_URL=${EMBEDDINGS_BASE_URL//,/}" \
             --set-string "app.extraEnv.AIDLC_EMBEDDINGS_MODEL=${EMBEDDINGS_MODEL//,/}" \
+            --set-string "app.extraEnv.AIDLC_MAIL_FROM=${MAIL_FROM//,/}" \
+            --set-string "app.extraEnv.AIDLC_MAIL_PROVIDER=${MAIL_PROVIDER//,/}" \
             --set-string "app.extraEnv.AIDLC_FREE_RUNS_PER_DAY=${FREE_RUNS_PER_DAY//,/}" \
             --wait --timeout 15m
           kubectl -n aidlc rollout status deploy/aidlc --timeout=180s

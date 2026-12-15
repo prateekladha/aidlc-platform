@@ -6,6 +6,11 @@
 // agnostic (E2B/Firecracker, Vault, Postgres swap in without touching this file). The `engine` seam is where
 // the hardened AIDLC Supervisor is plugged in (Phase-1 port); the scaffold stubs it.
 
+import { embedTexts } from '../context/embed';
+import { docMutate } from '../db/store';
+import { selectFor, memoryBudget, knowledgeBudget, noteUses } from '../memory/memory';
+import { selectKnowledge } from '../memory/knowledge';
+import { DEFAULT_MEMORY_BUDGET, type MemoryNote } from '../memory/pick';
 import { syncVectors, semanticPaths, embedConfig, type EmbedCfg } from '../context/embed';
 const embedFor = (deps: { embeddings?(t: string): Promise<EmbedCfg | null> }, tenantId: string): Promise<EmbedCfg | null> => (deps.embeddings ? deps.embeddings(tenantId).catch(() => null) : Promise.resolve(embedConfig()));
 import type { DataStore } from '../db/store';
@@ -33,6 +38,9 @@ export interface EngineRunInput {
     engineItem?: unknown;              // the engine's persisted work-item document (absent on start)
     autoApproveStages?: string[];      // tenant governance: gates approved without a human (default none)
     rules?: string[];                  // the workspace's standing rules, injected into every stage
+    memories?: MemoryNote[];           // active team memories for this work item, best first (each stage takes its share)
+    memoryBudget?: number;             // tokens of memory per stage
+    knowledge?: string;                // passages from the team's knowledge files closest to this work item (reference, not instructions)
     attachments?: JobAttachment[];     // reference files attached to the work item
     startBranch?: string;              // build on this existing branch ("bring your code")
     spine?: unknown;                   // the repository's saved context index
@@ -49,11 +57,19 @@ export interface Engine { run(input: EngineRunInput): Promise<EngineRunOutput> }
 
 export interface DispatchDeps {
     /** Tokens a run spent through the control plane's model proxy. */
-    proxiedTokens?(runId: string): number;
+    proxiedTokens?(runId: string): number | Promise<number>;
     /** Prepaid wallet check for runs that use the platform's model key. */
     credits?: { balance(tenantId: string): Promise<number>; platformKey(): boolean };
     /** Which embeddings endpoint this workspace's index uses: the platform's, its own, or none (null). Absent = the platform's. */
     embeddings?(tenantId: string): Promise<EmbedCfg | null>;
+    /** Who asked for this work item (and their groups), and which products its repository belongs to — for team memory. */
+    memoryScope?(tenantId: string, workItem: { id: string; createdBy: string }, repoId: string): Promise<{ submitter: { id: string; email?: string; groups: string[] } | null; productIds: string[] }>;
+    /** Record which control-plane process owns a run, so another one never reaps it while it is still alive. */
+    claimRun?(tenantId: string, runId: string): Promise<void>;
+    /** Record what any instance needs to take a run over (work item, repository, action, sandbox, deadline). */
+    recordRun?(runId: string, rec: Record<string, unknown>): Promise<void>;
+    /** The run is over: remove what was kept so another instance could take it over (sealed secrets included). */
+    forgetRun?(runId: string): Promise<void>;
     store: DataStore;
     sandbox: SandboxProvider;
     secrets: SecretProvider;
@@ -66,10 +82,15 @@ export interface DispatchDeps {
 export const ENGINE_DOC = 'engine';
 export const SETTINGS_DOC = 'settings';
 export const RULES_DOC = 'rules';
+/** Per work item: the memory ids each stage was given the last time it ran. */
+export const MEMORY_USED_DOC = 'memory_used';
+/** Per work item: which knowledge files its last step was given. */
+export const KNOWLEDGE_USED_DOC = 'knowledge_used';
 export const META_DOC = 'wimeta';            // per-work-item metadata the platform owns: source, signal, attachment ids
 export const ATTACH_DOC = 'attachments';
 export const CONTEXT_DOC = 'context';        // per-repository context index (key = repo id)
-export const TOKENS_DOC = 'tokens';          // per-work-item token totals: { input, cached, total, steps }
+export const TOKENS_DOC = 'tokens';
+export const RUN_DONE_DOC = 'run_done';      // a run's finish claim (see finishRun)          // per-work-item token totals: { input, cached, total, steps }
 
 /** Lifecycle packages — "start anywhere, stop anywhere". Each is a window over the pipeline, expressed as
  *  the engine's own workflow overrides. Only windows the engine can genuinely honour are offered. */
@@ -85,6 +106,21 @@ export const PACKAGES: Record<string, { label: string; window: string; about: st
         brief: 'THE CHANGE IS ALREADY WRITTEN — it is on the branch you are starting from. Do NOT rewrite, redesign or re-scope it. Your job is to verify and ship it: read what the branch changes, run the existing tests, add the regression tests it is missing, fix ONLY what is broken, and prepare the pull request. If a PRD stage runs, describe what the branch already does.' },
     design_first: { label: 'Design-led', window: 'Idea → Deploy, design always', about: 'Every feature goes through the UX stage and its design gate, even when it could reuse existing screens.', workflow: { skipGtm: true, requireUx: true } },
 };
+
+/** Every run this process is dispatching, from the moment its row exists until it has been finished. This — not the
+ *  runner hub, which only covers the middle of that span — is what "this process is looking after the run" means. */
+// Kept per control plane (per DispatchDeps), so two instances in one process — the tests — stay as separate as two pods.
+interface Life { inflight: Set<string>; phase: Map<string, 'setup' | 'running' | 'finishing'>; cancels: Map<string, string> }
+const lives = new WeakMap<object, Life>();
+export function lifeOf(deps: object): Life { let l = lives.get(deps); if (!l) { l = { inflight: new Set(), phase: new Map(), cancels: new Map() }; lives.set(deps, l); } return l; }
+/** Stop a run this control plane is looking after. true = it will take effect (checked before each setup step, and by the
+ *  runner hub the moment the run registers). false = the step has already finished its work and is being saved. */
+export function requestCancel(deps: object, runId: string, why: string): boolean {
+    const l = lifeOf(deps);
+    if (!l.inflight.has(runId) || l.phase.get(runId) === 'finishing') return false;
+    l.cancels.set(runId, why); return true;
+}
+export function cancelReason(deps: object, runId: string): string | undefined { return lifeOf(deps).cancels.get(runId); }
 
 // Two actions on the same work item arriving together (a double-click, the API and the console) must not both
 // pass the "nothing is running" check. Serialise the check-and-create per work item.
@@ -109,6 +145,7 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
     if (!wi) throw new Error(`work item not found in tenant: ${workItemId}`);
     const repo = await ctx.getRepo(wi.repoId);
     if (!repo) throw new Error(`repo not found in tenant: ${wi.repoId}`);
+    if (await ctx.isRepoRemoved(repo.id)) throw new Error(`${repo.fullName} was removed from this workspace — connect it again in Settings → Repositories to continue this work`);
     const tenant = await deps.store.getTenant(ctx.tenantId);
     const config = await resolveConfig(deps.store, ctx.tenantId, tenant?.modelBilling);
 
@@ -138,17 +175,30 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
         if (d?.dataBase64) attachments.push({ name: d.name, mimeType: d.mimeType, dataBase64: d.dataBase64 });
     }
 
-    const run = await ctx.createRun({ workItemId, state: 'queued', costTokens: 0, action: action.type });
+    const run = await ctx.createRun({ workItemId, state: 'queued', costTokens: 0, action: action.type, by: String((action as { by?: string }).by || wi.createdBy || '').slice(0, 254) || undefined });
+    const life = lifeOf(deps); life.inflight.add(run.id); life.phase.set(run.id, 'setup');
+    try { return await dispatchStarted(deps, ctx, wi, repo, config, run, workItemId, action, engineItem, governance, rules, meta, workflow, attachments, created); }
+    finally { life.inflight.delete(run.id); life.phase.delete(run.id); life.cancels.delete(run.id); await deps.forgetRun?.(run.id).catch(() => undefined); }
+}
+async function dispatchStarted(deps: DispatchDeps, ctx: TenantContext, wi: any, repo: any, config: any, run: Run, workItemId: string, action: RunAction, engineItem: unknown, governance: { autoApproveStages?: string[] }, rules: string[], meta: any, workflow: any, attachments: JobAttachment[], created: () => void): Promise<Run> {
+    await deps.claimRun?.(ctx.tenantId, run.id).catch(() => undefined);
     created();   // the run row exists: a concurrent action now sees it and is refused
-    let seq = 0;
+    const life = lifeOf(deps);
+    const checkCancel = (rid: string) => { const why = life.cancels.get(rid); if (why) throw Object.assign(new Error(why), { cancelled: true }); };
+    let seq = 0, resync = false;
     const emit = async (type: string, payload?: Record<string, unknown>): Promise<void> => {
+        if (resync) { resync = false; const evs = await ctx.listEvents(run.id); seq = Math.max(seq, (evs[evs.length - 1]?.seq ?? -1) + 1); }
         // The engine's checkpoints are STATE, not history: persist the latest document, don't log it.
         if (type === 'engine.checkpoint') { if (payload?.item) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, payload.item); return; }
         if (type === 'context.spine') { if (payload?.spine) { await deps.store.docPut(ctx.tenantId, CONTEXT_DOC, repo.id, payload.spine); void embedFor(deps, ctx.tenantId).then((cfg) => syncVectors(deps.store, ctx.tenantId, repo.id, payload.spine as any, cfg)).catch(() => undefined); } return; }
+        if (type === 'memory_used' && Array.isArray(payload?.ids) && payload?.stage) {
+            const ids = (payload.ids as unknown[]).map(String).slice(0, 100);
+            void noteUses(deps.store, ctx.tenantId, ids).catch(() => undefined);
+            await docMutate<Record<string, unknown>>(deps.store, ctx.tenantId, MEMORY_USED_DOC, workItemId, (cur) => ({ ...(cur || {}), [String(payload.stage)]: { ids, tokens: Number(payload.tokens) || 0, at: new Date().toISOString() } })).catch(() => undefined);
+        }
         await ctx.appendEvent({ runId: run.id, seq: seq++, ts: new Date().toISOString(), type, payload });
     };
 
-    let metered = false;
     try {
         await ctx.updateRun(run.id, { state: 'running' });
         await emit('run.started', { repo: repo.fullName, action: action.type });
@@ -164,6 +214,7 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
         // 2) JIT tenant secrets (plaintext only here; injected into the sandbox, never persisted).
         const secrets = await deps.secrets.bundleForRun(ctx);
 
+        checkCancel(run.id);
         // A run on the PLATFORM's model key is paid for by the platform: it needs credits in the wallet. A workspace
         // using its own key is never blocked here.
         if (deps.credits && !secrets.MODEL_API_KEY && !secrets.ANTHROPIC_API_KEY && deps.credits.platformKey() && (await deps.credits.balance(ctx.tenantId)) <= 0) {
@@ -177,43 +228,84 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
             cloneToken, secrets, egressAllowlist: config.egressAllowlist,
             timeoutMs: 30 * 60 * 1000,
         });
+        if (life.cancels.has(run.id)) { await sandbox.destroy().catch(() => undefined); checkCancel(run.id); }
         await ctx.updateRun(run.id, { sandboxRef: sandbox.ref });
+        await deps.recordRun?.(run.id, { tenantId: ctx.tenantId, workItemId, repoId: repo.id, action: action.type, sandboxRef: sandbox.ref, deadline: Date.now() + 30 * 60 * 1000 + 120_000, secrets: { ...secrets, ...(cloneToken ? { CLONE_TOKEN: cloneToken } : {}) } }).catch(() => undefined);
 
         let out: EngineRunOutput;
         try {
+            checkCancel(run.id); life.phase.set(run.id, 'running');
             // 4) the (ported AIDLC) engine runs inside the isolation boundary.
-            out = await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit, action, engineItem, autoApproveStages: governance.autoApproveStages || [], rules, workflow, attachments, startBranch: meta?.startBranch, spine: await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id),
-                // By-meaning ranking, when configured. It can only add to the keyword ranking; any failure is just "none".
-                semanticPaths: await semanticPaths(deps.store, ctx.tenantId, repo.id, [wi.title, wi.rawRequest, action.type === 'message' || action.type === 'revise' ? action.text : ''].filter(Boolean).join('\n'), 30, await embedFor(deps, ctx.tenantId)).catch(() => []) });
+            out = await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit, action, engineItem, autoApproveStages: governance.autoApproveStages || [], rules, workflow,
+                ...await (async () => {
+                    const sc = deps.memoryScope ? await deps.memoryScope(ctx.tenantId, wi, repo.id).catch(() => null) : null, cfg = await embedFor(deps, ctx.tenantId);
+                    // What this step is about: the request, plus the person's new instruction when there is one.
+                    const text = [wi.title, wi.rawRequest, action.type === 'message' || action.type === 'revise' ? action.text : ''].filter(Boolean).join('\n');
+                    // ONE query vector for memory and knowledge (one quick attempt; a slow provider means ranking by words, never a wait).
+                    const qvec = cfg ? await embedTexts(cfg, [text.slice(0, 6000)], 'query').then((r) => r.vecs[0]).catch(() => null) : null;
+                    const kn = await selectKnowledge(deps.store, ctx.tenantId, { repoId: repo.id, productIds: sc?.productIds || [], text }, await knowledgeBudget(deps.store, ctx.tenantId, SETTINGS_DOC).catch(() => 1500), cfg, qvec).catch(() => ({ block: '', files: [] as string[], tokens: 0 }));
+                    await (kn.files.length ? deps.store.docPut(ctx.tenantId, KNOWLEDGE_USED_DOC, workItemId, { files: kn.files, tokens: kn.tokens, at: new Date().toISOString() }) : deps.store.docDelete(ctx.tenantId, KNOWLEDGE_USED_DOC, workItemId)).catch(() => undefined);
+                    const memories = await selectFor(deps.store, ctx.tenantId, { repoId: repo.id, workItemId, text, submitter: sc?.submitter || null, productIds: sc?.productIds || [] }, 40, cfg, qvec).catch(() => []);
+                    // By-meaning file ranking, with the same query vector. It can only add to the keyword ranking; any failure is just "none".
+                    const paths = await semanticPaths(deps.store, ctx.tenantId, repo.id, text, 30, cfg, qvec).catch(() => []);
+                    return { memories, knowledge: kn.block || undefined, semanticPaths: paths };
+                })().catch(() => ({ memories: [] as MemoryNote[], semanticPaths: [] as string[] })), memoryBudget: await memoryBudget(deps.store, ctx.tenantId, SETTINGS_DOC).catch(() => DEFAULT_MEMORY_BUDGET), attachments, startBranch: meta?.startBranch, spine: await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id),
+                });
         } finally {
+            life.phase.set(run.id, 'finishing');
             await sandbox.destroy(); // secrets die with the sandbox, always
+            resync = true;   // another instance may have written to this run's trail meanwhile: number after it
             await emit('sandbox.destroyed');
         }
 
+        return await finishRun(deps, ctx, run.id, workItemId, { output: out }, emit);
+    } catch (e: any) {
+        // Another instance has already finished this step (its runner reported there): nothing more to do here.
+        if (e?.elsewhere) return (await ctx.getRun(run.id)) || run;
+        return await finishRun(deps, ctx, run.id, workItemId, { error: e }, emit);
+    }
+}
+
+/** The end of a step: bill what it spent (never less than the model proxy counted), save the engine's final
+ *  document and the work item's token totals, write the closing event and the run's final state.
+ *  Called by the process that started the step, or by whichever instance its runner reported to. It runs ONCE
+ *  per run: a run that is no longer running is left as it is. */
+export async function finishRun(deps: DispatchDeps, ctx: TenantContext, runId: string, workItemId: string,
+    o: { output?: EngineRunOutput; error?: any }, emit: (type: string, payload?: Record<string, unknown>) => Promise<void>): Promise<Run> {
+    const cur = await ctx.getRun(runId);
+    if (cur && cur.state !== 'running' && cur.state !== 'queued') return cur;   // already finished (by this or another instance)
+    // Exactly once, across instances and races (a stop and a result together, a retried result): whoever creates this
+    // document finishes the run; everyone else leaves it alone. Taken BEFORE anything is billed or written.
+    if (!(await deps.store.docCreate('_platform', RUN_DONE_DOC, runId, { tenantId: ctx.tenantId, at: new Date().toISOString() }))) return (await ctx.getRun(runId)) || (cur as Run);
+    const out = o.output;
+    let metered = false;
+    try {
+        if (!out) throw o.error || new Error('the run reported no output');
         // A sandbox reports its own token count. For runs on the platform's key, the proxy counted independently —
         // never bill less than that.
-        out.costTokens = Math.max(out.costTokens || 0, deps.proxiedTokens?.(run.id) || 0);
-        await deps.meter.record({ tenantId: ctx.tenantId, runId: run.id, kind: 'tokens', quantity: out.costTokens });
+        out.costTokens = Math.max(out.costTokens || 0, (await deps.proxiedTokens?.(runId)) || 0);
+        await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: out.costTokens });
         metered = true;
-        await deps.meter.record({ tenantId: ctx.tenantId, runId: run.id, kind: 'run', quantity: 1 });
+        await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'run', quantity: 1 });
         if (out.engineItem) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, out.engineItem);
         // Input tokens are the number the context index exists to hold flat; keep them per work item.
         if (out.inputTokens || out.costTokens) {
-            const t = (await deps.store.docGet<{ input: number; cached: number; total: number; steps: number }>(ctx.tenantId, TOKENS_DOC, workItemId)) || { input: 0, cached: 0, total: 0, steps: 0 };
-            await deps.store.docPut(ctx.tenantId, TOKENS_DOC, workItemId, { input: t.input + (out.inputTokens || 0), cached: t.cached + (out.cachedTokens || 0), total: t.total + (out.costTokens || 0), steps: t.steps + 1 });
+            const add = { input: out.inputTokens || 0, cached: out.cachedTokens || 0, total: out.costTokens || 0 };
+            await docMutate<{ input: number; cached: number; total: number; steps: number }>(deps.store, ctx.tenantId, TOKENS_DOC, workItemId, (t) => ({ input: (t?.input || 0) + add.input, cached: (t?.cached || 0) + add.cached, total: (t?.total || 0) + add.total, steps: (t?.steps || 0) + 1 }));
         }
         await emit('run.finished', { state: out.state, prUrl: out.prUrl, costTokens: out.costTokens, stage: out.stage, inputTokens: out.inputTokens || 0, cachedTokens: out.cachedTokens || 0 });
-        return await ctx.updateRun(run.id, { state: out.state, prUrl: out.prUrl, costTokens: out.costTokens, stage: out.stage });
-    } catch (e: any) {
+        return await ctx.updateRun(runId, { state: out.state, prUrl: out.prUrl, costTokens: out.costTokens, stage: out.stage });
+    } catch (e0: any) {
+        const e = out ? e0 : (o.error ?? e0);
         await emit('run.error', { error: e?.message || String(e) });
         // A step that failed still used the model: meter it (and never less than the proxy itself counted).
-        const spent = metered ? 0 : Math.max(Number(e?.spent?.costTokens) || 0, deps.proxiedTokens?.(run.id) || 0);   // already billed if the failure came after metering
+        const spent = metered ? 0 : Math.max(Number(e?.spent?.costTokens) || 0, (await deps.proxiedTokens?.(runId)) || 0);   // already billed if the failure came after metering
         if (spent > 0) {
-            await deps.meter.record({ tenantId: ctx.tenantId, runId: run.id, kind: 'tokens', quantity: spent }).catch(() => undefined);
+            await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: spent }).catch(() => undefined);
             const t = (await deps.store.docGet<{ input: number; cached: number; total: number; steps: number }>(ctx.tenantId, TOKENS_DOC, workItemId)) || { input: 0, cached: 0, total: 0, steps: 0 };
             await deps.store.docPut(ctx.tenantId, TOKENS_DOC, workItemId, { input: t.input + (Number(e?.spent?.inputTokens) || 0), cached: t.cached + (Number(e?.spent?.cachedTokens) || 0), total: t.total + spent, steps: t.steps + 1 }).catch(() => undefined);
         }
-        return await ctx.updateRun(run.id, metered ? { state: 'failed' } : { state: 'failed', costTokens: spent });
+        return await ctx.updateRun(runId, metered ? { state: 'failed' } : { state: 'failed', costTokens: spent });
     }
 }
 
@@ -245,7 +337,7 @@ export async function indexRepo(deps: DispatchDeps, ctx: TenantContext, repoId: 
         try {
             const run = { id: runId, tenantId: ctx.tenantId, workItemId: '', state: 'running', costTokens: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as Run;
             await deps.engine.run({ ctx, run, sandbox, config, secrets, cloneToken, emit, mode: 'index', spine: await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id), indexRepo: { fullName: repo.fullName, defaultBranch: repo.defaultBranch } });
-        } finally { await sandbox.destroy(); }
+        } finally { await sandbox.destroy(); await deps.forgetRun?.(runId).catch(() => undefined); }
         if (!(await deps.store.docGet(ctx.tenantId, CONTEXT_DOC, repo.id))) throw new Error('the repository was read but no index came back');
         await status('ready');
         return { ok: true };

@@ -1153,8 +1153,8 @@ a{color:inherit;text-decoration:none}
       <div id="wsField" style="display:none"><label class="tag">Workspace name</label><input id="ws" class="inp" style="margin:6px 0 12px" placeholder="Acme Inc" autocomplete="organization"></div>
       <label class="tag">Work email</label>
       <input id="email" class="inp" style="margin:6px 0 12px" type="email" placeholder="you@company.com" autocomplete="email">
-      <label class="tag">Password</label>
-      <input id="pw" class="inp" style="margin:6px 0 0" type="password" placeholder="At least 8 characters" autocomplete="current-password">
+      <div id="pwField"><label class="tag">Password</label>
+      <input id="pw" class="inp" style="margin:6px 0 0" type="password" placeholder="At least 8 characters" autocomplete="current-password"></div>
       <button class="btn pri block" id="authGo" style="margin-top:16px">Sign in</button>
       <div id="authErr" style="color:var(--crit);font-size:12px;margin-top:11px;text-align:center;min-height:14px;font-family:var(--font-m)"></div>
       <p style="text-align:center;font-size:12px;color:var(--faint);margin:18px 0 0" id="authAlt"></p>
@@ -1174,10 +1174,19 @@ try{localStorage.removeItem('aidlc_token');}catch(e){}
 var INVITE=/^[A-Za-z0-9_-]{20,80}$/.test(QS.get('invite')||'')?QS.get('invite'):null, INV=null;
 function render(){
   if(INV){
-    $('authTitle').textContent='Join '+INV.workspace; $('authSub').textContent=INV.invitedBy+' invited you as '+(INV.role==='admin'?'an admin':'a member')+'.';
+    $('authTitle').textContent='Join '+INV.workspace; $('authSub').textContent=INV.invitedBy+' invited you as '+(INV.role==='admin'?'an admin':INV.role==='manager'?'an approvals manager':'a member')+'.';
     $('wsField').style.display='none'; $('email').value=INV.email; $('email').readOnly=true;
-    $('pw').setAttribute('autocomplete','new-password'); $('pw').setAttribute('placeholder','Choose a password — at least 8 characters');
-    $('authGo').textContent='Join workspace'; $('authAlt').textContent='Or continue with Google or GitHub using '+INV.email+'.'; return;
+    var has=INV.account;   // 'password' | 'sso' | null — they may already belong to other workspaces
+    $('pw').setAttribute('autocomplete',has?'current-password':'new-password');
+    $('pw').setAttribute('placeholder',has==='password'?'Your Sliploop password':'Choose a password — at least 8 characters');
+    if(has==='unproven'){ $('pw').setAttribute('autocomplete','new-password'); }
+    $('pwField').style.display=has==='sso'?'none':'';
+    $('authGo').style.display=has==='sso'?'none':'';
+    $('authGo').textContent='Join workspace';
+    $('authAlt').textContent=has==='unproven'?'An account with this address exists but its owner never confirmed it. This emailed link confirms it is you: choose a new password and it replaces the old one in every workspace (anyone signed in with the old one is signed out).'
+      :has==='password'?'You already have a Sliploop account — enter its password, or continue with Google or GitHub and accept from the workspace menu. You keep your other workspaces.'
+      :has==='sso'?'You already have a Sliploop account that signs in with Google or GitHub. Continue with it — the invitation is waiting in your workspace menu. You keep your other workspaces.'
+      :'Or continue with Google or GitHub using '+INV.email+'.'; return;
   }
   var su=mode==='signup';
   $('authTitle').textContent=su?'Create your workspace':'Welcome back';
@@ -1202,6 +1211,8 @@ fetch('/v1/auth/providers').then(function(r){return r.json()}).then(function(p){
 // A failed provider round-trip lands back here with ?error=…
 (function(){var q=new URLSearchParams(location.search),e=q.get('error');if(e){$('authErr').textContent='✗ '+e;q.delete('error');history.replaceState(null,'',location.pathname+(q.toString()?'?'+q:''));}})();
 async function submit(){
+  var su0=mode==='signup';
+  if(!SLV.run((INV?[]:[['email','required|email','Email']]).concat([['pw','required|'+(su0||(INV&&(!INV.account||INV.account==='unproven'))?'min:8':'min:1'),'Password']]).concat(su0&&!INV?[['ws','required|min:2|max:80','Workspace name']]:[]))) return;
   $('authErr').textContent='';$('authGo').style.opacity='.6';
   try{
     var su=mode==='signup';

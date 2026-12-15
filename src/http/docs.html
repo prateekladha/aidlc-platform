@@ -231,4 +231,8 @@ node sliploop.mjs status wi_…</code></pre>
 <p><b>By design:</b> the platform never merges your pull request and never applies infrastructure. Infrastructure changes are written as code with a plan and a rollback, reviewed at their own gate, and applied by your pipeline when you merge. The platform does not hold cloud-admin credentials.</p>
 <p><b>Not built:</b> device farms and visual-diff baselines; an in-browser IDE; recurring card mandates (plans are bought a period at a time); SOC 2 certification.</p>
 </main></div><div class="foot">Sliploop — autonomous software delivery, held at a human gate.<br><a href="/">Home</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a></div>
+<style>.codewrap{position:relative}.codewrap pre{padding-top:34px}.cbcopy{all:unset;position:absolute;top:7px;right:8px;font:600 11.5px var(--font-b,system-ui);color:var(--muted,#888);background:var(--surface-2,#f3f3f3);border:1px solid var(--border,#ddd);border-radius:6px;padding:3px 8px;cursor:pointer}</style>
+<script>document.querySelectorAll('pre').forEach(function(pre){ var w=document.createElement('div'); w.className='codewrap'; pre.parentNode.insertBefore(w,pre); w.appendChild(pre);
+  var b=document.createElement('button'); b.type='button'; b.className='cbcopy'; b.textContent='⧉ Copy'; b.setAttribute('aria-label','Copy'); w.appendChild(b);
+  b.onclick=function(){ if(navigator.clipboard) navigator.clipboard.writeText(pre.textContent||'').then(function(){ b.textContent='✓ Copied'; setTimeout(function(){ b.textContent='⧉ Copy'; },1500); }); }; });</script>
 </body></html>

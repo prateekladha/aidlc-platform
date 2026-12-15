@@ -7,6 +7,10 @@
 // At dispatch the work item's text is embedded, the closest files are ranked, and that ranked list travels in the
 // job; the sandbox fuses it with the keyword ranking. Vectors and the embeddings key never enter a sandbox.
 //
+// Team memory and knowledge files (src/memory) use the same endpoint: the TEXT of approved memories and of knowledge-file
+// passages IS sent to it to be embedded (those are documents people chose to share with the agents). Repository file
+// contents still never are.
+//
 // Not configured → nothing here runs and retrieval is keyword-only, exactly as before.
 
 import type { DataStore } from '../db/store';
@@ -123,11 +127,11 @@ export function syncVectors(store: DataStore, tenantId: string, repoId: string, 
 }
 
 /** The files closest in meaning to this text, best first. Empty when embeddings are off or not built yet. */
-export async function semanticPaths(store: DataStore, tenantId: string, repoId: string, text: string, k = 30, cfg: EmbedCfg | null = embedConfig()): Promise<string[]> {
+export async function semanticPaths(store: DataStore, tenantId: string, repoId: string, text: string, k = 30, cfg: EmbedCfg | null = embedConfig(), qvec: string | null = null): Promise<string[]> {
     if (!cfg || !text.trim()) return [];
     const doc = await store.docGet<VecDoc>(tenantId, CONTEXT_VEC_DOC, repoId);
     if (!doc || doc.model !== spaceOf(cfg) || !doc.vecs) return [];
-    const q = unpack((await embed(cfg, [text.slice(0, 6000)], 'query'))[0]);
+    const q = unpack(qvec || (await embed(cfg, [text.slice(0, 6000)], 'query'))[0]);   // the step's query vector, when it was already made
     const scored: Array<[string, number]> = [];
     for (const [p, e] of Object.entries(doc.vecs)) { if (typeof e?.v === 'string') scored.push([p, cosine(q, unpack(e.v))]); }
     scored.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
@@ -135,3 +139,13 @@ export async function semanticPaths(store: DataStore, tenantId: string, repoId: 
     const mean = scored.reduce((s, x) => s + x[1], 0) / (scored.length || 1);
     return scored.filter((x) => x[1] > mean + 0.05).slice(0, k).map((x) => x[0]);
 }
+
+// ── small, generic by-meaning helpers (team memory, knowledge) ───────────────────────────────────────
+/** Embed short texts into the workspace's vector space. Returns packed vectors plus the space they belong to. */
+export async function embedTexts(cfg: EmbedCfg, texts: string[], kind: 'document' | 'query'): Promise<{ space: string; vecs: string[] }> {
+    const vecs: string[] = [];
+    for (let i = 0; i < texts.length; i += 64) vecs.push(...await embed(cfg, texts.slice(i, i + 64).map((t) => t.slice(0, 6000)), kind));
+    return { space: spaceOf(cfg), vecs };
+}
+export const vecSpace = (cfg: EmbedCfg): string => spaceOf(cfg);
+export const packedCosine = (a: string, b: string): number => cosine(unpack(a), unpack(b));

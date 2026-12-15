@@ -47,6 +47,9 @@ integrations:
   github: false            # the platform GitHub App: onboarding + "Continue with GitHub"
   google: false            # "Continue with Google"
   embeddings: false        # retrieval by meaning for the repository index (Voyage voyage-code-3 unless overridden)
+  mail: false              # invitation emails (Resend or Brevo API key in the vault as AIDLC_MAIL_API_KEY)
+  razorpayWebhook: false   # Razorpay → /webhooks/razorpay (payments are still confirmed via Razorpay's API before anything is applied)
+  leads: false             # Telegram notification to the platform operator for each walkthrough/sales request
 
 # Vault secret names per integration (also the file names the app reads).
 optionalSecrets:
@@ -62,6 +65,13 @@ optionalSecrets:
     - GOOGLE_OAUTH_CLIENT_SECRET
   embeddings:
     - AIDLC_EMBEDDINGS_API_KEY
+  mail:
+    - AIDLC_MAIL_API_KEY
+  razorpayWebhook:
+    - RAZORPAY_WEBHOOK_SECRET
+  leads:
+    - AIDLC_LEADS_TELEGRAM_BOT_TOKEN
+    - AIDLC_LEADS_TELEGRAM_CHAT_ID
 
 externalSecrets:
   enabled: true            # false = bring your own `aidlc-secrets` Secret (local clusters, tests)
@@ -95,6 +105,8 @@ app:
     AIDLC_FREE_RUNS_PER_DAY: ""    # daily work-item cap on the free plan (default 20)
     AIDLC_EMBEDDINGS_BASE_URL: ""  # platform embeddings endpoint (empty + a key in the vault = Voyage)
     AIDLC_EMBEDDINGS_MODEL: ""     # e.g. codestral-embed
+    AIDLC_MAIL_FROM: ""            # e.g. Sliploop <invites@sliploop.dev> — on a domain verified with the mail provider
+    AIDLC_MAIL_PROVIDER: ""        # resend (default) | brevo
   replicas: 1
   port: 8787
   resources:

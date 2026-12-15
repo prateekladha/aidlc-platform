@@ -334,8 +334,8 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
         onEvent,
         sinks: { bus: (e) => { void emit(`obs.${e.type}`, e as unknown as Record<string, unknown>); } },
         qualityOn: true, tokensSoFar: () => costTokens,
-        modelFor, rules: job.rules, contextMap: ctxBrief.map || undefined,
-        reference: [referenceFrom(job.attachments, job.config.modelProvider), ctxBrief.relevant].filter(Boolean).join('\n\n') || undefined,
+        modelFor, rules: job.rules, memories: job.memories, memoryBudget: job.memoryBudget, contextMap: ctxBrief.map || undefined,
+        reference: [referenceFrom(job.attachments, job.config.modelProvider), ctxBrief.relevant, job.knowledge].filter(Boolean).join('\n\n') || undefined,
     });
 
     const a = job.action || { type: 'start' as const };

@@ -5,7 +5,7 @@
 
 import oracledb from 'oracledb';
 import type { DataStore } from './store';
-import { newId } from './store';
+import { newId, unv } from './store';
 import type {
     Tenant, User, Installation, Repo, WorkItem, Run, RunEvent, SecretRecord, TenantConfigRow,
 } from '../types';
@@ -14,7 +14,7 @@ const now = (): string => new Date().toISOString();
 // JSON round-trip first: it drops `undefined` fields exactly as the other stores do. Without it the driver
 // stores them as JSON null, and a field that was never set reads back as null instead of missing.
 const J = (o: any) => ({ val: o === undefined ? null : JSON.parse(JSON.stringify(o)), type: oracledb.DB_TYPE_JSON });        // bind a JS object to a JSON column
-const dataOf = <T>(r: any): T => { const d = r?.DATA; return (typeof d === 'string' ? JSON.parse(d) : d) as T; };
+const dataOf = <T>(r: any): T => { const d = r?.DATA; return unv((typeof d === 'string' ? JSON.parse(d) : d) as T); };
 const rowsData = <T>(rs: any[]): T[] => rs.map((r) => dataOf<T>(r));
 const first = <T>(rs: any[]): T | null => (rs[0] ? dataOf<T>(rs[0]) : null);
 
@@ -81,7 +81,8 @@ export class OracleDataStore implements DataStore {
     async getUser(tenantId: string, id: string): Promise<User | null> { return first<User>(await this.q('SELECT data FROM users WHERE id=:id AND tenant_id=:t', { id, t: tenantId })); }
     async getUserByEmail(email: string): Promise<User | null> { return first<User>(await this.q(`SELECT data FROM users WHERE LOWER(JSON_VALUE(data, '$.email'))=LOWER(:em) FETCH FIRST 1 ROW ONLY`, { em: email.trim() })); }
     async listUsers(tenantId: string): Promise<User[]> { return rowsData<User>(await this.q('SELECT data FROM users WHERE tenant_id=:t', { t: tenantId })); }
-    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider'>>): Promise<User> {
+    async listUsersByEmail(email: string): Promise<User[]> { return rowsData<User>(await this.q(`SELECT data FROM users WHERE LOWER(JSON_VALUE(data, '$.email'))=LOWER(:em) ORDER BY created_at`, { em: email.trim() })); }
+    async updateUser(tenantId: string, id: string, patch: Partial<Pick<User, 'passwordHash' | 'name' | 'sessionVersion' | 'role' | 'disabled' | 'emailVerified' | 'authProvider' | 'avatarUrl'>>): Promise<User> {
         const cur = await this.getUser(tenantId, id);
         if (!cur) throw new Error(`user not found in tenant: ${id}`);
         const next = { ...cur, ...patch, id: cur.id, tenantId: cur.tenantId, email: cur.email } as User;
@@ -95,6 +96,7 @@ export class OracleDataStore implements DataStore {
         await this.q('INSERT INTO installations(id,tenant_id,gh_install_id,created_at,data) VALUES(:id,:t,:gh,:ca,:data)', { id: full.id, t: full.tenantId, gh: full.installationId, ca: full.createdAt, data: J(full) });
         return full;
     }
+    async listInstallationsByGh(installationId: number): Promise<Installation[]> { const rs = await this.q('SELECT data FROM installations WHERE gh_install_id=:gh', { gh: installationId }); return rs.map((r: any) => dataOf<Installation>(r)); }
     async getInstallationByGh(installationId: number): Promise<Installation | null> { return first<Installation>(await this.q('SELECT data FROM installations WHERE gh_install_id=:gh', { gh: installationId })); }
     async listInstallations(tenantId: string): Promise<Installation[]> { return rowsData<Installation>(await this.q('SELECT data FROM installations WHERE tenant_id=:t', { t: tenantId })); }
     async deleteInstallationByGh(installationId: number): Promise<void> { await this.q('DELETE FROM installations WHERE gh_install_id=:gh', { gh: installationId }); }
@@ -116,7 +118,7 @@ export class OracleDataStore implements DataStore {
     }
     async getWorkItem(tenantId: string, id: string): Promise<WorkItem | null> { return first<WorkItem>(await this.q('SELECT data FROM work_items WHERE id=:id AND tenant_id=:t', { id, t: tenantId })); }
     async listWorkItems(tenantId: string, opts?: { limit?: number; offset?: number }): Promise<{ items: WorkItem[]; total: number }> {
-        const offset = Math.max(0, opts?.offset ?? 0), limit = Math.min(100, Math.max(1, opts?.limit ?? 20));
+        const offset = Math.max(0, opts?.offset ?? 0), limit = Math.min(5000, Math.max(1, opts?.limit ?? 20));   // callers that take a limit from a request clamp it themselves
         const total = Number((await this.q('SELECT count(*) AS N FROM work_items WHERE tenant_id=:t', { t: tenantId }))[0]?.N || 0);
         const items = rowsData<WorkItem>(await this.q('SELECT data FROM work_items WHERE tenant_id=:t ORDER BY created_at DESC OFFSET :o ROWS FETCH NEXT :l ROWS ONLY', { t: tenantId, o: offset, l: limit }));
         return { items, total };
@@ -170,6 +172,11 @@ export class OracleDataStore implements DataStore {
         return first<T>(await this.q('SELECT data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k=:k', { t: tenantId, kd: kind, k: key }));
     }
     async docPut<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<void> {
+        // A plain write still moves the concurrency version on (so a compare-and-swap that read before it fails and retries).
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+            const rs = await this.q(`SELECT JSON_VALUE(data, '$._v' RETURNING NUMBER NULL ON ERROR) AS V FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k=:k`, { t: tenantId, kd: kind, k: key });
+            if (rs[0]) data = { ...(data as object), _v: (Number(rs[0].V) || 0) + 1 } as T;
+        }
         await this.q(
             `MERGE INTO tenant_docs d USING (SELECT :t AS tenant_id, :kd AS kind, :k AS k FROM dual) x
              ON (d.tenant_id = x.tenant_id AND d.kind = x.kind AND d.k = x.k)
@@ -178,12 +185,30 @@ export class OracleDataStore implements DataStore {
             { t: tenantId, kd: kind, k: key, ua: now(), data: J(data) },
         );
     }
+    async docGetV<T = unknown>(tenantId: string, kind: string, key: string): Promise<{ data: T; v: number } | null> {
+        const rs = await this.q('SELECT data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k=:k', { t: tenantId, kd: kind, k: key });
+        if (!rs[0]) return null; const d: any = rs[0].DATA, o = typeof d === 'string' ? JSON.parse(d) : d; return { data: unv(o) as T, v: Number(o?._v) || 0 };
+    }
+    async docSwap<T = unknown>(tenantId: string, kind: string, key: string, expectedV: number, data: T): Promise<boolean> {
+        const c = await this.pool.getConnection();
+        try {
+            const r = await c.execute(`UPDATE tenant_docs SET updated_at = :ua, data = :data WHERE tenant_id = :t AND kind = :kd AND k = :k AND NVL(JSON_VALUE(data, '$._v' RETURNING NUMBER NULL ON ERROR), 0) = :v`,
+                { t: tenantId, kd: kind, k: key, ua: now(), data: J(data), v: expectedV }, { autoCommit: true });
+            return (r.rowsAffected || 0) === 1;
+        } finally { await c.close(); }
+    }
+    async docCreate<T = unknown>(tenantId: string, kind: string, key: string, data: T): Promise<boolean> {
+        try { await this.q('INSERT INTO tenant_docs(tenant_id,kind,k,updated_at,data) VALUES(:t,:kd,:k,:ua,:data)', { t: tenantId, kd: kind, k: key, ua: now(), data: J(data) }); return true; }
+        catch (e: any) { if (e?.errorNum === 1 || /ORA-00001/.test(String(e?.message))) return false; throw e; }   // unique constraint: someone else created it
+    }
     async docDelete(tenantId: string, kind: string, key: string): Promise<void> {
         await this.q('DELETE FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k=:k', { t: tenantId, kd: kind, k: key });
     }
-    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean }): Promise<Array<{ key: string; data: T }>> {
+    async docList<T = unknown>(tenantId: string, kind: string, opts?: { limit?: number; asc?: boolean; before?: string }): Promise<Array<{ key: string; data: T }>> {
         const l = Math.min(1000, Math.max(1, opts?.limit ?? 200));
-        const rs = await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} FETCH FIRST :l ROWS ONLY`, { t: tenantId, kd: kind, l });
+        const rs = opts?.before
+            ? await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd AND k < :b ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} FETCH FIRST :l ROWS ONLY`, { t: tenantId, kd: kind, l, b: opts.before })
+            : await this.q(`SELECT k, data FROM tenant_docs WHERE tenant_id=:t AND kind=:kd ORDER BY k ${opts?.asc ? 'ASC' : 'DESC'} FETCH FIRST :l ROWS ONLY`, { t: tenantId, kd: kind, l });
         return rs.map((r) => ({ key: String(r.K), data: dataOf<T>(r) }));
     }
 

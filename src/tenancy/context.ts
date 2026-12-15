@@ -8,6 +8,7 @@ import type {
     User, Installation, Repo, WorkItem, Run, RunEvent, SecretRecord,
 } from '../types';
 
+export const REPO_REMOVED_DOC = 'repo_removed';
 export class TenantContext {
     constructor(private readonly store: DataStore, readonly tenantId: string) {}
 
@@ -23,7 +24,17 @@ export class TenantContext {
     createInstallation(i: Omit<Installation, 'id' | 'createdAt' | 'tenantId'>): Promise<Installation> {
         return this.store.createInstallation({ ...i, tenantId: this.tenantId });
     }
-    listRepos(): Promise<Repo[]> { return this.store.listRepos(this.tenantId); }
+    /** Connected repositories — without the ones removed from the workspace (their work items keep their history). */
+    async listRepos(): Promise<Repo[]> {
+        const all = await this.store.listRepos(this.tenantId);
+        const gone = new Set((await this.store.docList(this.tenantId, REPO_REMOVED_DOC, { limit: 1000 })).map((d) => d.key));
+        return all.filter((r) => !gone.has(r.id));
+    }
+    /** Every repository ever connected, removed ones included. */
+    listAllRepos(): Promise<Repo[]> { return this.store.listRepos(this.tenantId); }
+    async removeRepo(id: string, by: string): Promise<void> { await this.store.docPut(this.tenantId, REPO_REMOVED_DOC, id, { by, at: new Date().toISOString() }); }
+    async restoreRepo(id: string): Promise<void> { await this.store.docDelete(this.tenantId, REPO_REMOVED_DOC, id); }
+    async isRepoRemoved(id: string): Promise<boolean> { return !!(await this.store.docGet(this.tenantId, REPO_REMOVED_DOC, id)); }
     getRepo(id: string): Promise<Repo | null> { return this.store.getRepo(this.tenantId, id); }
     createRepo(r: Omit<Repo, 'id' | 'createdAt' | 'tenantId'>): Promise<Repo> {
         return this.store.createRepo({ ...r, tenantId: this.tenantId });

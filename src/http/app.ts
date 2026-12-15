@@ -4,6 +4,11 @@
 //
 // createApp() builds the server without listening, so tests can drive the real routes on an ephemeral port.
 
+import { sendMail, invitationMail, mailConfigured } from '../notify/mail';
+import { docMutate, docListAll } from '../db/store';
+import { addKnowledge, allKnowledge, setKnowledgeStatus, knowledgeText, fillKnowledgeVectors, type Knowledge, type KScope } from '../memory/knowledge';
+import { fillMemoryVectors, allMemories, getMemory, createMemory, editMemory, restoreVersion, setStatus, rateMemory, memoryBudget, knowledgeBudget, clampBudget, MemoryError, MemoryForbidden, LEVELS, BIN_DAYS, MEMORY_SETTINGS_KEY, type Memory } from '../memory/memory';
+import os from 'node:os';
 import zlib from 'node:zlib';
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -16,13 +21,17 @@ import type { DataStore } from '../db/store';
 import { EnvelopeSecretProvider } from '../secrets/envelope';
 import { InMemoryMeter } from '../billing/meter';
 import { embedConfig, probeEmbeddings, syncVectors, cancelSyncs, CONTEXT_VEC_DOC, type EmbedCfg } from '../context/embed';
-import { dispatchRun, indexRepo, ENGINE_DOC, SETTINGS_DOC, RULES_DOC, META_DOC, ATTACH_DOC, CONTEXT_DOC, CONTEXT_STATUS_DOC, TOKENS_DOC, PACKAGES, type DispatchDeps } from '../runs/dispatch';
+import { MEMORY_USED_DOC, KNOWLEDGE_USED_DOC, dispatchRun, finishRun, lifeOf, requestCancel, cancelReason, RUN_DONE_DOC, indexRepo, ENGINE_DOC, SETTINGS_DOC, RULES_DOC, META_DOC, ATTACH_DOC, CONTEXT_DOC, CONTEXT_STATUS_DOC, TOKENS_DOC, PACKAGES, type DispatchDeps } from '../runs/dispatch';
 import type { RunAction } from '../runs/job';
 import { SandboxedEngine } from '../runs/engine.sandboxed';
 import { TenantContext } from '../tenancy/context';
-import { connectInstallation, whitelistRepo, storeSecret, costSummary, signup, login, ssoSignIn, acceptInvite, changePassword, revokeSessions, UserError } from '../service';
+import { connectInstallation, whitelistRepo, storeSecret, costSummary, signup, login, ssoSignIn, acceptInvite, changePassword, revokeSessions, UserError, rememberWorkspace, pickMembership, addMembership, createWorkspaceFor, syncIdentity } from '../service';
 import { RazorpayBilling, StoreCreditsLedger, CreditsMeter } from '../billing/razorpay';
 import type { Claims } from '../auth/auth';
+import { verifyToken } from '../auth/auth';
+import { sealJson, openJson } from '../secrets/envelope';
+import { setting } from '../config/secrets';
+import { redactSecrets } from '../runs/job';
 import {
     SESSION_COOKIE, SESSION_ABSOLUTE_S, CSRF_HEADER, CSRF_VALUE, issueSession, readSession, shouldRefresh, cookieHeader, clearCookieHeader,
 } from '../auth/session';
@@ -49,7 +58,7 @@ export interface AppOptions {
     /** Throttle the unauthenticated auth endpoints per client address (default on). */
     rateLimit?: boolean;
 }
-export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number> }
+export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number> }
 
 /** A caller mistake → 400 with the message (anything else is a 500 with a generic message). */
 const BadRequest = UserError;
@@ -60,11 +69,14 @@ function safeEq(a: string, b: string): boolean { const x = Buffer.from(String(a)
 /** decodeURIComponent that turns a malformed escape into "no such thing" instead of a 500. */
 function decodeSeg(v: string | undefined): string { try { return decodeURIComponent(v || ''); } catch { return ''; } }
 const PLATFORM = '_platform';            // records that belong to the deployment, not to one workspace
+const PAY_PENDING_DOC = 'pay_pending', PAY_DONE_DOC = 'pay_done';
 const INVITES_DOC = 'invites', SCHEDULES_DOC = 'schedules', SIGNALS_DOC = 'signals', METRICS_DOC = 'metrics', PROPOSALS_DOC = 'proposals', ORDERS_DOC = 'orders';
 const TOPUP_INR = [500, 2000, 10000];
 /** The platform's own model: what a workspace without a key of its own runs on (through the model proxy). */
 const PLATFORM_MODEL = (): string => process.env.AIDLC_PLATFORM_MODEL || process.env.AIDLC_OPENAI_COMPAT_MODEL || 'deepseek-flash';
 const PLATFORM_MODEL_BASE = (): string => (process.env.AIDLC_PLATFORM_MODEL_BASE_URL || process.env.AIDLC_OPENAI_COMPAT_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
+const RUN_OWNER_DOC = 'run_owner', PODS_DOC = 'pods', RUN_REC_DOC = 'run_rec', STOP_REQ_DOC = 'stop_req';
+const POD = process.env.HOSTNAME || os.hostname();
 const ARTIFACT_IDX_DOC = 'artifact_idx', GH_ACCESS_DOC = 'gh_access', QUEUED_DOC = 'queued';
 const ARTIFACTS_DOC = 'artifacts', CHATUSERS_DOC = 'chatusers', CHATLINKS_DOC = 'chatlinks', TICKETS_DOC = 'tickets', SOURCES_DOC = 'metric_sources';
 const artifactCount = new Map<string, number>();
@@ -89,6 +101,7 @@ function pickSandbox(hub: RunnerHub, callbackBaseUrl: () => string): { provider:
     const k8s = new K8sJobSandboxProvider({
         hub, image,
         callbackBaseUrl: (process.env.AIDLC_CALLBACK_URL || '').trim() || callbackBaseUrl,
+        fallbackUrl: (process.env.AIDLC_CALLBACK_FALLBACK_URL || '').trim() || undefined,
         imagePullSecret: (process.env.AIDLC_RUNNER_PULL_SECRET || '').trim() || undefined,
         serviceAccount: (process.env.AIDLC_RUNNER_SERVICE_ACCOUNT || '').trim() || undefined,
         resources: {
@@ -124,8 +137,24 @@ export function createApp(opts: AppOptions): App {
     const deps: DispatchDeps = {
         store, secrets, meter: new CreditsMeter(new InMemoryMeter(), ledger), sandbox: picked.provider,
         credits: { balance: (t) => ledger.balance(t), platformKey: () => !!process.env.AIDLC_OPENAI_COMPAT_API_KEY },
-        proxiedTokens: (rid) => hub.proxiedTokens(rid),
+        // Every model call through the proxy is its own record (no read-modify-write): any number of instances can count one run.
+        proxiedTokens: async (rid) => { const docs = await store.docList<{ n: number }>(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => []);
+            const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + (Number(d.data?.n) || 0), 0), mine = Number(docs.find((d) => d.key === POD)?.data?.n) || 0;
+            return others + Math.max(mine, hub.proxiedTokens(rid)); },   // this instance's own count may be ahead of its last write
+        claimRun: async (tid, rid) => { await store.docPut(PLATFORM, RUN_OWNER_DOC, rid, { pod: POD, tenantId: tid, at: new Date().toISOString() }); },
+        recordRun: (rid, rec) => { const { secrets: sec, ...rest } = rec as Record<string, any>; return mergeRunRec(rid, (cur) => ({ ...rest, pod: POD, ...(sec ? { sealed: sealJson({ ...(openJson<Record<string, string>>(cur.sealed) || {}), ...sec }) } : {}) })); },
+        forgetRun: async (rid) => {
+            await store.docDelete(PLATFORM, RUN_REC_DOC, rid).catch(() => undefined); await store.docDelete(PLATFORM, RUN_OWNER_DOC, rid).catch(() => undefined);
+            for (const d of await store.docList(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => [])) await store.docDelete(PLATFORM, useKind(rid), d.key).catch(() => undefined);
+            await store.docDelete(PLATFORM, RUN_DONE_DOC, rid).catch(() => undefined); await store.docDelete(PLATFORM, STOP_REQ_DOC, rid).catch(() => undefined);
+        },
         embeddings: (t) => embeddingsFor(t),
+        memoryScope: async (t, w, repoId) => {
+            const who = await submitterOf(t, w as any).catch(() => w.createdBy);
+            const u = who ? ((await store.getUser(t, who).catch(() => null)) || (await store.listUsers(t)).find((x) => x.email === who) || null) : null;
+            const groups = u ? (await groupsOf(t)).filter((g) => g.members.includes(u.id) || g.members.includes(u.email)).map((g) => g.id) : [];
+            return { submitter: u ? { id: u.id, email: u.email, groups } : null, productIds: (await productsOf(t)).filter((p) => p.repoIds.includes(repoId)).map((p) => p.id) };
+        },
         github: {
             // Short-lived, scoped to ONE repository, least privilege.
             mintRepoToken: async (installationGhId, repoFullName) => {
@@ -280,10 +309,11 @@ export function createApp(opts: AppOptions): App {
         const views: Record<string, string> = { '/app': 'tasks', '/app/tasks': 'tasks', '/app/new': 'new', '/app/autofix': 'autofix', '/app/analytics': 'analytics', '/app/new-product': 'product', '/app/work': 'console', '/app/runs': 'console', '/app/connect': 'onboard' };
         if (/^\/app\/prd(\/[A-Za-z0-9_]+)?$/.test(path)) return { view: 'prd' };
         const view = views[path] || (/^\/app\/runs\//.test(path) ? 'console' : 'tasks');
-        return view === 'tasks' ? { view, items: await workItemList(tid) } : { view };
+        return view === 'tasks' ? { view, items: await workItemList(tid, { limit: 25 }) } : { view };   // the console picker loads its own groups   // the same page size the Tasks pager uses
     }
     const VIEW_TITLES: Record<string, string> = { onboard: 'Get started', tasks: 'Tasks', new: 'New work', console: 'Run console', settings: 'Settings', prd: 'PRD studio', autofix: 'Auto-fix', analytics: 'Analytics & Observability', product: 'New product' };
     const NAV_OF: Record<string, string> = { onboard: '', new: '' };
+    const FORMS_JS = fs.readFileSync(path.join(htmlDir, 'forms.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
     function serveHtml(res: http.ServerResponse, name: string, boot?: unknown) {
         let html = fs.readFileSync(path.join(htmlDir, PAGES[name]), 'utf8');
         // Version watcher: when a new build is deployed, an open tab shows an "Update" toast (focus/interval poll).
@@ -300,7 +330,9 @@ export function createApp(opts: AppOptions): App {
             + `})();</script>`;
         // Global CTA fix: `.btn{all:unset}` resets box-sizing to content-box, so `.btn.block` (width:100%)
         // + padding overflowed its container. Restore border-box for all buttons.
-        const globalFix = `<style>.btn,.authbtn,.btn.block,button.btn{box-sizing:border-box!important}</style>`;
+        const globalFix = `<style>.btn,.authbtn,.btn.block,button.btn{box-sizing:border-box!important}.invalid{border-color:var(--crit,#e5484d)!important;box-shadow:0 0 0 1px var(--crit,#e5484d)}.ferr{color:var(--crit,#e5484d);font-size:12.5px;margin:5px 0 2px;line-height:1.4}</style>`;
+        // Form validation, the same on every page (rules are declared by each page): src/http/forms.js.
+        const formsJs = `<script>${FORMS_JS}</script>`;
         // Server-provided state: the page renders the right thing immediately (no client-side auth round trip).
         if (boot !== undefined) { const tag = `<script>window.__BOOT__=${inlineJson(boot)}</script>`; const at = html.lastIndexOf('<script>'); html = at > 0 ? html.slice(0, at) + tag + html.slice(at) : html.replace('<body>', () => `<body>${tag}`); }
         // Paint the right screen from the first byte: unhide it, light its nav entry, set the page title — before any
@@ -314,10 +346,10 @@ export function createApp(opts: AppOptions): App {
                 .replace(`<button data-view="${nav}">`, `<button data-view="${nav}" class="on">`)
                 .replace('<h1 id="ptitle" style="font-size:18px">Tasks</h1>', `<h1 id="ptitle" style="font-size:18px">${escH(VIEW_TITLES[v])}</h1>`)
                 .replace('<title>Sliploop · workspace</title>', `<title>${escH(wiTitle || VIEW_TITLES[v])} · Sliploop</title>`);
-            if (v === 'console' && init.work) html = html.replace('<div id="c-empty" class="card"', '<div id="c-empty" hidden class="card"').replace('<div id="c-live" hidden>', '<div id="c-live">').replace('<h2 id="c-title">Work item</h2>', `<h2 id="c-title">${escH(wiTitle)}</h2>`);
+            if (v === 'console' && init.work) html = html.replace('<div id="c-empty">', '<div id="c-empty" hidden>').replace('<div id="c-live" hidden>', '<div id="c-live">').replace('<h2 id="c-title">Work item</h2>', `<h2 id="c-title">${escH(wiTitle)}</h2>`);
         }
         html = html
-            .replace('</head>', `${globalFix}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
+            .replace('</head>', `${globalFix}${formsJs}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
             .replace('</body>', `${watcher}</body>`);
         const nonce = crypto.randomBytes(16).toString('base64');
         html = html.replace(/<script(?=[\s>])/g, `<script nonce="${nonce}"`);
@@ -386,7 +418,15 @@ export function createApp(opts: AppOptions): App {
             const at = new Date().toISOString();
             await store.docPut('_platform', 'leads', `${at}_${Math.random().toString(36).slice(2, 8)}`, { at, name, email, company: str(b.company, 100), teamSize: str(b.teamSize, 20), topic: str(b.topic, 40) || 'walkthrough', message });
             console.log(`[lead] ${at} ${str(b.topic, 40) || 'walkthrough'} request from ${email.replace(/^(.).*(@.*)$/, '$1…$2')}`);
-            // Tell the operators' own channel, if one is configured (same allow-list as workspace notifications).
+            // Tell the platform operator on Telegram (free; a bot made with @BotFather + the operator's chat id).
+            const tgToken = setting('AIDLC_LEADS_TELEGRAM_BOT_TOKEN'), tgChat = setting('AIDLC_LEADS_TELEGRAM_CHAT_ID');
+            if (/^\d+:[A-Za-z0-9_-]{20,}$/.test(tgToken) && /^-?\d{3,20}$/.test(tgChat)) {
+                const line = (v: string, n: number) => v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+                const text = [`New ${line(str(b.topic, 40), 40) || 'walkthrough'} request on Sliploop`, `From: ${line(name, 80)} <${line(email, 254)}>`, str(b.company, 100) ? `Company: ${line(str(b.company, 100), 100)}${str(b.teamSize, 20) ? ` · team ${line(str(b.teamSize, 20), 20)}` : ''}` : '', '', line(message, 1500)].filter((x, i) => x || i === 3).join('\n');
+                void fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000), redirect: 'error',
+                    body: JSON.stringify({ chat_id: tgChat, text, disable_web_page_preview: true }) }).then((r) => { if (!r.ok) console.error('[lead] Telegram refused the notification:', r.status); }).catch((e) => console.error('[lead] Telegram unreachable:', e?.name || e));
+            }
+            // …and/or the operators' Slack/Teams channel, if one is configured (same allow-list as workspace notifications).
             const hook = (process.env.AIDLC_LEADS_WEBHOOK_URL || '').trim();
             if (hook && notifyUrlOk(hook)) {
                 const plain = (v: string) => v.replace(/[<>&|*_~`@!\[\]()#]/g, ' ').replace(/https?:\S+/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -410,7 +450,7 @@ export function createApp(opts: AppOptions): App {
             const [repos, cfg, insts, secs] = await Promise.all([ctx.listRepos(), store.getConfigRow(tenant.id), ctx.listInstallations(), ctx.listSecrets()]);
             // Render the page the address asks for, with its data, in this response: the browser never shows another
             // screen first, and does not wait for a second round trip to show the work.
-            const initial = repos.length ? await initialFor(tenant.id, { id: who.user.id, role: who.claims.role }, p).catch(() => null) : { view: 'onboard' };
+            const initial = repos.length ? await initialFor(tenant.id, { id: who.user.id, role: who.claims.role, email: who.user.email } as any, p).catch(() => null) : { view: 'onboard' };
             return serveHtml(res, 'app', {
                 initial,
                 tenant, user: publicUser(who.user), session: sessionInfo(who.claims),
@@ -426,7 +466,14 @@ export function createApp(opts: AppOptions): App {
         // ── runner callbacks (run-scoped token; see sandbox/hub.ts) ─────────────────────────────────────
         if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && (seg[3] === 'events' || seg[3] === 'result')) {
             const rid = seg[2];
-            if (!hub.has(rid)) return send(res, 410, { error: 'run is no longer active' });
+            if (!hub.has(rid)) {   // started by another instance (gone, or the runner could not reach it): finish it here
+                const t = await takeover(rid, req.headers.authorization);
+                if (t.status) return send(res, t.status, { error: t.error });
+                const b = await readJson(req, 32 * 1024 * 1024);
+                if (seg[3] === 'events') await takeoverEvents(t.run!, Array.isArray(b.events) ? b.events.slice(0, 500) : []);
+                else await takeoverResult(t.run!, b);
+                return send(res, 200, { ok: true });
+            }
             if (!hub.authorize(rid, req.headers.authorization)) return send(res, 401, { error: 'not authorized for this run' });
             const b = await readJson(req, 32 * 1024 * 1024);   // a batch may carry several full diffs
             if (seg[3] === 'events') await hub.events(rid, Array.isArray(b.events) ? b.events.slice(0, 500) : []);
@@ -436,15 +483,31 @@ export function createApp(opts: AppOptions): App {
 
         // The runner trades the one-time code from its job file for the job itself. Once.
         if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && seg[3] === 'bootstrap') {
-            const got = hub.claim(seg[2], (await readJson(req, 4096)).code);
+            const code = (await readJson(req, 4096)).code;
+            let got = hub.claim(seg[2], code);
+            if (got) await mergeRunRec(seg[2], () => ({ boot: null })).catch(() => undefined);   // once — on every instance
+            else got = await claimDurable(seg[2], code);   // the instance that issued it may be gone
             return got ? send(res, 200, got) : send(res, 401, { error: 'this code is not valid (it works once)' });
         }
 
         // The runner fetches the large parts of its job, and saves the engine's document, over its own callback.
         if (seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && (seg[3] === 'input' || seg[3] === 'state' || seg[3] === 'context')) {
             const rid = seg[2];
+            if (!hub.has(rid)) {
+                const t = await takeover(rid, req.headers.authorization);
+                if (t.status) return send(res, t.status, { error: t.error });
+                if (m === 'GET' && seg[3] === 'input') return send(res, 200, await takeoverInput(t.run!));
+                const b = await readJson(req, 32 * 1024 * 1024);
+                if (m === 'POST' && seg[3] === 'state' && b.item && typeof b.item === 'object') { await store.docPut(t.run!.tid, ENGINE_DOC, t.run!.rec.workItemId, redactSecrets(b.item, t.run!.secrets)); return send(res, 200, { ok: true }); }
+                if (m === 'POST' && seg[3] === 'context' && b.spine && typeof b.spine === 'object') {
+                    const spine = redactSecrets(b.spine, t.run!.secrets); await store.docPut(t.run!.tid, CONTEXT_DOC, t.run!.rec.repoId, spine);
+                    void embeddingsFor(t.run!.tid).then((cfg) => syncVectors(store, t.run!.tid, t.run!.rec.repoId, spine as any, cfg)).catch(() => undefined);
+                    return send(res, 200, { ok: true });
+                }
+                return send(res, 400, { error: 'nothing to save' });
+            }
             if (!hub.authorize(rid, req.headers.authorization)) return send(res, 401, { error: 'not authorized for this run' });
-            if (!hub.has(rid)) return send(res, 410, { error: 'run is no longer active' });
+            if (m === 'POST' && seg[3] === 'state') { const rn = await store.getRun(hub.tenantOf(rid)!, rid); if (rn && rn.state !== 'running' && rn.state !== 'queued') return send(res, 410, { error: 'this step has ended' }); }
             if (m === 'GET' && seg[3] === 'input') return send(res, 200, hub.input(rid));
             if (m === 'POST' && seg[3] === 'context') { const b = await readJson(req, 32 * 1024 * 1024); return (await hub.context(rid, b.spine)) ? send(res, 200, { ok: true }) : send(res, 400, { error: 'no index' }); }
             if (m === 'POST' && seg[3] === 'state') { const b = await readJson(req, 32 * 1024 * 1024); return (await hub.state(rid, b.item)) ? send(res, 200, { ok: true }) : send(res, 400, { error: 'no state' }); }
@@ -453,12 +516,14 @@ export function createApp(opts: AppOptions): App {
         // Model proxy for runs on the PLATFORM's key. The key stays here; the sandbox only ever holds its run token.
         // Endpoint and model are fixed by the platform — a run cannot aim the key anywhere else.
         if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && seg[3] === 'model' && seg[4] === 'chat' && seg[5] === 'completions') {
-            const rid = seg[2], tid = hub.tenantOf(rid), key = process.env.AIDLC_OPENAI_COMPAT_API_KEY;
-            if (!hub.authorize(rid, req.headers.authorization) || !tid) return send(res, 401, { error: { message: 'not authorized for this run' } });
+            const rid = seg[2], key = process.env.AIDLC_OPENAI_COMPAT_API_KEY;
+            const tid = hub.has(rid) ? (hub.authorize(rid, req.headers.authorization) ? hub.tenantOf(rid) : null) : (await takeover(rid, req.headers.authorization)).run?.tid ?? null;
+            if (!tid) return send(res, 401, { error: { message: 'not authorized for this run' } });
+            { const rn = await store.getRun(tid, rid); if (rn && rn.state !== 'running' && rn.state !== 'queued') return send(res, 410, { error: { message: 'this step has ended' } }); }
             if (!key) return send(res, 503, { error: { message: 'no platform model is configured' } });
             if ((await ledger.balance(tid)) <= 0) return send(res, 402, { error: { message: 'this workspace is out of credits' } });
             const budget = (await resolveConfig(store, tid)).tokenBudgetPerRun || 4_000_000;
-            if (hub.proxiedTokens(rid) >= budget) return send(res, 429, { error: { message: 'this step has used its token budget' } });
+            if ((await deps.proxiedTokens!(rid)) >= budget) return send(res, 429, { error: { message: 'this step has used its token budget' } });
             const use = proxyUse.get(rid) || { calls: 0, open: 0 }; proxyUse.set(rid, use);
             if (use.calls >= 4000) return send(res, 429, { error: { message: 'this step has made too many model calls' } });
             if (use.open >= 4) return send(res, 429, { error: { message: 'too many model calls at once for this step' } });
@@ -482,9 +547,11 @@ export function createApp(opts: AppOptions): App {
 
         // A run stores an artifact (screenshot, test video, report). Kept with the workspace's records.
         if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && seg[3] === 'artifacts') {
-            const rid = seg[2], tid = hub.tenantOf(rid);
+            const rid = seg[2];
+            let tid: string | null;
+            if (hub.has(rid)) { if (!hub.authorize(rid, req.headers.authorization)) return send(res, 401, { error: 'not authorized for this run' }); tid = hub.tenantOf(rid); }
+            else { const t = await takeover(rid, req.headers.authorization); if (t.status) return send(res, t.status, { error: t.error }); tid = t.run!.tid; }
             if (!tid) return send(res, 410, { error: 'run is no longer active' });
-            if (!hub.authorize(rid, req.headers.authorization)) return send(res, 401, { error: 'not authorized for this run' });
             const b = await readJson(req, 20 * 1024 * 1024);
             const name = str(b.name, 100).replace(/[^A-Za-z0-9._-]/g, '_'), contentType = str(b.contentType, 60).toLowerCase(), data = typeof b.dataBase64 === 'string' ? b.dataBase64 : '';
             if (!name || !/^(image\/(png|jpeg|webp)|video\/webm|application\/json|text\/plain)$/.test(contentType) || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return send(res, 400, { error: 'unsupported artifact' });
@@ -499,7 +566,7 @@ export function createApp(opts: AppOptions): App {
             // The running total is read-then-written: uploads for one workspace take turns, so none is lost and the
             // size limit is exact. (The upload itself, above, is not held up by this.)
             await artifactTurn(tid, async () => {
-                await store.docPut(tid, SETTINGS_DOC, 'artifact_bytes', { bytes: ((await store.docGet<{ bytes: number }>(tid, SETTINGS_DOC, 'artifact_bytes'))?.bytes || 0) + bytes });
+                await docMutate<{ bytes: number }>(store, tid, SETTINGS_DOC, 'artifact_bytes', (now) => ({ bytes: (now?.bytes || 0) + bytes }));
                 await pruneArtifacts(tid);
             }).catch(() => undefined);
             return send(res, 201, { ref: key, url: `/v1/tenants/${tid}/artifacts/${encodeURIComponent(key)}` });
@@ -517,6 +584,7 @@ export function createApp(opts: AppOptions): App {
             if (limited(req, 'login', 20, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
             const b = await readJson(req);
             const r = await login(store, { email: str(b.email, 254), password: typeof b.password === 'string' ? b.password : '' });
+            await rememberWorkspace(store, r.user.email, r.tenant.id).catch(() => undefined);
             return send(res, 200, { tenant: r.tenant, user: publicUser(r.user), ...tokenIfAsked(req, r.token) }, { 'Set-Cookie': sessionCookieFor(req, r.user) });
         }
         if (m === 'GET' && p === '/v1/auth/me') {
@@ -526,6 +594,72 @@ export function createApp(opts: AppOptions): App {
             if (!tenant) return send(res, 401, { error: 'session no longer valid' });
             return send(res, 200, { tenant, user: publicUser(a.user), session: sessionInfo(a.claims) });
         }
+        // ── a person's workspaces: list, switch, create, leave; invitations waiting for them ─────────────────
+        if (seg[0] === 'v1' && seg[1] === 'me' && (seg[2] === 'workspaces' || seg[2] === 'invites')) {
+            const a = await authenticate(req, res);
+            if (a === 'csrf') return send(res, 403, { error: 'missing request header' });
+            if (!a) return send(res, 401, { error: 'not authenticated' });
+            if (a.user.id.startsWith('key:')) return send(res, 403, { error: 'an API key belongs to one workspace' });
+            const email = a.user.email.toLowerCase();
+            const enter = async (u: User, status = 200, extra: Record<string, unknown> = {}) => {
+                await rememberWorkspace(store, email, u.tenantId); userCache.delete(u.id);
+                const tenant = await store.getTenant(u.tenantId);
+                return send(res, status, { tenant, user: publicUser(u), ...extra, ...tokenIfAsked(req, issueSession(u).token) }, { 'Set-Cookie': sessionCookieFor(req, u) });
+            };
+            // Accepting (or even seeing) invitations from inside a session needs an address the person has PROVEN they own —
+            // an email+password sign-up proves nothing, and anyone can sign up with someone else's address.
+            const fresh = (await store.getUser(a.claims.tid, a.user.id)) || a.user;   // not the cached row: proof is a security decision
+            const proven = !!fresh.emailVerified || fresh.authProvider === 'google' || fresh.authProvider === 'github';
+            const myInvites = async () => proven ? invitesFor(email) : [];
+            if (m === 'GET' && seg[2] === 'workspaces' && !seg[3]) {
+                const rows = (await store.listUsersByEmail(email)).filter((u) => !u.disabled);
+                const workspaces = [];
+                for (const u of rows) { const t = await store.getTenant(u.tenantId); if (t) workspaces.push({ id: t.id, name: t.name, role: u.role, current: t.id === a.claims.tid, plan: t.plan, joinedAt: u.createdAt }); }
+                workspaces.sort((x, y) => (x.current ? -1 : y.current ? 1 : x.name.localeCompare(y.name)));
+                const invites = [];
+                for (const x of await myInvites()) { if (rows.some((u) => u.tenantId === x.data.tenantId)) continue; const t = await store.getTenant(x.data.tenantId); if (t) invites.push({ id: x.key.slice(0, 24), workspace: t.name, role: x.data.role, invitedBy: x.data.invitedBy, expiresAt: x.data.expiresAt }); }
+                return send(res, 200, { workspaces, invites, invitesNeedProof: !proven });
+            }
+            if (m === 'POST' && seg[2] === 'workspaces' && !seg[3]) {
+                if (limited(req, 'signup', 10, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
+                const r = await createWorkspaceFor(store, email, str((await readJson(req)).name, 80));
+                await audit(r.tenant.id, r.user, 'workspace.created', r.tenant.id, { name: r.tenant.name });
+                return enter(r.user, 201);
+            }
+            if (m === 'POST' && seg[2] === 'workspaces' && seg[3] && seg[4] === 'switch') {
+                const u = (await store.listUsersByEmail(email)).find((x) => x.tenantId === seg[3] && !x.disabled);
+                if (!u) return send(res, 404, { error: 'you are not a member of that workspace' });
+                return enter(u);
+            }
+            if (m === 'POST' && seg[2] === 'workspaces' && seg[3] && seg[4] === 'leave') {
+                const tid = seg[3], u = (await store.listUsersByEmail(email)).find((x) => x.tenantId === tid && !x.disabled);
+                if (!u) return send(res, 404, { error: 'you are not a member of that workspace' });
+                if (u.role === 'owner' && !(await store.listUsers(tid)).some((x) => x.id !== u.id && !x.disabled && x.role === 'owner')) throw new BadRequest('you are its only owner — make someone else an owner first');
+                await store.updateUser(tid, u.id, { disabled: true, sessionVersion: (u.sessionVersion || 0) + 1 }); userCache.delete(u.id);
+                await audit(tid, u, 'member.left', u.id, { name: u.email });
+                const next = await pickMembership(store, await store.listUsersByEmail(email));
+                if (tid !== a.claims.tid) return send(res, 200, { ok: true });
+                return next ? enter(next, 200, { left: true }) : send(res, 200, { ok: true, signedOut: true }, { 'Set-Cookie': clearCookieHeader(isSecure(req)) });
+            }
+            if (m === 'POST' && seg[2] === 'invites' && seg[3] && seg[4] === 'accept') {
+                // The session proves who they are: an invitation to THIS email can be accepted without a password.
+                if (!proven) return send(res, 403, { error: 'open the invitation link from your email to accept it, or sign in with Google or GitHub — signing up with an email and password does not prove you own the address' });
+                const hit = (await myInvites()).find((x) => x.key.startsWith(seg[3]!) && seg[3]!.length >= 24);
+                if (!hit) return send(res, 404, { error: 'this invitation has expired or was already used' });
+                const u = await addMembership(store, hit.data.tenantId, email, hit.data.role);
+                await dropInvite(hit.key, (hit as any).data);
+                await audit(hit.data.tenantId, u, 'member.joined', u.id, { name: u.email, source: 'invite' });
+                return enter(u, 201);
+            }
+            if (m === 'POST' && seg[2] === 'invites' && seg[3] && seg[4] === 'decline') {
+                const hit = (await myInvites()).find((x) => x.key.startsWith(seg[3]!) && seg[3]!.length >= 24);
+                if (!hit) return send(res, 404, { error: 'this invitation has expired or was already used' });
+                await dropInvite(hit.key, (hit as any).data);
+                await audit(hit.data.tenantId, a.user, 'member.declined', email, { name: email });
+                return send(res, 200, { ok: true });
+            }
+            return send(res, 404, { error: 'not found' });
+        }
         // Sign out of THIS browser.
         if (m === 'POST' && p === '/v1/auth/logout') return send(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(isSecure(req)) });
         // Sign out everywhere: every session issued before now stops working, on every device.
@@ -533,7 +667,7 @@ export function createApp(opts: AppOptions): App {
             const a = await authenticate(req, res);
             if (a === 'csrf') return send(res, 403, { error: 'missing request header' });
             if (!a) return send(res, 401, { error: 'not authenticated' });
-            await revokeSessions(store, a.claims.tid, a.user.id); userCache.delete(a.user.id);
+            await revokeSessions(store, a.claims.tid, a.user.id); for (const u of await store.listUsersByEmail(a.user.email)) userCache.delete(u.id);
             return send(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(isSecure(req)) });
         }
         // Change (or set) the password. Signs every OTHER session out; this one continues on a fresh cookie.
@@ -544,7 +678,7 @@ export function createApp(opts: AppOptions): App {
             if (limited(req, 'password', 10, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
             const b = await readJson(req);
             const user = await changePassword(store, a.claims.tid, a.user.id, { current: typeof b.current === 'string' ? b.current : '', next: typeof b.next === 'string' ? b.next : '' });
-            userCache.delete(user.id);
+            for (const u of await store.listUsersByEmail(user.email)) userCache.delete(u.id);   // every workspace's sessions end at once
             return send(res, 200, { ok: true, ...tokenIfAsked(req, issueSession(user).token) }, { 'Set-Cookie': sessionCookieFor(req, user) });
         }
 
@@ -623,6 +757,22 @@ export function createApp(opts: AppOptions): App {
             } catch (e: any) { return signinError(res, String(e?.message || 'GitHub sign-in failed'), clear); }
         }
 
+        // Razorpay → us. The signature proves Razorpay sent it, but its body is used ONLY to learn which order to look at:
+        // the amount, status and order are then read back from Razorpay's API (settleOrder) before anything is granted.
+        if (m === 'POST' && p === '/webhooks/razorpay') {
+            const secret = setting('RAZORPAY_WEBHOOK_SECRET');
+            const raw = await readRaw(req, 1024 * 1024);
+            if (!rzp || !secret || !RazorpayBilling.verifyWebhookSignature(raw.toString('utf8'), String(req.headers['x-razorpay-signature'] || ''), secret)) return send(res, 401, { error: 'bad signature' });
+            let ev: any = {}; try { ev = JSON.parse(raw.toString('utf8')); } catch { /* ignore */ }
+            const orderId = String(ev?.payload?.payment?.entity?.order_id || ev?.payload?.order?.entity?.id || '');
+            let pend = /^order_[A-Za-z0-9]{6,40}$/.test(orderId) ? await store.docGet<{ tid: string }>(PLATFORM, PAY_PENDING_DOC, orderId) : null;
+            // Past the 3-day polling window the pending record is gone, but a late payment must still count: the order names
+            // its workspace (set by us when it was created), and settleOrder only acts if that workspace really has this order.
+            if (!pend && orderId) { const t = String(ev?.payload?.payment?.entity?.notes?.tenantId || ev?.payload?.order?.entity?.notes?.tenantId || ''); if (/^[A-Za-z0-9_-]{3,64}$/.test(t) && await store.docGet(t, ORDERS_DOC, orderId)) pend = { tid: t }; }
+            if (pend?.tid) await settleOrder(pend.tid, orderId, null, `webhook:${String(ev?.event || '').slice(0, 40)}`).catch((e) => console.error('[razorpay] webhook settle failed:', e?.message || e));   // the sweep retries
+            return send(res, 200, { ok: true });   // always 200 for a signed event: an unknown order is not Razorpay's problem to retry
+        }
+
         // GitHub → us: keep installations in sync. The HMAC is the ONLY thing trusted about this request.
         if (m === 'POST' && p === '/webhooks/github') {
             const cfg = ghApp();
@@ -640,8 +790,7 @@ export function createApp(opts: AppOptions): App {
                 await openCiFix(Number(ev.installation.id), String(ev.repository.full_name), ev.workflow_run).catch((e) => console.error('[ci-fix] failed:', e?.message || e));
             }
             if (event === 'issues' && ev.action === 'labeled' && ['sliploop', 'aidlc'].includes(String(ev.label?.name).toLowerCase()) && ev.installation?.id && ev.repository?.full_name && ev.issue) {
-                const inst = await store.getInstallationByGh(Number(ev.installation.id));
-                if (inst) { publicBase(req); await ticketRun(inst.tenantId, { tracker: 'GitHub', id: String(ev.issue.id), key: `#${ev.issue.number}`, title: str(ev.issue.title, 200), body: str(ev.issue.body, 20_000), url: str(ev.issue.html_url, 500), repo: String(ev.repository.full_name) }).catch((e) => console.error('[ticket] failed:', e?.message || e)); }
+                for (const inst of await store.listInstallationsByGh(Number(ev.installation.id))) { if (!(await ctxFor(inst.tenantId).listRepos()).some((r) => r.fullName.toLowerCase() === String(ev.repository.full_name).toLowerCase())) continue; publicBase(req); await ticketRun(inst.tenantId, { tracker: 'GitHub', id: String(ev.issue.id), key: `#${ev.issue.number}`, title: str(ev.issue.title, 200), body: str(ev.issue.body, 20_000), url: str(ev.issue.html_url, 500), repo: String(ev.repository.full_name) }).catch((e) => console.error('[ticket] failed:', e?.message || e)); }
             }
             return send(res, 200, { ok: true });
         }
@@ -651,15 +800,22 @@ export function createApp(opts: AppOptions): App {
             const inv = await liveInvite(seg[2]);
             if (!inv) return send(res, 404, { error: 'this invitation has expired or was already used' });
             const tenant = await store.getTenant(inv.tenantId);
-            return send(res, 200, { email: inv.email, role: inv.role, workspace: tenant?.name || '', invitedBy: inv.invitedBy });
+            // Whether this person already has an account decides what the page asks for: their existing password (or Google/GitHub), or a new one.
+            const live = (await store.listUsersByEmail(inv.email)).filter((u) => !u.disabled && u.tenantId !== inv.tenantId);
+            const unproven = live.length > 0 && live.every((u) => !u.emailVerified && (u.authProvider || 'password') === 'password');
+            const account = !live.length ? null : inv.emailed && unproven ? 'unproven' : live.some((u) => u.passwordHash) ? 'password' : 'sso';
+            return send(res, 200, { email: inv.email, role: inv.role, workspace: tenant?.name || '', invitedBy: inv.invitedBy, account });
         }
         if (m === 'POST' && p === '/v1/auth/accept-invite') {
             if (limited(req, 'signup', 10, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
             const b = await readJson(req);
             const token = str(b.token, 200), inv = await liveInvite(token);
             if (!inv) throw new BadRequest('this invitation has expired or was already used');
-            const r = await acceptInvite(store, inv, { password: typeof b.password === 'string' ? b.password : '', name: str(b.name, 80) || undefined });
-            await store.docDelete(PLATFORM, INVITES_DOC, sha256(token));
+            const r = await acceptInvite(store, inv, { password: typeof b.password === 'string' ? b.password : '', name: str(b.name, 80) || undefined }, { proven: !!inv.emailed });
+            for (const x of await store.listUsersByEmail(inv.email)) userCache.delete(x.id);
+            if (r.firstProof) for (const x of (await store.listUsersByEmail(inv.email)).filter((y) => !y.disabled && y.tenantId !== inv.tenantId))
+                await store.docPut(x.tenantId, SETTINGS_DOC, 'security_notice', { email: inv.email, at: new Date().toISOString(), kind: 'first_proof', via: 'email' }).catch(() => undefined);
+            await dropInvite(sha256(token), inv);
             await audit(inv.tenantId, r.user, 'member.joined', r.user.id, { name: r.user.email, source: 'invite' });
             return send(res, 201, { tenant: r.tenant, user: publicUser(r.user), ...tokenIfAsked(req, r.token) }, { 'Set-Cookie': sessionCookieFor(req, r.user) });
         }
@@ -833,19 +989,34 @@ export function createApp(opts: AppOptions): App {
                     const b = await readJson(req);
                     const email = str(b.email, 254).toLowerCase(), role = b.role === 'admin' ? 'admin' : b.role === 'manager' ? 'manager' : 'member';
                     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new BadRequest('enter a valid email address');
-                    const existing = await store.getUserByEmail(email);
-                    if (existing && !(existing.tenantId === tid && existing.disabled)) throw new BadRequest(existing.tenantId === tid ? 'that person is already a member' : 'that email already has an Sliploop account in another workspace');
-                    for (const old of await invitesOf(tid)) if (old.data.email === email) await store.docDelete(PLATFORM, INVITES_DOC, old.key);
+                    // People can belong to several workspaces: only a CURRENT member of this one cannot be invited again.
+                    if ((await store.listUsersByEmail(email)).some((x) => x.tenantId === tid && !x.disabled)) throw new BadRequest('that person is already a member');
+                    // Invitations send email from our domain: limit how many a workspace (and an address) can send.
+                    if (limited(req, 'invite', 30, 60 * 60_000)) return send(res, 429, { error: 'too many invitations from here — try again in an hour' });
+                    const day = new Date().toISOString().slice(0, 10), cap = (await planOf(tid)).plan === 'team' ? 200 : 20;
+                    let over = false;
+                    await docMutate<{ day: string; n: number }>(store, tid, SETTINGS_DOC, 'invite_quota', (cur) => { const n = cur?.day === day ? cur.n : 0; if (n >= cap) { over = true; return undefined; } return { day, n: n + 1 }; });
+                    if (over) return send(res, 429, { error: `this workspace has sent ${cap} invitations today — the limit resets tomorrow${cap === 20 ? ' (the Team plan allows more)' : ''}` });
+                    for (const old of await invitesOf(tid)) if (old.data.email === email) await dropInvite(old.key, old.data);
                     const token = crypto.randomBytes(24).toString('base64url'), at = new Date();
                     const inv: Invite = { tenantId: tid, email, role, invitedBy: auth.user.email, createdAt: at.toISOString(), expiresAt: new Date(at.getTime() + 7 * 86400e3).toISOString() };
-                    await store.docPut(PLATFORM, INVITES_DOC, sha256(token), inv);
+                    await putInvite(sha256(token), inv);
                     await audit(tid, auth.user, 'member.invited', email, { name: email, role });
-                    return send(res, 201, { email, role, expiresAt: inv.expiresAt, link: `${publicBase(req)}/signin?invite=${token}` });
+                    const link = `${publicBase(req)}/signin?invite=${token}`;
+                    // Email it when this deployment can send mail; the link is returned either way (to copy, or as a fallback).
+                    const tname = (await store.getTenant(tid))?.name || 'a workspace';
+                    const hasAccount = (await store.listUsersByEmail(email)).some((x) => !x.disabled);
+                    const mail = await sendMail(invitationMail({ to: email, workspace: tname, invitedBy: (auth.user.name || auth.user.email), role, link, expiresAt: inv.expiresAt, hasAccount }));
+                    if (!mail.sent && mailConfigured()) console.error('[mail] invitation not sent:', mail.reason);
+                    // An EMAILED link is the invitee's alone: the inviter never sees it, so holding it proves the mailbox. (If the
+                    // email could not be sent, the inviter gets the link to pass on — and that link proves nothing about the holder.)
+                    if (mail.sent) { await store.docPut(PLATFORM, INVITES_DOC, sha256(token), { ...inv, emailed: true }); return send(res, 201, { email, role, expiresAt: inv.expiresAt, emailed: true }); }
+                    return send(res, 201, { email, role, expiresAt: inv.expiresAt, link, emailed: false, ...(mail.reason ? { emailError: mail.reason } : {}) });
                 }
                 if (m === 'DELETE' && seg[5]) {
                     const hit = (await invitesOf(tid)).find((x) => x.key.startsWith(seg[5]!) && seg[5]!.length >= 16);
                     if (!hit) return send(res, 404, { error: 'invitation not found' });
-                    await store.docDelete(PLATFORM, INVITES_DOC, hit.key);
+                    await dropInvite(hit.key, (hit as any).data);
                     return send(res, 200, { ok: true });
                 }
             }
@@ -920,7 +1091,7 @@ export function createApp(opts: AppOptions): App {
                     if (gatesOnly()) return;
                     const next = await cleanGateGroups(tid, (await readJson(req)).gateGroups, true);
                     if (isRepo) await mergeSetting<Record<string, GateGroups>>(tid, 'gate_groups_repo', (cur) => { const all = { ...cur }; if (Object.keys(next).length) all[seg[4]!] = next; else delete all[seg[4]!]; return all; });
-                    else await artifactTurn(`${tid}/meta/${seg[4]}`, async () => { const now = (await store.docGet<WiMeta>(tid, META_DOC, seg[4]!)) || { source: 'web' }; await store.docPut(tid, META_DOC, seg[4]!, { ...now, gateGroups: Object.keys(next).length ? next : undefined }); });
+                    else await docMutate<WiMeta>(store, tid, META_DOC, seg[4]!, (cur) => { const now = cur || { source: 'web' }; return { ...now, gateGroups: Object.keys(next).length ? next : undefined }; });
                     await audit(tid, auth.user, 'gate_groups.updated', seg[4], { name: `${isRepo ? (target as any).fullName : (target as any).title} — ${Object.keys(next).length ? Object.keys(next).join(', ') : 'cleared'}` });
                     return send(res, 200, { gateGroups: next });
                 }
@@ -971,7 +1142,7 @@ export function createApp(opts: AppOptions): App {
                     const first = str(b.firstName, 40), last = str(b.lastName, 40), title = str(b.title, 60);
                     if (b.firstName !== undefined && first.length < 1) throw new BadRequest('enter your first name');
                     const lastNow = b.lastName !== undefined ? last : (mine?.last ?? guess.lastName);
-                    if (b.firstName !== undefined) { await store.updateUser(tid, auth.user.id, { name: `${first} ${lastNow}`.trim() }); userCache.delete(auth.user.id); }
+                    if (b.firstName !== undefined) { for (const u of await syncIdentity(store, auth.user.email, { name: `${first} ${lastNow}`.trim() })) userCache.delete(u.id); }   // the person's name, in every workspace
                     const next = await mergeSetting<Profile>(tid, 'profile', (cur) => { const next: Profile = { ...cur, ...(b.firstName !== undefined ? { names: { ...(cur.names || {}), [auth.user.id]: { first, last: lastNow, confirmed: true } } } : {}), titles: { ...(cur.titles || {}), ...(b.title !== undefined ? { [auth.user.id]: title } : {}) } };
                     if (canAdmin) {   // the organisation's own details are the admins' to set
                         if (b.accountType === 'organisation' || b.accountType === 'individual') next.accountType = b.accountType;
@@ -994,7 +1165,9 @@ export function createApp(opts: AppOptions): App {
                     const intent = str(b.intent, 8000), everyHours = Number(b.everyHours);
                     if (intent.length < 10) throw new BadRequest('describe what should run');
                     if (![1, 6, 24, 168].includes(everyHours)) throw new BadRequest('choose how often: hourly, every 6 hours, daily or weekly');
-                    const repo = await ctx.getRepo(str(b.repoId, 100)) || (await ctx.listRepos())[0];
+                    const asked = await ctx.getRepo(str(b.repoId, 100));
+                    if (asked && await ctx.isRepoRemoved(asked.id)) throw new BadRequest(`${asked.fullName} was removed from this workspace`);
+                    const repo = asked || (await ctx.listRepos())[0];
                     if (!repo) throw new BadRequest('connect a repository first');
                     if ((await mine()).length >= 20) throw new BadRequest('a workspace can have up to 20 schedules');
                     const at = new Date(), id = `sch_${at.getTime().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -1162,6 +1335,7 @@ export function createApp(opts: AppOptions): App {
                 if (!rzp || !price) throw new BadRequest('the Team plan cannot be bought online on this deployment — contact us');
                 const order = await rzp.createCreditOrder({ amountPaise: price * 100, receipt: `plan_${tid}`.slice(0, 40), notes: { tenantId: tid, plan: 'team' } });
                 await store.docPut(tid, ORDERS_DOC, String(order.id), { orderId: order.id, amountPaise: price * 100, credits: 0, plan: 'team', days: 30, by: auth.user.email, at: new Date().toISOString() });
+                await store.docPut(PLATFORM, PAY_PENDING_DOC, String(order.id), { tid, at: new Date().toISOString() });
                 return send(res, 201, { order, keyId: process.env.RAZORPAY_KEY_ID });
             }
 
@@ -1206,13 +1380,19 @@ export function createApp(opts: AppOptions): App {
                     if (!(wantPublic ? acc.canCreate.public : acc.canCreate.private)) throw new BadRequest(`The GitHub account that connected this workspace is not allowed to create ${wantPublic ? 'public' : 'private'} repositories in ${inst.accountLogin} (its owners can, or members where the organisation permits it). Ask an owner to connect GitHub here, or create the empty repository yourself and connect it.`);
                 }
                 const pkg = PACKAGES[str(b.lifecyclePackage, 40)] && !PACKAGES[str(b.lifecyclePackage, 40)].entry ? str(b.lifecyclePackage, 40) : (await governanceOf(tid)).lifecyclePackage;
+                // Everything that could stop the first run is checked BEFORE a repository is created on GitHub.
+                if ((await ctx.listRepos()).some((r) => r.fullName.toLowerCase() === `${inst.accountLogin}/${name}`.toLowerCase())) throw new BadRequest(`${inst.accountLogin}/${name} is already connected to this workspace — start work on it from New work, or choose another name`);
+                if ((await planOf(tid)).plan === 'free') { const since = new Date(Date.now() - 86400e3).toISOString(); if ((await ctx.listWorkItems({ limit: 200 })).items.filter((w) => w.createdAt > since).length >= FREE_RUNS_PER_DAY()) throw new BadRequest(`the free plan starts up to ${FREE_RUNS_PER_DAY()} work items a day — this workspace has reached that, so no repository was created. Upgrade in Settings → Billing, or try again tomorrow`); }
                 const created = await createGithubRepo(ctx, inst, { name, description: intent.split('\n')[0].slice(0, 300), isPrivate: b.visibility !== 'public' });
                 const repo = await whitelistRepo(ctx, { installationId: inst.id, fullName: created.fullName, defaultBranch: created.defaultBranch });   // (its first run builds the index: the repository is empty now)
                 publicBase(req);
-                const r = await startRun(tid, auth.user, { repoId: repo.id, source: 'product', title: `New product: ${name}`.slice(0, 120), workflow: PACKAGES[pkg]?.workflow, product: { name, stack, cloud, repo: created.fullName, url: created.url, lifecyclePackage: pkg },
+                let r: { id: string };
+                try {
+                r = await startRun(tid, auth.user, { repoId: repo.id, source: 'product', title: `New product: ${name}`.slice(0, 120), workflow: PACKAGES[pkg]?.workflow, product: { name, stack, cloud, repo: created.fullName, url: created.url, lifecyclePackage: pkg },
                     intent: [`This is a NEW product in an empty repository (${created.fullName}). Build its first working version.`, '', `What it is: ${intent}`, `Stack: ${stack}`, cloud ? `Deploys to: ${cloud}` : '', '',
                         'Start from nothing: project layout, dependency manifest, a README that says how to run and test it, a CI workflow that runs the tests, and the first vertical slice of the product with tests.',
                         cloud ? `Infrastructure for ${cloud} is delivered AS CODE in the repository (an infra/ directory) with a written plan — never applied by you. A human applies it.` : ''].filter((x) => x !== '').join('\n') });
+                } catch (e: any) { throw new BadRequest(`${created.fullName} was created on GitHub and connected, but its first run could not start: ${String(e?.message || e).slice(0, 200)}. Start it from New work.`); }
                 await audit(tid, auth.user, 'product.created', r.id, { name: created.fullName, source: stack });
                 return send(res, 201, { workItemId: r.id, repo: created.fullName, repoUrl: created.url });
             }
@@ -1225,6 +1405,44 @@ export function createApp(opts: AppOptions): App {
                 return send(res, 200, { tenant: await store.updateTenant(tid, { name }) });
             }
             // Approver groups: named sets of people, assigned to gates in governance.
+            // ── products: named sets of repositories (Settings → Repositories) ───────────────────────────────
+            if (sub === 'product-catalog') {
+                const list = await productsOf(tid), repos = await ctx.listRepos();
+                const view = (p: Product) => ({ ...p, repos: p.repoIds.map((id) => repos.find((r) => r.id === id)?.fullName).filter(Boolean) });
+                if (m === 'GET') return send(res, 200, { products: list.map(view) });
+                if (adminOnly()) return;
+                const b = m === 'DELETE' ? {} : await readJson(req);
+                const clean = async () => {
+                    const name = str(b.name, 60); if (name.length < 2) throw new BadRequest('give the product a name');
+                    const ids: string[] = (Array.isArray(b.repoIds) ? b.repoIds : []).map((x: unknown) => str(x, 100));
+                    const known = new Set(repos.map((r) => r.id)); const repoIds: string[] = [...new Set(ids)].filter((x) => known.has(x));
+                    if (!repoIds.length) throw new BadRequest('choose at least one repository for the product');
+                    return { name, description: str(b.description, 300) || undefined, repoIds };
+                };
+                if (m === 'POST' && !seg[4]) {
+                    const c = await clean();
+                    if (list.some((p) => p.name.toLowerCase() === c.name.toLowerCase())) throw new BadRequest('a product with that name already exists');
+                    const p: Product = { id: `prod_${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, ...c, createdBy: auth.user.email, createdAt: new Date().toISOString() };
+                    await mergeSetting<{ products?: Product[] }>(tid, 'products', (cur) => ({ products: [...(cur.products || []), p] }));
+                    await audit(tid, auth.user, 'product.defined', p.id, { name: p.name });
+                    return send(res, 201, { product: view(p) });
+                }
+                const p = list.find((x) => x.id === seg[4]); if (!p) return send(res, 404, { error: 'product not found' });
+                if (m === 'POST') {
+                    const c = await clean();
+                    if (list.some((x) => x.id !== p.id && x.name.toLowerCase() === c.name.toLowerCase())) throw new BadRequest('a product with that name already exists');
+                    const next = { ...p, ...c, updatedBy: auth.user.email, updatedAt: new Date().toISOString() };
+                    await mergeSetting<{ products?: Product[] }>(tid, 'products', (cur) => ({ products: (cur.products || []).map((x) => (x.id === p.id ? next : x)) }));
+                    await audit(tid, auth.user, 'product.updated', p.id, { name: next.name });
+                    return send(res, 200, { product: view(next) });
+                }
+                if (m === 'DELETE') {
+                    await mergeSetting<{ products?: Product[] }>(tid, 'products', (cur) => ({ products: (cur.products || []).filter((x) => x.id !== p.id) }));
+                    const binned = await binScoped(tid, 'product', p.id, auth.user.email);
+                    await audit(tid, auth.user, 'product.removed', p.id, { name: p.name, memories: binned.memories, files: binned.files });
+                    return send(res, 200, { ok: true, ...binned });
+                }
+            }
             if (sub === 'groups') {
                 const groups = await groupsOf(tid);
                 if (m === 'GET') return send(res, 200, { groups });
@@ -1233,6 +1451,7 @@ export function createApp(opts: AppOptions): App {
                 if (m === 'DELETE' && seg[4]) {
                     const g = groups.find((x) => x.id === seg[4]); if (!g) return send(res, 404, { error: 'group not found' });
                     await edit((now) => now.filter((x) => x.id !== g.id));
+                    await binScoped(tid, 'group', g.id, auth.user.email);   // its notes can reach no one now: binned (restorable for 30 days)
                     // A gate that pointed only at this group goes back to the ordinary rule — say so in the audit trail.
                     await mergeSetting<Partial<Governance>>(tid, 'governance', (cur) => { const gateGroups: Record<string, string[]> = {};
                         for (const [k, ids] of Object.entries(cur.gateGroups || {})) { const left = (ids || []).filter((x) => x !== g.id); if (left.length) gateGroups[k] = left; }
@@ -1352,6 +1571,22 @@ export function createApp(opts: AppOptions): App {
                 if (!/^[A-Za-z0-9._\/-]{1,200}$/.test(defaultBranch)) throw new BadRequest('enter a valid branch name');
                 return send(res, 201, indexSoon(tid, await whitelistRepo(ctx, { installationId: inst.id, fullName, defaultBranch })));
             }
+            // Remove a repository from the workspace. Its work items keep their history (and say the repository was removed);
+            // nothing more runs on it until it is connected again. The repository on GitHub is not touched.
+            if (m === 'DELETE' && sub === 'repos' && seg[4]) {
+                if (adminOnly()) return;
+                const repo = await ctx.getRepo(seg[4]);
+                if (!repo || await ctx.isRepoRemoved(repo.id)) return send(res, 404, { error: 'repository not found' });
+                const busy = (await ctx.listRuns()).filter((r) => r.state === 'running' || r.state === 'queued');
+                const items = new Set((await ctx.listWorkItems({ limit: 5000 })).items.filter((w) => w.repoId === repo.id).map((w) => w.id));
+                if (busy.some((r) => items.has(r.workItemId))) return send(res, 409, { error: `a step is running on ${repo.fullName} — stop it (or let it finish) first` });
+                for (const d of await store.docList<{ workItemId: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })) if (items.has(d.data.workItemId)) await store.docDelete(PLATFORM, QUEUED_DOC, d.key);
+                await ctx.removeRepo(repo.id, auth.user.email);
+                for (const d of await store.docList<Schedule>(PLATFORM, SCHEDULES_DOC, { limit: 1000 })) if (d.data.tenantId === tid && d.data.repoId === repo.id && d.data.enabled) await store.docPut(PLATFORM, SCHEDULES_DOC, d.key, { ...d.data, enabled: false });   // paused; reconnecting does not silently restart them
+                await store.docDelete(tid, CONTEXT_DOC, repo.id).catch(() => undefined); await store.docDelete(tid, CONTEXT_VEC_DOC, repo.id).catch(() => undefined);   // its index is rebuilt if it comes back
+                await audit(tid, auth.user, 'repo.removed', repo.id, { name: repo.fullName, items: items.size });
+                return send(res, 200, { ok: true, workItems: items.size });
+            }
             if (m === 'GET' && sub === 'repos') return send(res, 200, { repos: (await ctx.listRepos()).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)) });
 
             if (m === 'POST' && sub === 'secrets') {
@@ -1376,46 +1611,185 @@ export function createApp(opts: AppOptions): App {
                 const amountPaise = amountInr * 100, credits = amountPaise;   // 1 credit = ₹0.01 — decided here, never by the client
                 const order = await rzp.createCreditOrder({ amountPaise, receipt: `credits_${tid}`.slice(0, 40), notes: { tenantId: tid, credits: String(credits) } });
                 await store.docPut(tid, ORDERS_DOC, String(order.id), { orderId: order.id, amountPaise, credits, by: auth.user.email, at: new Date().toISOString() });
+                await store.docPut(PLATFORM, PAY_PENDING_DOC, String(order.id), { tid, at: new Date().toISOString() });
                 return send(res, 201, { order, keyId: process.env.RAZORPAY_KEY_ID, credits });
             }
+            // Checkout's success callback. Its signature only proves the browser relayed what Razorpay handed it; whether
+            // money actually arrived is decided by asking Razorpay (settleOrder), exactly as for the webhook and the sweep.
             if (m === 'POST' && sub === 'billing' && seg[4] === 'verify') {
                 if (adminOnly()) return;
                 if (!rzp) throw new BadRequest('billing is not configured on this deployment');
                 const b = await readJson(req);
                 const orderId = str(b.orderId, 80), paymentId = str(b.paymentId, 80);
                 if (!rzp.verifyPaymentSignature(orderId, paymentId, str(b.signature, 200))) throw new BadRequest('invalid payment signature');
-                // Serialise per order: parallel confirmations of the same payment must not each see "not credited yet".
-                const lockKey = `${tid}/${orderId}`, prev = verifying.get(lockKey) || Promise.resolve();
-                let release!: () => void; const held = new Promise<void>((r) => { release = r; }); const mineLock = prev.then(() => held); verifying.set(lockKey, mineLock);
-                await prev;
-                try {
-                    const rec = await store.docGet<{ credits: number; creditedAt?: string; plan?: string; days?: number }>(tid, ORDERS_DOC, orderId);
-                    if (!rec) throw new BadRequest('unknown order');
-                    if (rec.creditedAt) return send(res, 200, { ok: true, balance: await ledger.balance(tid), alreadyCredited: true });
-                    // Grant, THEN mark. If the grant fails nothing is marked, so the buyer can confirm again and is not left paid-but-empty.
-                    if (rec.plan === 'team') {   // a plan period, not credits: extend from whichever is later — now, or the current period's end
-                        const paid = await store.docGet<{ paymentId?: string; until?: string }>(tid, SETTINGS_DOC, 'plan');
-                        if (paid?.paymentId === paymentId && paid.until) { await store.docPut(tid, ORDERS_DOC, orderId, { ...rec, paymentId, creditedAt: new Date().toISOString() }); return send(res, 200, { ok: true, plan: 'team', until: paid.until }); }
-                        const cur = await planOf(tid), from = Math.max(Date.now(), cur.until ? Date.parse(cur.until) : 0);
-                        const until = new Date(from + (rec.days || 30) * 86400e3).toISOString();
-                        await store.docPut(tid, SETTINGS_DOC, 'plan', { plan: 'team', until, paymentId });
-                        await store.docPut(tid, ORDERS_DOC, orderId, { ...rec, paymentId, creditedAt: new Date().toISOString() });
-                        await audit(tid, auth.user, 'billing.plan', orderId, { name: `Team until ${until.slice(0, 10)}` });
-                        return send(res, 200, { ok: true, plan: 'team', until });
-                    }
-                    const already = (await ledger.entries(tid, 200)).some((x) => x.ref === paymentId);   // granted before, but the order was not marked
-                    const balance = already ? await ledger.balance(tid) : await ledger.credit(tid, rec.credits, paymentId);
-                    await store.docPut(tid, ORDERS_DOC, orderId, { ...rec, paymentId, creditedAt: new Date().toISOString() });
-                    await audit(tid, auth.user, 'billing.topup', orderId, { name: `${rec.credits.toLocaleString('en-IN')} credits` });
-                    return send(res, 200, { ok: true, balance });
-                } finally { release(); if (verifying.get(lockKey) === mineLock) verifying.delete(lockKey); }
+                const out = await settleOrder(tid, orderId, auth.user, 'checkout');
+                if (out.state === 'unknown') throw new BadRequest('unknown order');
+                if (out.state === 'pending') return send(res, 202, { ok: false, pending: true, message: 'Razorpay has not confirmed this payment yet — it is applied automatically the moment it does (usually within a minute).' });
+                if (out.state === 'mismatch') throw new BadRequest('this payment does not match the order — it was not applied. Contact us with the order id ' + orderId);
+                return send(res, 200, { ok: true, ...(out.plan ? { plan: out.plan, until: out.until } : { balance: await ledger.balance(tid) }), ...(out.already ? { alreadyCredited: true } : {}) });
             }
             if (m === 'GET' && sub === 'billing' && seg[4] === 'balance') return send(res, 200, { balance: await ledger.balance(tid), entries: await ledger.entries(tid, 30), topUpAvailable: !!rzp, packs: rzp ? TOPUP_INR.map((inr) => ({ amountInr: inr, credits: inr * 100 })) : [] });
+
+            // ── team memory (design: "Sliploop — Memory and context design") ───────────────────────────────
+            if (sub === 'memory') {
+                const me = auth.user.email;
+                // Who may approve / edit / bin a memory: owners and admins anywhere; approvals managers for repository, stage
+                // and work-item notes; for a work-item note also whoever can steer that work item; the proposer while it is
+                // still only a proposal.
+                const canApprove = async (mm: Pick<Memory, 'level' | 'scopeId'>): Promise<boolean> => {
+                    if (mm.level === 'person') return mm.scopeId === auth.user.id || canAdmin;   // your own notes are yours; admins can help (support)
+                    if (canAdmin) return true;
+                    if (mm.level !== 'workspace' && claims.role === 'manager') return true;
+                    if (mm.level === 'workitem') { const w = await ctx.getWorkItem(mm.scopeId); if (w) { const sub = await submitterOf(tid, w); if (sub === auth.user.id || sub === auth.user.email) return true; } }   // ids, or emails for API-key / scheduled starts
+                    return false;
+                };
+                // The proposer may still reword or withdraw their own proposal — never approve it. Matched on the stable id
+                // (a user id, or key:<id>), never on a display name or a reusable key label.
+                const canManage = async (mm: Memory): Promise<boolean> => (await canApprove(mm)) || ((mm.status === 'proposed' || (mm.status === 'binned' && mm.prevStatus === 'proposed')) && !!mm.proposedById && mm.proposedById === auth.user.id);   // incl. undoing their own withdrawal
+                // Person notes: their owner and admins only. Group notes: the group's members, approvals managers and admins.
+                const myGroups = new Set((await groupsOf(tid)).filter((g) => g.members.includes(auth.user.id) || g.members.includes(me)).map((g) => g.id));
+                // Upkeep: an active note no run has been given for 60 days (and older than that) is flagged for review.
+                const isStale = (mm: Memory) => mm.status === 'active' && Date.now() - Date.parse(mm.lastUsedAt || mm.approvedAt || mm.createdAt) > 60 * 86400e3;
+                const canSee = (mm: Memory) => mm.level === 'person' ? (mm.scopeId === auth.user.id || canAdmin) : mm.level === 'group' ? (canGates || myGroups.has(mm.scopeId)) : true;
+                const view = async (mm: Memory) => {
+                    const repo = mm.level === 'repo' || mm.level === 'stage' ? await ctx.getRepo(mm.scopeId) : mm.repoId ? await ctx.getRepo(mm.repoId) : null;
+                    const w = mm.level === 'workitem' ? await ctx.getWorkItem(mm.scopeId) : mm.source.workItemId ? await ctx.getWorkItem(mm.source.workItemId) : null;
+                    return { ...mm, repo: repo?.fullName || null, workItemTitle: w?.title || null, personName: mm.level === 'person' ? (mm.scopeId === auth.user.id ? 'you' : await nameOf(tid, mm.scopeId)) : null, groupName: mm.level === 'group' ? ((await groupsOf(tid)).find((g) => g.id === mm.scopeId)?.name || null) : null, productName: mm.level === 'product' ? ((await productsOf(tid)).find((p) => p.id === mm.scopeId)?.name || null) : null, proposedByName: await nameOf(tid, mm.proposedBy), approvedByName: mm.approvedBy ? await nameOf(tid, mm.approvedBy) : null, updatedByName: await nameOf(tid, mm.updatedBy), canManage: await canManage(mm), canApprove: await canApprove(mm),
+                        binExpires: mm.status === 'binned' && mm.binnedAt ? new Date(Date.parse(mm.binnedAt) + BIN_DAYS * 86400e3).toISOString() : null, stale: isStale(mm) };
+                };
+                if (m === 'GET' && seg[4] === 'settings') return send(res, 200, { budgetTokens: await memoryBudget(store, tid, SETTINGS_DOC), knowledgeTokens: await knowledgeBudget(store, tid, SETTINGS_DOC), binDays: BIN_DAYS });
+                // For pickers: the groups and products a note can be attached to.
+                if (m === 'GET' && seg[4] === 'scopes') return send(res, 200, { groups: (await groupsOf(tid)).filter((g) => canGates || myGroups.has(g.id)).map((g) => ({ id: g.id, name: g.name })), products: (await productsOf(tid)).map((p) => ({ id: p.id, name: p.name })) });
+                if (m === 'POST' && seg[4] === 'settings') {
+                    if (adminOnly()) return;
+                    const b = await readJson(req);
+                    const next = await mergeSetting<{ budgetTokens?: number; knowledgeTokens?: number }>(tid, MEMORY_SETTINGS_KEY, (cur) => ({ ...cur, ...(b.budgetTokens !== undefined ? { budgetTokens: clampBudget(b.budgetTokens) } : {}), ...(b.knowledgeTokens !== undefined ? { knowledgeTokens: clampBudget(b.knowledgeTokens) } : {}) }));
+                    await audit(tid, auth.user, 'memory.budget', 'memory', { name: `memory ${next.budgetTokens ?? 1500} tokens per stage · knowledge ${next.knowledgeTokens ?? 1500} tokens per run` });
+                    return send(res, 200, { budgetTokens: next.budgetTokens ?? 1500, knowledgeTokens: next.knowledgeTokens ?? 1500 });
+                }
+                if (m === 'GET' && !seg[4]) {
+                    const f = { level: u.searchParams.get('level') || '', status: u.searchParams.get('status') || '', q: (u.searchParams.get('q') || '').toLowerCase().slice(0, 100), repoId: u.searchParams.get('repoId') || '', workItemId: u.searchParams.get('workItemId') || '', source: u.searchParams.get('source') || '' };
+                    const all = (await allMemories(store, tid)).filter(canSee);
+                    const counts = { proposed: 0, active: 0, retired: 0, binned: 0 } as Record<string, number>;
+                    for (const x of all) counts[x.status] = (counts[x.status] || 0) + 1;
+                    counts.stale = all.filter(isStale).length;
+                    let rows = all.filter((x) => (f.status === 'stale' ? isStale(x) : f.status ? x.status === f.status : x.status !== 'binned') && (!f.level || x.level === f.level) && (!f.source || x.source.type === f.source)
+                        && (!f.repoId || x.scopeId === f.repoId || x.repoId === f.repoId) && (!f.workItemId || x.scopeId === f.workItemId || x.source.workItemId === f.workItemId) && (!f.q || x.text.toLowerCase().includes(f.q)));
+                    rows = rows.sort((a, b) => (a.status === 'proposed' ? 0 : 1) - (b.status === 'proposed' ? 0 : 1) || (a.updatedAt < b.updatedAt ? 1 : -1));
+                    const offset = Math.max(0, Number(u.searchParams.get('offset')) || 0), limit = Math.min(100, Math.max(1, Number(u.searchParams.get('limit')) || 25));
+                    return send(res, 200, { memories: await Promise.all(rows.slice(offset, offset + limit).map(view)), total: rows.length, offset, limit, counts, budgetTokens: await memoryBudget(store, tid, SETTINGS_DOC), binDays: BIN_DAYS });
+                }
+                if (m === 'POST' && !seg[4]) {
+                    const b = await readJson(req);
+                    const level = String(b.level) as Memory['level'];
+                    if (!LEVELS.includes(level)) throw new BadRequest('choose where this memory applies');
+                    let scopeId = tid, repoId: string | undefined, stage: string | undefined;
+                    if (level === 'repo' || level === 'stage') { const r = await ctx.getRepo(str(b.repoId, 100)); if (!r || await ctx.isRepoRemoved(r.id)) throw new BadRequest('choose a repository'); scopeId = r.id; }
+                    if (level === 'stage') { stage = str(b.stage, 20); if (!/^[a-z_]{2,20}$/.test(stage)) throw new BadRequest('choose a stage'); }
+                    if (level === 'workitem') { const w = await ctx.getWorkItem(str(b.workItemId, 100)); if (!w) throw new BadRequest('work item not found'); scopeId = w.id; repoId = w.repoId; stage = str(b.stage, 20) || undefined; }
+                    if (level === 'person') { scopeId = canAdmin && b.userId ? str(b.userId, 100) : auth.user.id; if (scopeId.startsWith('key:') || !(await store.getUser(tid, scopeId))) throw new BadRequest('a personal note belongs to a member of this workspace'); }
+                    if (level === 'group') { const g = (await groupsOf(tid)).find((x) => x.id === str(b.groupId, 100)); if (!g || !(canGates || myGroups.has(g.id))) throw new BadRequest('choose one of your groups'); scopeId = g.id; }
+                    if (level === 'product') { const pr = (await productsOf(tid)).find((x) => x.id === str(b.productId, 100)); if (!pr) throw new BadRequest('choose a product'); scopeId = pr.id; }
+                    const active = await canApprove({ level, scopeId });   // people who could approve it do not wait for themselves
+                    try {
+                        const r = await createMemory(store, tid, { level, scopeId, stage, repoId, kind: b.kind, text: b.text, source: { type: 'manual', workItemId: level === 'workitem' ? scopeId : undefined }, by: me, byId: auth.user.id, active });
+                        if (!r.duplicate) await audit(tid, auth.user, active ? 'memory.added' : 'memory.proposed', r.memory.id, { name: r.memory.text.slice(0, 120), level });
+                        if (!r.duplicate && active) void embeddingsFor(tid).then((c) => fillMemoryVectors(store, tid, c)).catch(() => undefined);
+                        if (r.duplicate && !canSee(r.memory)) return send(res, 200, { duplicate: true });   // never reveal a note they cannot read
+                        return send(res, r.duplicate ? 200 : 201, { memory: await view(r.memory), duplicate: r.duplicate });
+                    } catch (e) { if (e instanceof MemoryError) throw new BadRequest(e.message); throw e; }
+                }
+                if (m === 'POST' && seg[4] && seg[5]) {
+                    const verb = seg[5], b = await readJson(req);   // the body first: the memory is read (and re-read) only after it
+                    const id = seg[4];
+                    const seen = await getMemory(store, tid, id);
+                    if (!seen || !canSee(seen)) return send(res, 404, { error: 'memory not found' });
+                    try {
+                        if (verb === 'rate') {
+                            const r = b.rating === 'helpful' ? 'helpful' : b.rating === 'wrong' ? 'wrong' : null;
+                            if (!r) throw new BadRequest('rate it helpful or wrong');
+                            return send(res, 200, { memory: await view(await rateMemory(store, tid, id, r, auth.user.id)) });
+                        }
+                        if (verb === 'promote' && adminOnly()) return;   // a rule binds every run — the same people who manage rules
+                        // Judged on the FRESH copy inside the change (see memory.ts → mutate), not on what was read above.
+                        const guard = ['approve', 'reactivate', 'promote'].includes(verb) ? canApprove : canManage;
+                        let out: Memory;
+                        if (verb === 'edit') out = await editMemory(store, tid, id, { text: b.text, kind: b.kind }, me, guard);
+                        else if (verb === 'version') out = await restoreVersion(store, tid, id, Number(b.index), me, guard);
+                        else if (verb === 'approve') out = await setStatus(store, tid, id, 'active', me, async (x) => x.status === 'proposed' && await canApprove(x));
+                        else if (verb === 'retire') out = await setStatus(store, tid, id, 'retired', me, guard);
+                        else if (verb === 'reactivate') out = await setStatus(store, tid, id, 'active', me, async (x) => x.status === 'retired' && await canApprove(x));
+                        else if (verb === 'delete') out = await setStatus(store, tid, id, 'binned', me, guard);
+                        else if (verb === 'restore') out = await setStatus(store, tid, id, 'restore', me, guard);
+                        else if (verb === 'promote') {
+                            // Retire first (refuses a binned note, and checks permission on the fresh copy) — then write the rule.
+                            out = await setStatus(store, tid, id, 'retired', me, async (x) => x.status === 'active' && await canApprove(x));
+                            const at = new Date().toISOString(), rid = `${at}_${String(++ruleSeq % 1e6).padStart(6, '0')}${Math.random().toString(36).slice(2, 6)}`;
+                            const rule: Rule = { id: rid, text: out.text, source: `memory:${out.id}`, createdBy: me, createdAt: at, enabled: true };
+                            await store.docPut(tid, RULES_DOC, rid, rule);
+                            await audit(tid, auth.user, 'rule.added', rid, { text: out.text, from: out.id });
+                        } else return send(res, 404, { error: 'unknown action for a memory' });
+                        await audit(tid, auth.user, `memory.${verb}`, id, { name: out.text.slice(0, 120), level: out.level });
+                        if (verb === 'approve' || verb === 'edit' || verb === 'version' || verb === 'reactivate' || verb === 'restore') void embeddingsFor(tid).then((c) => fillMemoryVectors(store, tid, c)).catch(() => undefined);   // ranked by meaning from the next run
+                        return send(res, 200, { memory: await view(out) });
+                    } catch (e) {
+                        if (e instanceof MemoryForbidden) { const cur = await getMemory(store, tid, id); return send(res, 403, { error: cur?.level === 'workspace' ? 'only an owner or admin can change workspace memories' : 'only an owner, admin, approvals manager — or, for a work-item note, the person who started it — can do this (a proposer can only reword or withdraw a note while it is still a proposal)' }); }
+                        if (e instanceof MemoryError) throw new BadRequest(e.message); throw e;
+                    }
+                }
+                return send(res, 404, { error: 'unknown memory route' });
+            }
+
+            // ── knowledge files: text documents saved once, passages given to every run they fit ───────────────
+            if (sub === 'knowledge') {
+                const me = auth.user.email;
+                const canApproveK = (k: Pick<Knowledge, 'scope'>) => canAdmin || (k.scope !== 'workspace' && claims.role === 'manager');
+                const canManageK = (k: Knowledge) => canApproveK(k) || ((k.status === 'proposed' || (k.status === 'binned' && k.prevStatus === 'proposed')) && !!k.createdById && k.createdById === auth.user.id);
+                const repos = await ctx.listRepos(), prods = await productsOf(tid);
+                const viewK = (k: Knowledge) => { const { chunks, ...rest } = k; return { ...rest, parts: chunks.length, preview: chunks[0]?.slice(0, 240) || '', where: k.scope === 'workspace' ? 'Workspace' : k.scope === 'repo' ? (repos.find((r) => r.id === k.scopeId)?.fullName || 'a removed repository') : (prods.find((p) => p.id === k.scopeId)?.name || 'a removed product'), canManage: canManageK(k), canApprove: canApproveK(k), binExpires: k.status === 'binned' && k.binnedAt ? new Date(Date.parse(k.binnedAt) + BIN_DAYS * 86400e3).toISOString() : null }; };
+                if (m === 'GET' && !seg[4]) {
+                    const st = u.searchParams.get('status') || '';
+                    const all = await allKnowledge(store, tid);
+                    return send(res, 200, { files: all.filter((k) => (st ? k.status === st : k.status !== 'binned')).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).map(viewK), counts: { active: all.filter((k) => k.status === 'active').length, proposed: all.filter((k) => k.status === 'proposed').length, binned: all.filter((k) => k.status === 'binned').length }, knowledgeTokens: await knowledgeBudget(store, tid, SETTINGS_DOC) });
+                }
+                if (m === 'POST' && !seg[4]) {
+                    const b = await readJson(req);
+                    const scope = (['workspace', 'repo', 'product'].includes(b.scope) ? b.scope : '') as KScope;
+                    if (!scope) throw new BadRequest('choose where this file applies');
+                    let scopeId = tid;
+                    if (scope === 'repo') { const r = repos.find((x) => x.id === str(b.repoId, 100)); if (!r) throw new BadRequest('choose a repository'); scopeId = r.id; }
+                    if (scope === 'product') { const pr = prods.find((x) => x.id === str(b.productId, 100)); if (!pr) throw new BadRequest('choose a product'); scopeId = pr.id; }
+                    const att = /^att_[a-z0-9_]{6,40}$/.test(String(b.attachmentId || '')) ? await store.docGet<{ name: string; mimeType: string; dataBase64: string }>(tid, ATTACH_DOC, String(b.attachmentId)) : null;
+                    if (!att) throw new BadRequest('that file was not found — attach it again');
+                    try {
+                        const text = knowledgeText(att.name, att.mimeType, att.dataBase64);
+                        const k = await addKnowledge(store, tid, { scope, scopeId, name: att.name, mimeType: att.mimeType, text, by: me, byId: auth.user.id, active: canApproveK({ scope }), fromWorkItem: str(b.workItemId, 100) || undefined });
+                        await audit(tid, auth.user, k.status === 'active' ? 'knowledge.added' : 'knowledge.proposed', k.id, { name: k.name, scope });
+                        if (k.status === 'active') void embeddingsFor(tid).then((c) => fillKnowledgeVectors(store, tid, c)).catch(() => undefined);
+                        return send(res, 201, { file: viewK(k) });
+                    } catch (e) { if (e instanceof MemoryError) throw new BadRequest(e.message); throw e; }
+                }
+                if (m === 'POST' && seg[4] && seg[5]) {
+                    const verb = seg[5];
+                    const to = verb === 'approve' ? 'active' : verb === 'delete' ? 'binned' : verb === 'restore' ? 'restore' : null;
+                    if (!to) return send(res, 404, { error: 'unknown action for a knowledge file' });
+                    try {
+                        const k = await setKnowledgeStatus(store, tid, seg[4], to, me, (x) => (to === 'active' ? x.status === 'proposed' && canApproveK(x) : canManageK(x)));
+                        await audit(tid, auth.user, `knowledge.${verb}`, k.id, { name: k.name });
+                        if (k.status === 'active') void embeddingsFor(tid).then((c) => fillKnowledgeVectors(store, tid, c)).catch(() => undefined);
+                        return send(res, 200, { file: viewK(k) });
+                    } catch (e) { if (e instanceof MemoryForbidden) return send(res, 403, { error: 'only an owner, admin or approvals manager can do this (the person who proposed a file can withdraw it while it is still a proposal)' }); if (e instanceof MemoryError) return send(res, 404, { error: e.message }); throw e; }
+                }
+                return send(res, 404, { error: 'unknown knowledge route' });
+            }
 
             // ── standing rules ("correct it once — it holds across every run") ────────────────────────────
             if (sub === 'rules') {
                 if (m === 'GET') return send(res, 200, { rules: (await store.docList<Rule>(tid, RULES_DOC, { limit: 200 })).map((r) => r.data).filter((r) => r.enabled !== false) });
                 if (m === 'POST' && !seg[4]) {
+                    // A rule binds every run, so it is an owner/admin decision. Anyone else proposes a memory (Settings → Memory),
+                    // which an approver can promote to a rule.
+                    if (!canAdmin) return send(res, 403, { error: 'only an owner or admin can add a rule — propose it as a memory instead (Settings → Memory), and an admin can promote it' });
                     const b = await readJson(req);
                     const text = str(b.text, 600);
                     if (text.length < 5) throw new BadRequest('write the rule as one clear sentence');
@@ -1467,34 +1841,62 @@ export function createApp(opts: AppOptions): App {
                     if (gatesOnly()) return;
                     const sent = await readJson(req);
                     const b: any = canAdmin ? sent : { gateGroups: sent.gateGroups };   // an approvals manager changes who decides, nothing else
+                    const cleanedGroups = b.gateGroups && typeof b.gateGroups === 'object' ? await cleanGateGroups(tid, b.gateGroups) : undefined;
+                    // Computed from the governance AS STORED at the moment of writing (compare-and-swap), never from an earlier read:
+                    // a concurrent change by someone else is kept, not silently reverted.
+                    const build = (cur: Governance): Governance => {
                     const auto = Array.isArray(b.autoApproveStages) ? [...new Set<string>(b.autoApproveStages.map(String))].filter((x) => GATE_STAGES.includes(x)) : cur.autoApproveStages;
                     const adminGates = Array.isArray(b.adminOnlyGates) ? [...new Set<string>(b.adminOnlyGates.map(String))].filter((x) => GATE_KINDS.includes(x)) : cur.adminOnlyGates;
-                    let gateGroups = cur.gateGroups;
-                    if (b.gateGroups && typeof b.gateGroups === 'object') gateGroups = await cleanGateGroups(tid, b.gateGroups);
-                    const next: Governance = {
+                    const gateGroups = cleanedGroups ?? cur.gateGroups;
+                    return {
                         autoApproveStages: auto, adminOnlyGates: adminGates, gateGroups,
                         lifecyclePackage: typeof b.lifecyclePackage === 'string' && PACKAGES[b.lifecyclePackage] && !PACKAGES[b.lifecyclePackage].entry ? b.lifecyclePackage : cur.lifecyclePackage,
                         blockSelfApproval: typeof b.blockSelfApproval === 'boolean' ? b.blockSelfApproval : cur.blockSelfApproval,
                         approvalsRequired: b.approvalsRequired != null ? Math.min(3, Math.max(1, Number(b.approvalsRequired) || 1)) : cur.approvalsRequired,
                         autoFixCi: typeof b.autoFixCi === 'boolean' ? b.autoFixCi : cur.autoFixCi,
-                    };
-                    if (canAdmin) await store.docPut(tid, SETTINGS_DOC, 'governance', next);
-                    else await mergeSetting<Partial<Governance>>(tid, 'governance', (now) => ({ ...now, gateGroups }));
+                    }; };
+                    let next: Governance;
+                    if (canAdmin) { await mergeSetting<Partial<Governance>>(tid, 'governance', (now) => build({ ...cur, ...now } as Governance)); next = await governanceOf(tid); }
+                    else { await mergeSetting<Partial<Governance>>(tid, 'governance', (now) => ({ ...now, gateGroups: cleanedGroups ?? (now as Governance).gateGroups })); next = await governanceOf(tid); }
                     await audit(tid, auth.user, 'governance.updated', 'workspace', { ...next });
                     return send(res, 200, { governance: next });
                 }
             }
-            if (m === 'GET' && sub === 'audit') {
+            // The audit log: newest first, filtered on the server, paged with a cursor, exportable as CSV.
+            if (m === 'GET' && (sub === 'audit' || sub === 'audit.csv')) {
                 if (adminOnly()) return;
-                const rows = await store.docList<AuditEntry>(tid, AUDIT_DOC, { limit: Math.min(500, Math.max(1, Number(u.searchParams.get('limit')) || 200)) });
-                return send(res, 200, { entries: rows.map((r) => r.data) });
+                const q = str(u.searchParams.get('q') || '', 200).toLowerCase(), action = str(u.searchParams.get('action') || '', 60), actor = str(u.searchParams.get('actor') || '', 254).toLowerCase();
+                const from = u.searchParams.get('from') ? Date.parse(String(u.searchParams.get('from'))) : NaN, to = u.searchParams.get('to') ? Date.parse(String(u.searchParams.get('to'))) + 86400e3 : NaN;
+                const csv = sub === 'audit.csv', limit = csv ? 50_000 : Math.min(200, Math.max(1, Number(u.searchParams.get('limit')) || 50));
+                const keep = (e: AuditEntry) => (!action || e.action === action || e.action.startsWith(action + '.')) && (!actor || String(e.actor).toLowerCase().includes(actor))
+                    && (Number.isNaN(from) || Date.parse(e.at) >= from) && (Number.isNaN(to) || Date.parse(e.at) < to)
+                    && (!q || JSON.stringify([e.actor, e.action, e.target, e.detail]).toLowerCase().includes(q));
+                const out: Array<{ key: string; data: AuditEntry }> = []; let before = u.searchParams.get('cursor') || undefined, done = false;
+                for (let pass = 0; pass < (csv ? 100 : 20) && out.length < limit; pass++) {
+                    const rows = await store.docList<AuditEntry>(tid, AUDIT_DOC, { limit: 500, before });
+                    if (!rows.length) { done = true; break; }
+                    for (const r of rows) { if (Number.isFinite(from) && Date.parse(r.data.at) < from) { done = true; break; } if (keep(r.data)) { out.push(r); if (out.length >= limit) break; } }
+                    if (done) break;
+                    before = rows[rows.length - 1].key;
+                    if (rows.length < 500) { done = true; break; }
+                }
+                if (csv) {
+                    const cell = (v: unknown) => { const t = typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v); return /[",\n\r]/.test(t) || /^[=+\-@]/.test(t) ? `"${(/^[=+\-@]/.test(t) ? "'" : '') + t.replace(/"/g, '""')}"` : t; };   // no spreadsheet formulas
+                    const body = ['at,actor,role,action,target,detail', ...out.map((r) => [r.data.at, r.data.actor, r.data.role, r.data.action, r.data.target, r.data.detail].map(cell).join(','))].join('\r\n');
+                    await audit(tid, auth.user, 'audit.exported', 'audit', { name: `${out.length} entries` });
+                    return endCompressed(res, 200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="sliploop-audit-${new Date().toISOString().slice(0, 10)}.csv"`, 'Cache-Control': 'no-store' }, body);
+                }
+                const page = out.slice(0, limit);
+                return send(res, 200, { entries: page.map((r) => r.data), next: done ? null : page.length === limit ? page[page.length - 1].key : (before || null),   // scan window used up: carry on from where it stopped
+                    retentionDays: AUDIT_RETENTION_DAYS() });
             }
 
             // ── work items ─────────────────────────────────────────────────────────────────────────────
             // GET /work-items → the tenant's work items with their live status (stage, gate, path, cost)
-            if (m === 'GET' && sub === 'work-items' && !seg[4]) return send(res, 200, await workItemList(tid));
+            if (m === 'GET' && sub === 'work-items' && !seg[4]) { const g = (k: string) => u.searchParams.get(k) || undefined;
+                return send(res, 200, await workItemList(tid, { q: g('q'), status: g('status'), source: g('source'), has: g('has'), limit: Number(g('limit')) || undefined, offset: Number(g('offset')) || undefined })); }
             if (m === 'GET' && sub === 'work-items' && seg[4] && !seg[5]) {
-                const v = await workItemView(tid, { id: auth.user.id, role: claims.role }, seg[4]);
+                const v = await workItemView(tid, { id: auth.user.id, role: claims.role, email: auth.user.email } as any, seg[4]);
                 return v ? send(res, 200, v) : send(res, 404, { error: 'work item not found' });
             }
             // GET /work-items/:wid/events → the whole event trail across every step of the work item, with a
@@ -1547,12 +1949,49 @@ export function createApp(opts: AppOptions): App {
                 await audit(tid, auth.user, 'workitem.prd_edited', wid, { title: wi.title, criteria: acceptanceCriteria.length });
                 return send(res, 200, { ok: true, prd: next.prd });
             }
+            // Stop the step that is running · close the work item · reopen it.
+            if (m === 'POST' && sub === 'work-items' && seg[4] && ['stop', 'close', 'reopen', 'restart'].includes(seg[5] || '')) {
+                const wid = seg[4], verb = seg[5]!, wi = await ctx.getWorkItem(wid);
+                if (!wi) return send(res, 404, { error: 'work item not found' });
+                const sub0 = await submitterOf(tid, wi), mayControl = ['owner', 'admin', 'manager'].includes(claims.role) || sub0 === auth.user.id || sub0 === auth.user.email;
+                if (!mayControl) return send(res, 403, { error: 'only the person who started this work item, or a workspace owner, admin or approvals manager, can do that' });
+                const b = await readJson(req);
+                const running = (await ctx.listRuns()).filter((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'));
+                // A step that ended before the pipeline saved anything (stopped early, or lost to a restart) can only start over.
+                if (verb === 'restart') {
+                    if ((await store.docGet<WiMeta>(tid, META_DOC, wid))?.closed) return send(res, 409, { error: 'this work item is closed — reopen it first' });
+                    if (running.length) return send(res, 409, { error: 'a step is already running for this work item' });
+                    if (await store.docGet(tid, ENGINE_DOC, wid)) return send(res, 400, { error: 'this work item has saved progress — re-run or revise a stage instead of starting over' });
+                    await runStep(tid, wid);
+                    await audit(tid, auth.user, 'workitem.restarted', wid, { title: wi.title });
+                    return send(res, 202, { ok: true });
+                }
+                if (verb === 'reopen') {
+                    const meta = (await store.docGet<WiMeta>(tid, META_DOC, wid)) || { source: 'web' };
+                    if (!meta.closed) return send(res, 400, { error: 'this work item is not closed' });
+                    await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => { const now = cur || meta; return { ...now, closed: null }; });
+                    await audit(tid, auth.user, 'workitem.reopened', wid, { title: wi.title });
+                    return send(res, 200, { ok: true });
+                }
+                const reason = str(b.reason, 500).trim() || undefined;
+                if (verb === 'stop' && !running.length) return send(res, 400, { error: 'no step is running for this work item' });
+                const outcomes: string[] = [];
+                for (const r of running) outcomes.push(await stopRun(tid, r.id, `stopped by ${auth.user.email}${reason ? ` — ${reason}` : ''}`));
+                if (verb === 'stop' && outcomes.length && outcomes.every((o) => o === 'finished')) return send(res, 409, { error: 'this step had already finished its work — it is being saved; nothing was stopped' });
+                await store.docDelete(PLATFORM, QUEUED_DOC, `${tid}_${wid}`).catch(() => undefined);   // and it leaves the line
+                if (verb === 'close') {
+                    await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => { const now = cur || { source: 'web' }; return { ...now, closed: { by: auth.user.email, at: new Date().toISOString(), reason } }; });
+                    await audit(tid, auth.user, 'workitem.closed', wid, { title: wi.title, ...(reason ? { text: reason } : {}), stopped: running.length });
+                } else await audit(tid, auth.user, 'workitem.stopped', wid, { title: wi.title, stage: (await store.docGet<any>(tid, ENGINE_DOC, wid))?.status?.stage, ...(reason ? { text: reason } : {}) });
+                return send(res, 200, { ok: true, stopped: outcomes.filter((o) => o !== 'finished').length, pending: outcomes.filter((o) => o === 'requested').length });
+            }
             // POST /work-items/:wid/{gate|answer|message|revise|defer} → a human acts on the pipeline. Each
             // starts ONE more step in a fresh sandbox, which runs until the next gate / question / end.
             if (m === 'POST' && sub === 'work-items' && seg[4] && ['gate', 'answer', 'message', 'revise', 'defer', 'ci-fix', 'ci-followup'].includes(seg[5] || '')) {
                 const wid = seg[4]; let verb = seg[5]!;
                 const wi = await ctx.getWorkItem(wid);
                 if (!wi) return send(res, 404, { error: 'work item not found' });
+                if ((await store.docGet<WiMeta>(tid, META_DOC, wid))?.closed) return send(res, 409, { error: 'this work item is closed — reopen it to continue' });
                 const b = await readJson(req);
                 const engine = await store.docGet<any>(tid, ENGINE_DOC, wid);
                 if (!engine) throw new BadRequest('this work item has not produced any state yet');
@@ -1583,9 +2022,11 @@ export function createApp(opts: AppOptions): App {
                     const nw = await openWork(tid, auth.user, { repo, title: `Fix tests already failing on ${repo.defaultBranch} (${failing})`.slice(0, 120), rawRequest: raw, source: 'ci',
                         signal: { kind: 'ci_failure', title: `${failing} failing on ${repo.fullName}`, detail: `Found on pull request for "${wi!.title}"`, source: 'GitHub Actions', link: ci.failing[0]?.url || prUrl },
                         detail: { from: wid } });
-                    await store.docPut(tid, META_DOC, wid, { ...((await store.docGet<WiMeta>(tid, META_DOC, wid)) || meta), ciFollowup: nw.id });
+                    await docMutate<WiMeta>(store, tid, META_DOC, wid, (now) => ({ ...(now || meta), ciFollowup: nw.id }));
                     return send(res, 202, { workItemId: nw.id });
                 }
+                const fromCi = verb === 'ci-fix';
+                let ciProposal: (() => Promise<void>) | null = null;   // proposed only once the fix is actually allowed to start
                 if (verb === 'ci-fix') {
                     const repo = wi ? await ctx.getRepo(wi.repoId) : null;
                     const prUrl = String(summarize(engine, []).prUrl || '');
@@ -1595,6 +2036,15 @@ export function createApp(opts: AppOptions): App {
                     if (!ci || ci.state !== 'failing') throw new BadRequest(ci?.state === 'running' ? 'CI is still running on the pull request — wait for it to finish' : 'CI is not failing on the pull request');
                     const path = pathOf(engine), stage = path.includes('fix') && !path.includes('dev') ? 'fix' : 'dev';
                     b.stage = stage; b.text = await ciFailureBrief(tid, repo, prUrl, ci); verb = 'revise';
+                    // What CI caught once is worth checking for next time: proposed (never active until someone approves) for this
+                    // repository's build stage, so later work items run that check before they open a pull request.
+                    ciProposal = async () => {
+                        const facts = (await ciFailureFacts(tid, repo, ci)).filter(Boolean);
+                        const names = ci.failing.map((f) => f.name).slice(0, 3).join(', ');
+                        const fact = String(facts.find((x) => !/^(CI|The )/.test(x)) || facts[0] || '').replace(/\s+/g, ' ').slice(0, 160);
+                        await createMemory(store, tid, { level: 'stage', scopeId: repo.id, stage, kind: 'lesson', text: `CI check "${names}" failed on a pull request here${fact ? ` (${fact})` : ''} — run it locally before opening the PR.`, source: { type: 'ci', workItemId: wid }, by: auth.user.email, byId: auth.user.id, active: false, redact: true })
+                            .then((r) => { if (!r.duplicate) return audit(tid, auth.user, 'memory.proposed', r.memory.id, { name: r.memory.text.slice(0, 120), level: 'stage', from: 'ci' }); });
+                    };
                 }
                 if ((verb === 'message' || verb === 'revise') && st === 'awaiting_gate' && engine.gate) {
                     // A message re-runs the stage and reopens its gate (wiping approvals already given); a revise can resume
@@ -1604,7 +2054,9 @@ export function createApp(opts: AppOptions): App {
                 }
                 if (verb === 'gate') {
                     publicBase(req);
+                    const gStage = String(engine.status?.stage || '');
                     const r = await gateDecision(tid, auth.user, wid, b.decision, b.note);
+                    if (r.status < 300 && b.decision === 'reject') await learnFromFeedback(tid, auth.user, wi!, gStage, str(b.note, 2000), 'gate');
                     return send(res, r.status, r.body);
                 } else if (verb === 'answer') {
                     if (st !== 'awaiting_input') throw new BadRequest('the pipeline is not waiting for an answer');
@@ -1639,7 +2091,11 @@ export function createApp(opts: AppOptions): App {
                 const cap = Number((cfgRow as any).maxConcurrentRuns) || 2;
                 if (all.filter((r) => r.state === 'running' || r.state === 'queued').length >= cap) return send(res, 409, { error: `this workspace is already running ${cap} pipeline step(s) — wait for one to finish` });
                 await audit(tid, auth.user, `workitem.${verb}`, wid, { title: wi.title, ...detail });
-                publicBase(req); await runStep(tid, wid, action);
+                // Remembered BEFORE the step starts, so the step it triggers is already given the note.
+                if (action.type === 'revise' && !fromCi && st === 'awaiting_gate') await learnFromFeedback(tid, auth.user, wi!, action.stage, action.text, 'revise');
+                if (action.type === 'message' && st === 'awaiting_gate') await learnFromFeedback(tid, auth.user, wi!, String(engine.status?.stage || ''), action.text, 'message');
+                publicBase(req); const startedNow = await runStep(tid, wid, action);
+                if (ciProposal && startedNow) await (ciProposal as () => Promise<void>)().catch(() => undefined);   // only when the fix really started; a nicety, never fails it
                 return send(res, 202, { ok: true, action: action.type });
             }
             // POST /work-items → create + dispatch ASYNC; return 202 + workItemId
@@ -1650,6 +2106,7 @@ export function createApp(opts: AppOptions): App {
                 if (rawRequest.length < 10) throw new BadRequest('describe the change in a sentence or two');
                 const repo = await ctx.getRepo(str(b.repoId, 100));
                 if (!repo) throw new BadRequest('connect a repository first');
+                if (await ctx.isRepoRemoved(repo.id)) throw new BadRequest(`${repo.fullName} was removed from this workspace — connect it again in Settings → Repositories first`);
                 publicBase(req);
                 // "Start anywhere": this item brings its own PRD/design, or its own code on a branch.
                 const pkgId = str(b.lifecyclePackage, 40), pkg = pkgId ? PACKAGES[pkgId] : undefined;
@@ -1711,7 +2168,7 @@ export function createApp(opts: AppOptions): App {
     // ── governance, audit, work-item summaries ──────────────────────────────────────────────────────────
     // ── one way in for every work item, whatever surface it came from ─────────────────────────────────
     type Actor = Pick<User, 'id' | 'email' | 'role'> | { id: string; email: string; role: string };
-    interface WiMeta { source: string; signal?: Record<string, unknown> | null; product?: Record<string, unknown> | null; attachments?: Array<{ id: string; name: string; mimeType: string; size: number }>; workflow?: Record<string, unknown>; gateGroups?: Record<string, string[]>; ciFollowup?: string; startBranch?: string; guidance?: string; submittedBy?: string }
+    interface WiMeta { source: string; signal?: Record<string, unknown> | null; product?: Record<string, unknown> | null; attachments?: Array<{ id: string; name: string; mimeType: string; size: number }>; workflow?: Record<string, unknown>; gateGroups?: Record<string, string[]>; ciFollowup?: string; lastActionBy?: string; lastActionAt?: string; closed?: { by: string; at: string; reason?: string } | null; startBranch?: string; guidance?: string; submittedBy?: string }
     async function attachRefs(tid: string, ids: unknown): Promise<NonNullable<WiMeta['attachments']>> {
         const out: NonNullable<WiMeta['attachments']> = [];
         for (const id of (Array.isArray(ids) ? ids : []).slice(0, 8)) {
@@ -1723,10 +2180,10 @@ export function createApp(opts: AppOptions): App {
     async function addAttachments(tid: string, wid: string, ids: unknown): Promise<void> {
         const add = await attachRefs(tid, ids);
         if (!add.length) return;
-        await artifactTurn(`${tid}/meta/${wid}`, async () => {
-            const meta = (await store.docGet<WiMeta>(tid, META_DOC, wid)) || { source: 'web' };
+        await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => {
+            const meta = cur || { source: 'web' };
             const have = meta.attachments || [];
-            await store.docPut(tid, META_DOC, wid, { ...meta, attachments: [...have, ...add.filter((a) => !have.some((h) => h.id === a.id))].slice(-8) });
+            return { ...meta, attachments: [...have, ...add.filter((a) => !have.some((h) => h.id === a.id))].slice(-8) };
         });
     }
     async function openWork(tid: string, actor: Actor, o: { repo: { id: string }; title?: string; rawRequest: string; source: string; signal?: WiMeta['signal']; product?: WiMeta['product']; attachmentIds?: unknown; workflow?: Record<string, unknown>; startBranch?: string; guidance?: string; submittedBy?: string; detail?: Record<string, unknown> }) {
@@ -1746,11 +2203,12 @@ export function createApp(opts: AppOptions): App {
     /** Run one step of a work item in the background. The returned promise resolves as soon as the step EXISTS
      *  (its run row is written) or has definitely not started — so a caller that answers the browser after
      *  awaiting it never leaves the console looking at the state from before the action. */
-    function runStep(tid: string, wid: string, action?: RunAction): Promise<void> {
-        let settle!: () => void; const exists = new Promise<void>((r) => { settle = r; });
+    /** Resolves once the step has started — or has failed/queued — and says whether it really started. */
+    function runStep(tid: string, wid: string, action?: RunAction): Promise<boolean> {
+        let settle!: () => void, started = false; const exists = new Promise<void>((r) => { settle = r; });
         const qKey = `${tid}_${wid}`;
         const onRun = (made: boolean) => { if (!made) return;   // not started: the failure path below answers, after it has recorded why
-            settle(); void store.docDelete(PLATFORM, QUEUED_DOC, qKey).catch(() => undefined); };   // it is running: it has left the line
+            started = true; settle(); void store.docDelete(PLATFORM, QUEUED_DOC, qKey).catch(() => undefined); };   // it is running: it has left the line
         dispatchRun(deps, ctxFor(tid), wid, action, onRun).then(async () => { await notifyStopped(tid, wid); await startQueued(tid); }).catch(async (e) => {
             const msg = String(e?.message || e), ctx = ctxFor(tid);
             try {
@@ -1773,13 +2231,14 @@ export function createApp(opts: AppOptions): App {
             console.error(`[run] ${wid} ${action?.type || 'start'} failed:`, msg);
             settle(); void startQueued(tid);
         });
-        return Promise.race([exists, new Promise<void>((r) => setTimeout(r, 5000).unref())]);
+        return Promise.race([exists, new Promise<void>((r) => setTimeout(r, 5000).unref())]).then(() => started);
     }
     /** Start the work item that has waited longest behind the concurrency cap — if the workspace has a free slot.
      *  Called when a step finishes, when something is queued, and from the minute ticker (so a restart, or a step
      *  that ended on an error path, cannot strand the queue). One at a time per workspace. */
     const draining = new Set<string>();
     async function startQueued(tid: string): Promise<void> {
+        if (shuttingDown) return;   // the new process will
         if (draining.has(tid)) return;
         draining.add(tid);
         try {
@@ -1800,6 +2259,7 @@ export function createApp(opts: AppOptions): App {
         finally { draining.delete(tid); }
     }
     async function sweepQueued(): Promise<void> {
+        if (shuttingDown) return;
         const tids = new Set((await store.docList<{ tenantId: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).map((x) => x.data.tenantId));
         for (const tid of tids) await startQueued(tid);
     }
@@ -1848,6 +2308,7 @@ export function createApp(opts: AppOptions): App {
         if (String(engine.status?.state || '') !== 'awaiting_gate' || !engine.gate) return { status: 400, body: { error: 'there is no open gate on this work item' } };
         const decision = decisionRaw === 'approve' ? 'approve' : decisionRaw === 'reject' ? 'reject' : null;
         if (!decision) return { status: 400, body: { error: 'decision must be "approve" or "reject"' } };
+        if ((await store.docGet<WiMeta>(tid, META_DOC, wid))?.closed) return { status: 409, body: { error: 'this work item is closed — reopen it to continue' } };
         const gov = await governanceOf(tid), kind = String(engine.gate.kind), by = actor.email, note = str(noteRaw, 2000) || undefined;
         const rule = await gateRule(tid, actor, kind, gov, { wid, repoId: wi.repoId });
         if (!rule.allowed) return { status: 403, body: { error: `this gate is decided by ${rule.who}` } };
@@ -1985,6 +2446,7 @@ export function createApp(opts: AppOptions): App {
         await store.docPut(PLATFORM, SCHEDULES_DOC, key, claimed);
         const repo = await ctxFor(sc.tenantId).getRepo(sc.repoId);
         if (!repo) return null;
+        if (await ctxFor(sc.tenantId).isRepoRemoved(repo.id)) { await store.docPut(PLATFORM, SCHEDULES_DOC, key, { ...claimed, enabled: false }); return null; }   // its repository was removed: pause, never open doomed work
         const wi = await openWork(sc.tenantId, { id: 'schedule', email: 'schedule', role: 'automation' }, { repo, rawRequest: sc.intent, source: 'schedule', detail: { schedule: sc.id }, submittedBy: sc.createdBy });
         if (await store.docGet(PLATFORM, SCHEDULES_DOC, key)) await store.docPut(PLATFORM, SCHEDULES_DOC, key, { ...claimed, lastWorkItemId: wi.id });   // unless it was removed meanwhile
         return wi;
@@ -2010,7 +2472,7 @@ export function createApp(opts: AppOptions): App {
     /** Several settings live in ONE document each (profile, groups, per-repository approvers…). Changes to a document
      *  take turns and start from what is stored at that moment, so two people saving at once both land. */
     async function mergeSetting<T extends object>(tid: string, key: string, fn: (cur: T) => T | Promise<T>): Promise<T> {
-        return artifactTurn(`${tid}/setting/${key}`, async () => { const next = await fn(((await store.docGet<T>(tid, SETTINGS_DOC, key)) || {}) as T); await store.docPut(tid, SETTINGS_DOC, key, next); return next; });
+        return (await docMutate<T>(store, tid, SETTINGS_DOC, key, async (cur) => fn((cur || {}) as T)))!;   // safe across servers (compare-and-swap)
     }
     const artifactTurns = new Map<string, Promise<unknown>>();
     function artifactTurn<T>(tid: string, fn: () => Promise<T>): Promise<T> {
@@ -2035,7 +2497,11 @@ export function createApp(opts: AppOptions): App {
             }
             if (removed < oldest.length || !oldest.length) break;   // stopped at a file worth keeping, or nothing left
         }
-        } finally { if (changed) await store.docPut(tid, SETTINGS_DOC, 'artifact_bytes', { bytes: total }); }   // what was removed is counted even if a later delete failed
+        } finally {
+            // Recount from the index of what is actually stored. Exact whatever other servers pruned or uploaded meanwhile
+            // (a subtraction would double-count a file two servers both removed); any later drift is corrected next time.
+            if (changed) { const sum = (await docListAll<{ size: number }>(store, tid, ARTIFACT_IDX_DOC).catch(() => null)); if (sum) await docMutate<{ bytes: number }>(store, tid, SETTINGS_DOC, 'artifact_bytes', () => ({ bytes: sum.reduce((n, d) => n + (Number(d.data?.size) || 0), 0) })).catch(() => undefined); }
+        }   // what was removed is counted even if a later delete failed
     }
 
     // ── metric sources: pull a number from the customer's monitoring ───────────────────────────────────
@@ -2071,17 +2537,61 @@ export function createApp(opts: AppOptions): App {
     }
 
     // ── the reads behind the work-item pages (API and first page load share them) ──────────────────────
-    async function workItemList(tid: string) {
+    /** The work-item listing behind Tasks, the Run console, PRD studio and Auto-fix — searched, filtered and paged on the
+     *  server. Filters: q (title or request text), status (a group: waiting | progress | done | failed | closed, or a
+     *  raw status), source (web | ci | ticket | schedule | …), has=prd. Counts per status group come with every page. */
+    type WiFilter = { q?: string; status?: string; source?: string; has?: string; limit?: number; offset?: number };
+    const STATUS_GROUPS: Record<string, string[]> = { waiting: ['awaiting_gate', 'awaiting_input'], progress: ['running', 'queued', 'paused'], done: ['done'], failed: ['failed'], closed: ['closed'] };
+    async function workItemList(tid: string, f: WiFilter = {}) {
         const ctx = ctxFor(tid);
-        const { items } = await ctx.listWorkItems({ limit: 100 });
+        const limit = Math.min(100, Math.max(1, Number(f.limit) || 100)), offset = Math.max(0, Number(f.offset) || 0);
+        // Newest first, from the database: every work item up to the newest 5,000 is listed, searched and counted.
+        const q = String(f.q || '').trim().toLowerCase().slice(0, 200);
+        const every = await listRows(tid);
+        const all = q ? every.filter((wi) => `${wi.title}\n${wi.rawRequest}\n${wi.id}`.toLowerCase().includes(q)) : every;
+        const bySourceHas = all.filter((w) => (!f.source || f.source.split(',').includes(w.source)) && (f.has !== 'prd' || !!w.prd));
+        const counts: Record<string, number> = { all: bySourceHas.length };
+        for (const [g, sts] of Object.entries(STATUS_GROUPS)) counts[g] = bySourceHas.filter((w) => sts.includes(w.status)).length;
+        const want = f.status ? f.status.split(',').flatMap((x) => STATUS_GROUPS[x] || [x]) : null;
+        const matched = want ? bySourceHas.filter((w) => want.includes(w.status)) : bySourceHas;
+        // The page carries a short excerpt of each request; the full text stays server-side (search uses it).
+        return { items: matched.slice(offset, offset + limit).map((w) => ({ ...w, rawRequest: String(w.rawRequest || '').slice(0, 600) })), total: matched.length, offset, limit, counts };
+    }
+    /** Every work item of a workspace with its status, for listing. Built with at most 8 database reads in flight (the
+     *  production pool has 4 connections — thousands of reads at once would starve every other request), shared by
+     *  overlapping callers, and reused for 3 seconds (the Tasks page polls every 4). */
+    const listCache = new Map<string, { at: number; done: boolean; rows: Promise<any[]> }>();
+    const LIST_TTL = 3000;
+    function listRows(tid: string): Promise<any[]> {
+        const hit = listCache.get(tid);
+        // A build still running is always shared (never a second, overlapping build); a finished one is reused for 3 s
+        // counted from when it FINISHED, so a slow build is not immediately followed by another.
+        if (hit && (!hit.done || Date.now() - hit.at < LIST_TTL)) return hit.rows;
+        const entry = { at: Date.now(), done: false, rows: buildListRows(tid) };
+        listCache.set(tid, entry);
+        entry.rows.then(() => {
+            entry.done = true; entry.at = Date.now();
+            setTimeout(() => { if (listCache.get(tid) === entry) listCache.delete(tid); }, LIST_TTL + 50).unref();   // expired lists leave memory
+        }, () => { if (listCache.get(tid) === entry) listCache.delete(tid); });   // a failed build is never reused
+        return entry.rows;
+    }
+    async function mapLimit<T, R>(xs: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+        const out: R[] = new Array(xs.length); let i = 0;
+        await Promise.all(Array.from({ length: Math.min(n, xs.length) }, async () => { while (i < xs.length) { const k = i++; out[k] = await fn(xs[k]); } }));
+        return out;
+    }
+    async function buildListRows(tid: string): Promise<any[]> {
+        const ctx = ctxFor(tid);
+        const { items } = await ctx.listWorkItems({ limit: 5000 });
         const runs = await ctx.listRuns();
-        const out = await Promise.all(items.map(async (wi) => {
+        return mapLimit(items, 8, async (wi) => {
             const mine = runs.filter((r) => r.workItemId === wi.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
             const engine = await store.docGet<any>(tid, ENGINE_DOC, wi.id);
             const meta = await store.docGet<WiMeta>(tid, META_DOC, wi.id);
-            return { ...wi, run: mine[0] || null, ...summarize(engine, mine), source: meta?.source || 'web', signal: meta?.signal || null, product: meta?.product || null, prd: engine?.prd ? { criteria: (engine.prd.acceptanceCriteria || []).length, editedBy: engine.prd.editedBy || null } : null };
-        }));
-        return { items: out };
+            const sum = summarize(engine, mine); if (meta?.closed && sum.status !== 'running') sum.status = 'closed';
+            return { ...wi, run: mine[0] || null, ...sum, closed: meta?.closed || null, source: meta?.source || 'web', signal: meta?.signal || null, product: meta?.product || null, prd: engine?.prd ? { criteria: (engine.prd.acceptanceCriteria || []).length, editedBy: engine.prd.editedBy || null, approvedBy: engine.prd.approvedBy || null } : null,
+                updatedAt: meta?.lastActionAt && (!mine[0] || meta.lastActionAt > mine[0].updatedAt) ? meta.lastActionAt : (mine[0]?.updatedAt || wi.createdAt), updatedBy: meta?.lastActionBy || null, createdByName: await nameOf(tid, wi.createdBy) };
+        });
     }
     async function workItemView(tid: string, actor: { id: string; role: string }, wid: string) {
         const ctx = ctxFor(tid);
@@ -2092,14 +2602,24 @@ export function createApp(opts: AppOptions): App {
         const repo = await ctx.getRepo(wi.repoId);
         const gov = await governanceOf(tid);
         const sum = summarize(engine, [...mine].reverse());
-        const rule = engine?.gate ? await gateRule(tid, actor, String(engine.gate.kind), gov, { wid: wi.id, repoId: wi.repoId }) : null;
+        const meta0 = await store.docGet<WiMeta>(tid, META_DOC, wi.id);
+        if (meta0?.closed && sum.status !== 'running') sum.status = 'closed';
+        const rule = engine?.gate && !meta0?.closed ? await gateRule(tid, actor, String(engine.gate.kind), gov, { wid: wi.id, repoId: wi.repoId }) : null;
+        const submitter = await submitterOf(tid, wi);
         return {
-            workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch } : null,
+            workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch, removed: await ctx.isRepoRemoved(repo.id) } : null,
             engine: engine || null, runs: mine, ...sum, meta: (await store.docGet<WiMeta>(tid, META_DOC, wi.id)) || { source: 'web' },
             canDecide: !!rule?.allowed, whoDecides: rule?.who || null, whoDecidesFrom: rule?.from || null,
+            // Stopping a step, closing or reopening the item: its submitter, or someone who runs the workspace.
+            canControl: ['owner', 'admin', 'manager'].includes(actor.role) || submitter === actor.id || submitter === (actor as any).email, closed: meta0?.closed || null,
+            // Who and when: created, last acted on (any action, decision, stop/close), and each step's requester (runs[].by).
+            createdByName: await nameOf(tid, wi.createdBy), updatedBy: meta0?.lastActionBy || null,
+            updatedAt: [meta0?.lastActionAt, mine[mine.length - 1]?.updatedAt, wi.createdAt].filter(Boolean).sort().pop(),
             ci: repo && sum.prUrl ? await ciOf(tid, wi.id, repo, String(sum.prUrl)) : null,
             approvals: engine?.gate && gov.approvalsRequired > 1 && rule?.restricted
                 ? { need: gov.approvalsRequired, have: (await store.docGet<{ approvers: string[] }>(tid, APPROVALS_DOC, approvalKey(wi.id, engine.gate)))?.approvers || [] } : null,
+            memoryUsed: await memoryUsedBy(tid, wi.id, actor as { id: string; role: string; email?: string }),
+            knowledgeUsed: await store.docGet<{ files: string[]; tokens: number; at: string }>(tid, KNOWLEDGE_USED_DOC, wi.id),
         };
     }
     async function workItemEvents(tid: string, wid: string, after: number) {
@@ -2149,28 +2669,72 @@ export function createApp(opts: AppOptions): App {
     }
 
     // ── invitations ────────────────────────────────────────────────────────────────────────────────────
-    interface Invite { tenantId: string; email: string; role: 'admin' | 'manager' | 'member'; invitedBy: string; createdAt: string; expiresAt: string; usedAt?: string; revokedAt?: string }
+    interface Invite { tenantId: string; email: string; role: 'admin' | 'manager' | 'member'; invitedBy: string; createdAt: string; expiresAt: string; usedAt?: string; revokedAt?: string; emailed?: boolean }
     const inviteLive = (i: Invite | null | undefined): i is Invite => !!i && !i.usedAt && !i.revokedAt && Date.parse(i.expiresAt) > Date.now();
     async function liveInvite(token: string): Promise<Invite | null> {
         if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return null;
         const i = await store.docGet<Invite>(PLATFORM, INVITES_DOC, sha256(token));
         return inviteLive(i) ? i : null;
     }
-    async function invitesOf(tid: string) { return (await store.docList<Invite>(PLATFORM, INVITES_DOC, { limit: 1000 })).filter((x) => x.data.tenantId === tid && inviteLive(x.data)); }
+    // Invitations live under their token hash (the link's lookup), with two small indexes — by workspace and by address —
+    // so finding them never depends on scanning every invitation ever made. Expired ones are removed when met.
+    const INVITE_BY_TENANT = 'invite_t', INVITE_BY_EMAIL = 'invite_e';
+    const emailTid = (e: string) => `_inv_${sha256(e.toLowerCase()).slice(0, 40)}`;
+    async function putInvite(key: string, inv: Invite): Promise<void> {
+        await store.docPut(PLATFORM, INVITES_DOC, key, inv);
+        await store.docPut(inv.tenantId, INVITE_BY_TENANT, key, { at: inv.createdAt });
+        await store.docPut(emailTid(inv.email), INVITE_BY_EMAIL, key, { at: inv.createdAt });
+    }
+    async function dropInvite(key: string, inv?: Invite | null): Promise<void> {
+        const i = inv || await store.docGet<Invite>(PLATFORM, INVITES_DOC, key);
+        await store.docDelete(PLATFORM, INVITES_DOC, key).catch(() => undefined);
+        if (i) { await store.docDelete(i.tenantId, INVITE_BY_TENANT, key).catch(() => undefined); await store.docDelete(emailTid(i.email), INVITE_BY_EMAIL, key).catch(() => undefined); }
+    }
+    async function invitesBy(scopeTid: string, kind: string): Promise<Array<{ key: string; data: Invite }>> {
+        const out: Array<{ key: string; data: Invite }> = [];
+        for (const ix of await store.docList(scopeTid, kind, { limit: 1000 })) {
+            const i = await store.docGet<Invite>(PLATFORM, INVITES_DOC, ix.key);
+            if (!i) { await store.docDelete(scopeTid, kind, ix.key).catch(() => undefined); continue; }
+            if (!inviteLive(i)) { await dropInvite(ix.key, i); continue; }
+            out.push({ key: ix.key, data: i });
+        }
+        return out;
+    }
+    /** Invitations made before the indexes existed: picked up once and indexed (and expired ones removed). */
+    // One shared pass per process: every caller waits for the SAME pass, and it only counts as done once it succeeded.
+    let legacyInvites: Promise<void> | null = null;
+    function indexLegacyInvites(): Promise<void> {
+        legacyInvites ??= (async () => {
+            for (const x of await store.docList<Invite>(PLATFORM, INVITES_DOC, { limit: 1000 })) {   // a failed listing throws → retried next time
+                if (!x.data?.tenantId) continue;
+                if (!inviteLive(x.data)) { await dropInvite(x.key, x.data); continue; }
+                await store.docPut(x.data.tenantId, INVITE_BY_TENANT, x.key, { at: x.data.createdAt });
+                await store.docPut(emailTid(x.data.email), INVITE_BY_EMAIL, x.key, { at: x.data.createdAt });
+            }
+        })().catch((e) => { legacyInvites = null; throw e; });
+        return legacyInvites;
+    }
+    async function invitesOf(tid: string) { await indexLegacyInvites(); return (await invitesBy(tid, INVITE_BY_TENANT)).filter((x) => x.data.tenantId === tid); }
+    async function invitesFor(email: string) { await indexLegacyInvites(); const e = email.toLowerCase(); return (await invitesBy(emailTid(e), INVITE_BY_EMAIL)).filter((x) => x.data.email === e); }
     /** Someone just proved (through Google/GitHub) that they own this email: is a workspace waiting for them? */
     async function pendingInviteFor(email: string): Promise<{ tenantId: string; role: 'admin' | 'manager' | 'member'; key: string } | null> {
         const e = (email || '').toLowerCase();
-        const existing = await store.getUserByEmail(e);
-        const hit = (await store.docList<Invite>(PLATFORM, INVITES_DOC, { limit: 1000 })).find((x) => x.data.email === e && inviteLive(x.data));
+        const rows = await store.listUsersByEmail(e);
+        const hit = (await invitesFor(e))[0];
         if (!hit) return null;
-        if (existing && !(existing.disabled && existing.tenantId === hit.data.tenantId)) return null;   // they already have an account: the invitation stays unused
+        // Someone who already belongs to a workspace is not moved into another just by signing in: the invitation waits
+        // in their workspace switcher for them to accept. (Someone with no workspace at all joins by it, as before.)
+        if (rows.some((u) => !u.disabled)) return null;
         return { tenantId: hit.data.tenantId, role: hit.data.role, key: hit.key };
     }
     /** Complete a provider sign-in: join by invitation if one is waiting, and record what the proof changed. */
-    async function ssoComplete(profile: { email: string; name?: string; provider: 'google' | 'github'; firstName?: string; lastName?: string }) {
+    async function ssoComplete(profile: { email: string; name?: string; provider: 'google' | 'github'; firstName?: string; lastName?: string; avatarUrl?: string }) {
         const inv = await pendingInviteFor(profile.email);
         const r = await ssoSignIn(store, profile, inv);
-        userCache.delete(r.user.id);   // its sessions/password may just have been reset
+        userCache.delete(r.user.id);
+        await rememberWorkspace(store, r.user.email, r.user.tenantId).catch(() => undefined);   // its sessions/password may just have been reset
+        // The provider's photo, kept current (people change it there).
+        if (profile.avatarUrl && profile.avatarUrl !== r.user.avatarUrl) { try { for (const u of await syncIdentity(store, r.user.email, { avatarUrl: profile.avatarUrl })) { userCache.delete(u.id); if (u.id === r.user.id) r.user = u; } } catch { /* a photo is a nicety */ } }
         // Take the person's name from the provider — once. Whatever they have saved themselves is never overwritten.
         if (profile.firstName) {
             try {
@@ -2180,16 +2744,18 @@ export function createApp(opts: AppOptions): App {
                     wrote = true; return { ...cur, names: { ...(cur.names || {}), [r.user.id]: { first: profile.firstName!, last: profile.lastName || '', from: profile.provider } } };
                 });
                 if (wrote) {
-                    if (!r.user.name) { await store.updateUser(tidOf, r.user.id, { name: `${profile.firstName} ${profile.lastName || ''}`.trim() }); userCache.delete(r.user.id); }
+                    if (!r.user.name) { for (const u of await syncIdentity(store, r.user.email, { name: `${profile.firstName} ${profile.lastName || ''}`.trim() })) userCache.delete(u.id); }
                 }
             } catch { /* a name is a convenience: never fail a sign-in over it */ }
         }
-        if (inv && r.user.tenantId === inv.tenantId) await store.docDelete(PLATFORM, INVITES_DOC, inv.key).catch(() => undefined);
+        if (inv && r.user.tenantId === inv.tenantId) await dropInvite(inv.key).catch(() => undefined);
         if (r.firstProof) {
             // This address was registered with a password by someone who never proved they owned it. If that was not
             // the person who has just proved it, everything set up in the workspace before now is suspect: say so.
-            await store.docPut(r.user.tenantId, SETTINGS_DOC, 'security_notice', { at: new Date().toISOString(), kind: 'first_proof', email: r.user.email });
-            await audit(r.user.tenantId, r.user, 'account.email_proven', r.user.id, { name: `${profile.provider} — earlier password and sessions were ended` });
+            for (const u of (await store.listUsersByEmail(r.user.email)).filter((x) => !x.disabled)) {   // every workspace this person is in
+                await store.docPut(u.tenantId, SETTINGS_DOC, 'security_notice', { at: new Date().toISOString(), kind: 'first_proof', via: profile.provider, email: r.user.email });
+                await audit(u.tenantId, u, 'account.email_proven', u.id, { name: `${profile.provider} — earlier password and sessions were ended` });
+            }
         }
         return r;
     }
@@ -2293,7 +2859,7 @@ export function createApp(opts: AppOptions): App {
             const fmt = (v: number) => `${v}${mt.unit}`;
             proposals.push({ id: `metric:${mt.name}`, basis: `${mt.value}/${mt.target}`, kind: 'metric', title: `Bring ${mt.label} back to target`,
                 why: `${mt.label} is ${fmt(mt.value)}; the target is ${mt.goodWhen === 'below' ? 'at most' : 'at least'} ${fmt(mt.target!)}.`,
-                evidence: `Last ${Math.min(mt.points.length, 10)} readings: ${mt.points.slice(-10).map((x) => x.value).join(', ')}${mt.unit ? ` (${mt.unit})` : ''}.`,
+                evidence: `${Math.min(mt.points.length, 10) === 1 ? 'Last reading' : `Last ${Math.min(mt.points.length, 10)} readings`}: ${mt.points.slice(-10).map((x) => x.value).join(', ')}${mt.unit ? ` (${mt.unit})` : ''}.`,
                 request: [`The product metric "${mt.label}" (${mt.name}) is off target: it is ${fmt(mt.value)} and should be ${mt.goodWhen === 'below' ? 'at most' : 'at least'} ${fmt(mt.target!)}.`, mt.feature ? `It belongs to the feature: ${mt.feature}.` : '', `Recent readings, oldest first: ${mt.points.slice(-10).map((x) => x.value).join(', ')}.`, '',
                     'Find the most likely cause in the code path that produces this number, and propose the smallest change expected to move it. State the hypothesis and how we will know it worked in the PRD.'].filter((x) => x !== '').join('\n') });
         }
@@ -2329,6 +2895,10 @@ export function createApp(opts: AppOptions): App {
         /** Gate kind → the approver groups (ids) that decide it. A gate listed here is decided by those people, whatever their role. */
         gateGroups: Record<string, string[]> }
     interface Group { id: string; name: string; members: string[] }
+    /** A product: a named set of repositories (one product can span a web app, an API and a mobile app). Product memories
+     *  reach every work item on any of its repositories. */
+    interface Product { id: string; name: string; description?: string; repoIds: string[]; createdBy: string; createdAt: string; updatedBy?: string; updatedAt?: string }
+    const productsOf = async (tid: string): Promise<Product[]> => ((await store.docGet<{ products: Product[] }>(tid, SETTINGS_DOC, 'products'))?.products || []).filter((p) => p && typeof p.id === 'string' && Array.isArray(p.repoIds));
     const groupsOf = async (tid: string): Promise<Group[]> => ((await store.docGet<{ groups: Group[] }>(tid, SETTINGS_DOC, 'groups'))?.groups || []).filter((g) => g && typeof g.id === 'string' && Array.isArray(g.members));
     /** Who decides this gate, and may this person? The one rule, used by the web, chat, the PRD editor and the work-item view.
      *  Groups assigned → members of those groups (and owners, so a workspace can never lock itself out).
@@ -2447,9 +3017,11 @@ export function createApp(opts: AppOptions): App {
     }
 
     async function openCiFix(installationGhId: number, fullName: string, run: any): Promise<void> {
-        const inst = await store.getInstallationByGh(installationGhId);
-        if (!inst) return;
-        const tid = inst.tenantId;
+        // One GitHub installation can be connected by several workspaces: each that connected this repository and
+        // switched Auto-fix on gets its fix.
+        for (const inst of await store.listInstallationsByGh(installationGhId)) await openCiFixFor(inst.tenantId, fullName, run).catch((e) => console.error('[ci-fix] failed for a workspace:', e?.message || e));
+    }
+    async function openCiFixFor(tid: string, fullName: string, run: any): Promise<void> {
         if (!(await governanceOf(tid)).autoFixCi) return;
         const ctx = ctxFor(tid);
         const repo = (await ctx.listRepos()).find((r) => r.fullName.toLowerCase() === fullName.toLowerCase());
@@ -2462,28 +3034,353 @@ export function createApp(opts: AppOptions): App {
         await openWork(tid, { id: 'ci', email: 'github-ci', role: 'automation' }, { repo, title, rawRequest, source: 'ci', detail: { run: run.html_url },
             signal: { kind: 'ci_failure', title: `${run.name} failed on ${run.head_branch}`, detail: `Commit ${String(run.head_sha || '').slice(0, 12)} · run #${run.run_number ?? run.id}`, source: 'GitHub Actions', link: String(run.html_url || '') || undefined } });
     }
+    /** Apply a paid order — the one place money becomes credits or a plan. Called by the checkout callback, the webhook and
+     *  the reconciliation sweep; all three only name an order. What was paid is read from Razorpay's API every time, and
+     *  must be a CAPTURED payment of exactly the order's amount in INR on exactly this order. Idempotent across instances:
+     *  each payment is claimed once (atomic docCreate) before anything is granted, and the claim is released if granting fails. */
+    async function settleOrder(tid: string, orderId: string, actor: User | null, via: string): Promise<{ state: 'paid' | 'pending' | 'mismatch' | 'unknown'; already?: boolean; plan?: string; until?: string }> {
+        // Serialised per WORKSPACE (not per order): two plan payments settling together must each extend the plan.
+        const lockKey = `pay/${tid}`, prev = verifying.get(lockKey) || Promise.resolve();
+        let release!: () => void; const held = new Promise<void>((r) => { release = r; }); const mineLock = prev.then(() => held); verifying.set(lockKey, mineLock);
+        await prev.catch(() => undefined);
+        try {
+            const rec = await store.docGet<{ orderId: string; amountPaise: number; credits: number; creditedAt?: string; plan?: string; days?: number; paymentId?: string }>(tid, ORDERS_DOC, orderId);
+            if (!rec || !rzp) return { state: 'unknown' };
+            if (rec.creditedAt) { await store.docDelete(PLATFORM, PAY_PENDING_DOC, orderId).catch(() => undefined); return { state: 'paid', already: true, ...(rec.plan ? { plan: rec.plan } : {}) }; }
+            const pays = await rzp.orderPayments(orderId);
+            const paid = pays.find((x) => x.status === 'captured' && x.orderId === orderId);
+            if (!paid) return { state: 'pending' };
+            if (paid.amount !== rec.amountPaise || paid.currency !== 'INR') {
+                await store.docPut(tid, ORDERS_DOC, orderId, { ...rec, mismatch: { paymentId: paid.id, amount: paid.amount, currency: paid.currency, at: new Date().toISOString() } });
+                await auditSys(tid, actor, 'billing.mismatch', orderId, { name: `paid ${paid.amount} ${paid.currency}, expected ${rec.amountPaise} INR`, via });
+                return { state: 'mismatch' };
+            }
+            // Claim the payment so other instances back off. The claim is a courtesy, not the guarantee: the grant itself is
+            // idempotent per payment (recorded in the same write as the balance / plan), so a claim left by a crash is simply
+            // taken over after two minutes and finished — never applied twice, never stuck.
+            if (!(await store.docCreate(PLATFORM, PAY_DONE_DOC, paid.id, { tid, orderId, at: new Date().toISOString(), via }))) {
+                const c = await store.docGet<{ at: string }>(PLATFORM, PAY_DONE_DOC, paid.id);
+                if (c && Date.now() - Date.parse(c.at) < 120e3) return { state: 'pending' };   // another instance is applying it right now
+                await store.docPut(PLATFORM, PAY_DONE_DOC, paid.id, { tid, orderId, at: new Date().toISOString(), via: `${via} (took over)` });
+            }
+            let out: { plan?: string; until?: string } = {}, appliedNow = true;
+            if (rec.plan === 'team') {   // a plan period: extend from whichever is later — now, or the current period's end
+                // Compare-and-swap on the plan record: two payments settling on two servers each extend it, never one over the other.
+                type PlanDoc = { plan?: string; until?: string; paymentId?: string; paymentIds?: string[] };
+                await docMutate<PlanDoc>(store, tid, SETTINGS_DOC, 'plan', (cur) => {
+                    const seen = [...(cur?.paymentIds || []), ...(cur?.paymentId ? [cur.paymentId] : [])];
+                    if (seen.includes(paid.id)) { appliedNow = false; out = { plan: 'team', until: cur?.until }; return undefined; }
+                    appliedNow = true;
+                    const curUntil = cur?.plan === 'team' && cur.until && Date.parse(cur.until) > Date.now() ? Date.parse(cur.until) : 0;
+                    const until = new Date(Math.max(Date.now(), curUntil) + (rec.days || 30) * 86400e3).toISOString();
+                    out = { plan: 'team', until };
+                    return { ...(cur || {}), plan: 'team', until, paymentId: paid.id, paymentIds: [...seen, paid.id].slice(-200) };   // ONE write: period + "this payment is in it"
+                });
+                if (appliedNow) await auditSys(tid, actor, 'billing.plan', orderId, { name: `Team until ${String(out.until).slice(0, 10)}`, via });
+            } else {
+                appliedNow = (await ledger.creditOnce(tid, rec.credits, paid.id)).applied;
+                if (appliedNow) await auditSys(tid, actor, 'billing.topup', orderId, { name: `${rec.credits.toLocaleString('en-IN')} credits`, via });
+            }
+            await store.docPut(tid, ORDERS_DOC, orderId, { ...rec, paymentId: paid.id, creditedAt: new Date().toISOString(), via });
+            await store.docDelete(PLATFORM, PAY_PENDING_DOC, orderId).catch(() => undefined);
+            return { state: 'paid', already: !appliedNow, ...out };
+        } finally { release(); if (verifying.get(lockKey) === mineLock) verifying.delete(lockKey); }
+    }
+    /** Audit as a person, or as the system when Razorpay (webhook / sweep) applied the payment. */
+    async function auditSys(tid: string, actor: User | null, action: string, target: string, detail: Record<string, unknown>) {
+        if (actor) return audit(tid, actor, action, target, detail);
+        return audit(tid, { id: 'system', email: 'Razorpay', role: 'owner' } as unknown as User, action, target, detail);
+    }
+    /** Reconciliation by polling with a polynomial back-off: check n happens at t(n) = PAY_POLL_BASE_S × n³ after the order
+     *  was created (30 s, 4 m, 13.5 m, 32 m, 1 h, 1.8 h … 2.8 days) — often while a payment is fresh, rarely later — with one
+     *  last check at PAY_POLL_MAX (3 days), then the order is given up. So a payment whose browser closed early AND whose
+     *  webhook was lost is still applied, without asking Razorpay about every open order every few minutes. */
+    const PAY_POLL_BASE_S = 30, PAY_POLL_MAX_MS = 3 * 86400e3;
+    const payPollAt = (createdMs: number, n: number) => createdMs + Math.min(PAY_POLL_MAX_MS, PAY_POLL_BASE_S * 1000 * n ** 3);
+    let reconciling = false;
+    async function reconcilePayments(now = Date.now()): Promise<number> {
+        if (!rzp || reconciling) return 0;   // one pass at a time: a slow Razorpay must not stack passes up
+        reconciling = true;
+        try { return await reconcileOnce(now); } finally { reconciling = false; }
+    }
+    async function reconcileOnce(now: number): Promise<number> {
+        if (!rzp) return 0;
+        let applied = 0;
+        for (const d of await store.docList<{ tid: string; at: string; n?: number; nextAt?: string }>(PLATFORM, PAY_PENDING_DOC, { limit: 1000 })) {
+            const created = Date.parse(d.data.at), n = d.data.n || 1;
+            const due = d.data.nextAt ? Date.parse(d.data.nextAt) : payPollAt(created, n);
+            if (now < due) continue;
+            const r = await settleOrder(d.data.tid, d.key, null, `reconcile#${n}`).catch((e) => { console.error('[razorpay] reconcile', d.key, e?.message || e); return null; });
+            if (r?.state === 'paid') { if (!r.already) applied++; continue; }   // settleOrder marked the order and removed it
+            if (r?.state === 'unknown' || r?.state === 'mismatch' || due >= created + PAY_POLL_MAX_MS || now >= created + PAY_POLL_MAX_MS) { await store.docDelete(PLATFORM, PAY_PENDING_DOC, d.key).catch(() => undefined); continue; }   // last check done: give up
+            await store.docPut(PLATFORM, PAY_PENDING_DOC, d.key, { ...d.data, n: n + 1, nextAt: new Date(payPollAt(created, n + 1)).toISOString() });
+        }
+        return applied;
+    }
+
+    /** The audit log keeps AUDIT_RETENTION_DAYS (90 by default; AIDLC_AUDIT_RETENTION_DAYS overrides). Older entries are
+     *  removed, oldest first, at most once an hour per workspace — export the CSV first if you need them longer. */
+    const AUDIT_RETENTION_DAYS = () => Math.max(7, Number(process.env.AIDLC_AUDIT_RETENTION_DAYS) || 90);
+    const auditPruned = new Map<string, number>();
+    async function pruneAudit(tid: string): Promise<void> {
+        if (Date.now() - (auditPruned.get(tid) || 0) < 3600e3) return; auditPruned.set(tid, Date.now());
+        const cutoff = new Date(Date.now() - AUDIT_RETENTION_DAYS() * 86400e3).toISOString();
+        for (let pass = 0; pass < 20; pass++) {
+            const old = (await store.docList<AuditEntry>(tid, AUDIT_DOC, { limit: 500, asc: true }).catch(() => [])).filter((d) => d.key < cutoff);   // keys start with the time
+            for (const d of old) await store.docDelete(tid, AUDIT_DOC, d.key).catch(() => undefined);
+            if (old.length < 500) break;
+        }
+    }
     /** Append-only: entries are only ever added, keyed by time so they list newest-first. */
     async function audit(tid: string, actor: User, action: string, target: string, detail?: Record<string, unknown>): Promise<void> {
+        listCache.delete(tid);   // someone just changed something: the next listing shows it at once
         const at = new Date().toISOString();
         const entry: AuditEntry = { at, actor: actor.email, actorId: actor.id, role: actor.role, action, target, detail };
         // The sequence keeps two entries written in the same millisecond in the order they happened.
         await store.docPut(tid, AUDIT_DOC, `${at}_${String(++auditSeq % 1e6).padStart(6, '0')}${Math.random().toString(36).slice(2, 6)}`, entry).catch((e) => console.error('[audit] write failed:', e?.message || e));
+        void pruneAudit(tid);
+        // Every recorded action on a work item is also its "last updated by".
+        if (action.startsWith('workitem.') && /^wi_[A-Za-z0-9_]+$/.test(target) && action !== 'workitem.submitted') await touched(tid, target, actor.email);
     }
 
     /** A run lives in the control plane's memory while it executes. If the process restarted mid-run, that
      *  run can never finish — mark it failed so it stops counting against the tenant's concurrency cap. */
-    async function reapInterruptedRuns(): Promise<number> {
-        const stuck = await store.listActiveRuns();
-        for (const r of stuck) {
-            if (hub.has(r.id)) continue;
-            const evs = await store.listEvents(r.tenantId, r.id);
-            await store.appendEvent({ tenantId: r.tenantId, runId: r.id, seq: (evs[evs.length - 1]?.seq ?? -1) + 1, ts: new Date().toISOString(), type: 'run.error', payload: { error: 'this run was interrupted by a platform restart — submit it again' } });
-            await store.updateRun(r.tenantId, r.id, { state: 'failed' });
+    // ── runs survive the process that started them ───────────────────────────────────────────────────────
+    // Everything an in-flight run needs from the control plane is in the database: who it belongs to, its work item
+    // and repository, its sandbox, its deadline, and (sealed with the master key) the secrets to redact from its
+    // reports and its one-time job hand-off. So when the process that started a run is gone — a deploy replaced
+    // it, or it crashed — the runner reports to any other instance, which finishes the run exactly as the original
+    // would have (finishRun is shared). While the original is alive, it handles its own runs (fast path).
+    interface RunRec { tenantId?: string; workItemId: string; repoId: string; action?: string; sandboxRef?: string; deadline?: number; pod?: string; sealed?: string; boot?: { hash: string; sealed: string } | null }
+    function mergeRunRec(rid: string, fn: (cur: Partial<RunRec>) => Partial<RunRec>): Promise<void> {
+        return artifactTurn(`run/${rid}`, async () => { const cur = (await store.docGet<RunRec>(PLATFORM, RUN_REC_DOC, rid)) || {}; await store.docPut(PLATFORM, RUN_REC_DOC, rid, { ...cur, ...fn(cur) }); });
+    }
+    hub.cancelled = (rid) => cancelReason(deps, rid);
+    const inflight = lifeOf(deps).inflight;   // this control plane's runs, for their whole life
+    hub.persist = {
+        registered: (rid, tid, secrets) => { void mergeRunRec(rid, (cur) => ({ tenantId: tid, sealed: sealJson({ ...(openJson<Record<string, string>>(cur.sealed) || {}), ...secrets }) })).catch(() => undefined); },
+        bootstrapped: (rid, hash, payload) => { void mergeRunRec(rid, () => ({ boot: { hash, sealed: sealJson(payload) } })).catch(() => undefined); },
+        // One counter per run PER INSTANCE: only this process writes its own, so there is nothing to race (summed on read).
+        proxied: (rid, n) => { void artifactTurn(`use/${rid}`, async () => { const cur = (await store.docGet<{ n: number }>(PLATFORM, useKind(rid), POD))?.n || 0; await store.docPut(PLATFORM, useKind(rid), POD, { n: cur + n }); }).catch(() => undefined); },
+    };
+    const useKind = (rid: string) => `use:${rid}`.slice(0, 40);
+    interface TakenRun { rid: string; tid: string; rec: RunRec; secrets: Record<string, string> }
+    /** May this caller report for this run, here? The run's own token (signed; any instance can check it), a record
+     *  of the run, and the run still in progress. */
+    async function takeover(rid: string, auth?: string): Promise<{ status?: number; error?: string; run?: TakenRun }> {
+        const c = verifyToken(/^Bearer\s+(.+)$/i.exec(String(auth || '').trim())?.[1]);
+        if (!c || c.role !== 'runner' || c.sub !== rid) return { status: 401, error: 'not authorized for this run' };
+        const rec = await store.docGet<RunRec>(PLATFORM, RUN_REC_DOC, rid);
+        if (!rec || rec.tenantId !== c.tid || !rec.workItemId) return { status: 410, error: 'run is no longer active' };
+        const run = await store.getRun(c.tid, rid);
+        if (!run || (run.state !== 'running' && run.state !== 'queued')) return { status: 410, error: 'run is no longer active' };
+        return { run: { rid, tid: c.tid, rec, secrets: openJson<Record<string, string>>(rec.sealed) || {} } };
+    }
+    // Events from a taken-over run keep their order: one writer per run in this process, numbering after the last stored event.
+    const takeSeq = new Map<string, { next: number; chain: Promise<void> }>();
+    async function takeoverEmit(t: TakenRun, type: string, payload?: Record<string, unknown>): Promise<void> {
+        let st = takeSeq.get(t.rid);
+        if (!st) { const evs = await store.listEvents(t.tid, t.rid); st = { next: (evs[evs.length - 1]?.seq ?? -1) + 1, chain: Promise.resolve() }; takeSeq.set(t.rid, st); }
+        const s0 = st;
+        s0.chain = s0.chain.then(async () => { await store.appendEvent({ tenantId: t.tid, runId: t.rid, seq: s0.next++, ts: new Date().toISOString(), type, payload: payload ? redactSecrets(payload, t.secrets) : undefined }); }).catch(() => undefined);
+        await s0.chain;
+    }
+    async function takeoverEvents(t: TakenRun, events: Array<{ type?: unknown; payload?: unknown }>): Promise<void> {
+        const st = takeSeq.get(t.rid);
+        if (st) { const evs = await store.listEvents(t.tid, t.rid); st.next = Math.max(st.next, (evs[evs.length - 1]?.seq ?? -1) + 1); }
+        for (const e of events) {
+            const type = String(e?.type || '').slice(0, 80); if (!type) continue;
+            let payload = e?.payload && typeof e.payload === 'object' ? (e.payload as Record<string, unknown>) : undefined;
+            if (payload && JSON.stringify(payload).length > 6 * 1024 * 1024) payload = { truncated: true };
+            await takeoverEmit(t, type, payload);
         }
-        return stuck.length;
+    }
+    /** What dispatch hands a run at its start, rebuilt from the database. */
+    async function takeoverInput(t: TakenRun): Promise<Record<string, unknown>> {
+        const engineItem = t.rec.action && t.rec.action !== 'start' ? await store.docGet(t.tid, ENGINE_DOC, t.rec.workItemId) : undefined;
+        const meta = await store.docGet<WiMeta>(t.tid, META_DOC, t.rec.workItemId);
+        const attachments: Array<{ name: string; mimeType: string; dataBase64: string }> = [];
+        for (const a of (meta?.attachments || []).slice(0, 8)) { const d = await store.docGet<{ name: string; mimeType: string; dataBase64: string }>(t.tid, ATTACH_DOC, a.id); if (d?.dataBase64) attachments.push({ name: d.name, mimeType: d.mimeType, dataBase64: d.dataBase64 }); }
+        return { engineItem, attachments, spine: await store.docGet(t.tid, CONTEXT_DOC, t.rec.repoId) };
+    }
+    const RESULT_STATES = new Set(['queued', 'running', 'awaiting_gate', 'awaiting_input', 'passed', 'failed']);
+    async function takeoverResult(t: TakenRun, body: any): Promise<void> {
+        const emit = (type: string, payload?: Record<string, unknown>) => takeoverEmit(t, type, payload);
+        const ctx = ctxFor(t.tid);
+        if (body?.error != null || !body?.output) {
+            const err = Object.assign(new Error(redactSecrets(String(body?.error || 'runner reported no output'), t.secrets).slice(0, 2000)), { spent: { costTokens: Math.max(0, Number(body?.spent?.costTokens) || 0), inputTokens: Math.max(0, Number(body?.spent?.inputTokens) || 0), cachedTokens: Math.max(0, Number(body?.spent?.cachedTokens) || 0) } });
+            await finishRun(deps, ctx, t.rid, t.rec.workItemId, { error: err }, emit);
+        } else {
+            const o = body.output;
+            await finishRun(deps, ctx, t.rid, t.rec.workItemId, { output: { state: RESULT_STATES.has(String(o.state)) ? o.state : 'failed', costTokens: Math.max(0, Number(o.costTokens) || 0), prUrl: typeof o.prUrl === 'string' ? redactSecrets(o.prUrl, t.secrets).slice(0, 2000) : undefined, stage: typeof o.stage === 'string' ? o.stage.slice(0, 80) : undefined, inputTokens: Math.max(0, Number(o.inputTokens) || 0), cachedTokens: Math.max(0, Number(o.cachedTokens) || 0) } }, emit);
+        }
+        await afterTakenRun(t, emit);
+    }
+    function inflightCount(): number { return new Set([...inflight, ...hub.activeIds()]).size; }
+    /** After a run finished somewhere other than where it started: remove its sandbox, forget its record, carry on. */
+    async function afterTakenRun(t: TakenRun, emit: (type: string, payload?: Record<string, unknown>) => Promise<void>): Promise<void> {
+        if (t.rec.sandboxRef) { await picked.provider.cleanup?.(t.rec.sandboxRef).catch(() => undefined); await emit('sandbox.destroyed'); }
+        takeSeq.delete(t.rid);
+        const ownerStillHere = await ownerAlive(t.rid).catch(() => false);   // then IT tells the channel and starts queued work, when it notices
+        await deps.forgetRun!(t.rid).catch(() => undefined);
+        if (!ownerStillHere) { await notifyStopped(t.tid, t.rec.workItemId).catch(() => undefined); await startQueued(t.tid).catch(() => undefined); }
+    }
+    async function claimDurable(rid: string, code: unknown): Promise<unknown | null> {
+        if (typeof code !== 'string') return null;
+        return artifactTurn(`run/${rid}`, async () => {
+            const rec = await store.docGet<RunRec>(PLATFORM, RUN_REC_DOC, rid);
+            if (!rec?.boot) return null;
+            const h = crypto.createHash('sha256').update(code).digest('hex');
+            if (h.length !== rec.boot.hash.length || !crypto.timingSafeEqual(Buffer.from(h), Buffer.from(rec.boot.hash))) return null;
+            const payload = openJson(rec.boot.sealed);
+            await store.docPut(PLATFORM, RUN_REC_DOC, rid, { ...rec, boot: null });   // once
+            return payload;
+        });
+    }
+    /** Stop a running step. Its sandbox is removed (the work it was doing stops); the work item keeps the state it
+     *  had saved before, so it can be continued or revised later. Works on any instance. */
+    /** 'stopped' = it will stop · 'requested' = handed to the instance looking after it (it stops within seconds) ·
+     *  'finished' = its work was already done (it is being saved) — nothing to stop. */
+    async function stopRun(tid: string, rid: string, why: string): Promise<'stopped' | 'requested' | 'finished'> {
+        if (hub.has(rid)) { hub.fail(rid, new Error(why)); return 'stopped'; }   // its sandbox is working for this process: end it now
+        if (inflight.has(rid)) return requestCancel(deps, rid, why) ? 'stopped' : 'finished';   // being set up (or saved) here
+        if (await ownerAlive(rid)) { await store.docPut(PLATFORM, STOP_REQ_DOC, rid, { tenantId: tid, why, at: new Date().toISOString() }); return 'requested'; }
+        // Nobody is looking after it any more: stop its sandbox and finish it here.
+        const rec = await store.docGet<RunRec>(PLATFORM, RUN_REC_DOC, rid);
+        if (rec?.sandboxRef) await picked.provider.cleanup?.(rec.sandboxRef).catch(() => undefined);
+        const t: TakenRun = { rid, tid, rec: rec || { workItemId: (await store.getRun(tid, rid))?.workItemId || '', repoId: '' }, secrets: openJson<Record<string, string>>(rec?.sealed) || {} };
+        await finishRun(deps, ctxFor(tid), rid, t.rec.workItemId, { error: new Error(why) }, (type, payload) => takeoverEmit(t, type, payload));
+        takeSeq.delete(rid); await deps.forgetRun!(rid).catch(() => undefined);
+        return 'stopped';
+    }
+    /** Stops another instance handed to this one (the run's own instance is the only one that can end it cleanly). */
+    async function pollStops(): Promise<number> {
+        let n = 0;
+        for (const rid of new Set([...inflight, ...hub.activeIds()])) {
+            const req0 = await store.docGet<{ tenantId: string; why: string }>(PLATFORM, STOP_REQ_DOC, rid).catch(() => null);
+            if (!req0) continue;
+            await store.docDelete(PLATFORM, STOP_REQ_DOC, rid).catch(() => undefined);
+            await stopRun(req0.tenantId, rid, req0.why); n++;
+        }
+        return n;
     }
 
-    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, tickSchedules };
+    /** Record who last acted on a work item (an action, a gate decision, stop/close/reopen), and when. */
+    async function touched(tid: string, wid: string, who: string): Promise<void> {
+        await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => { const now = cur || { source: 'web' }; return { ...now, lastActionBy: who, lastActionAt: new Date().toISOString() }; }).catch(() => undefined);
+    }
+    /** A person's display name (or email) from a user id / email / API-key id, for "created by" and "updated by". */
+    const nameCache = new Map<string, { at: number; v: string }>();
+    async function nameOf(tid: string, who: string): Promise<string> {
+        if (!who) return ''; const k = `${tid}/${who}`, hit = nameCache.get(k); if (hit && Date.now() - hit.at < 60_000) return hit.v;
+        let v = who;
+        if (who.startsWith('key:')) v = `API key ${(await store.docGet<ApiKey>(tid, KEYS_DOC, who.slice(4)))?.name || ''}`.trim();
+        else if (!who.includes('@') && !who.includes(':')) { const u = await store.getUser(tid, who).catch(() => null); v = u ? (u.name || u.email) : who; }
+        nameCache.set(k, { at: Date.now(), v }); if (nameCache.size > 5000) nameCache.clear();
+        return v;
+    }
+    /** A correction a person gave at a gate (reject note, Send back / Request changes, a message while it waits) is
+     *  remembered twice: at once for the rest of THIS work item, and as a PROPOSAL for every later work item on the same
+     *  repository and stage — which a person approves before any other work item sees it. Best effort: never blocks the action. */
+    async function learnFromFeedback(tid: string, actor: User, wi: { id: string; repoId: string }, stage: string, raw: string, type: 'gate' | 'revise' | 'message'): Promise<void> {
+        const text = String(raw || '').replace(/\s+/g, ' ').trim();
+        if (text.length < 12 || /^re-?run this stage\.?$/i.test(text) || !/^[a-z_]{2,20}$/.test(stage)) return;
+        try {
+            const src = { type, workItemId: wi.id, note: text.slice(0, 500) } as Memory['source'];
+            const here = await createMemory(store, tid, { level: 'workitem', scopeId: wi.id, repoId: wi.repoId, stage, kind: 'decision', text, source: src, by: actor.email, byId: actor.id, active: true, redact: true });
+            const later = await createMemory(store, tid, { level: 'stage', scopeId: wi.repoId, stage, kind: 'lesson', text, source: src, by: actor.email, byId: actor.id, active: false, redact: true });
+            if (!here.duplicate) await audit(tid, actor, 'memory.added', here.memory.id, { name: text.slice(0, 120), level: 'workitem', from: type });
+            if (!later.duplicate) await audit(tid, actor, 'memory.proposed', later.memory.id, { name: text.slice(0, 120), level: 'stage', from: type });
+        } catch (e) { if (!(e instanceof MemoryError)) console.error('[memory] could not record feedback:', (e as Error)?.message || e); }
+    }
+
+    /** "Remembered for this stage": the notes each stage was given the LAST time it ran (from its memory_used event). */
+    /** A product or group was removed: its notes (and files) can reach no run any more. Bin them — restorable for 30 days
+     *  if it was a mistake — rather than leave them active and unreachable. */
+    async function binScoped(tid: string, level: 'product' | 'group', scopeId: string, by: string): Promise<{ memories: number; files: number }> {
+        let memories = 0, files = 0;
+        for (const m of (await allMemories(store, tid)).filter((x) => x.level === level && x.scopeId === scopeId && x.status !== 'binned')) { await setStatus(store, tid, m.id, 'binned', by).catch(() => undefined); memories++; }
+        if (level === 'product') for (const k of (await allKnowledge(store, tid)).filter((x) => x.scope === 'product' && x.scopeId === scopeId && x.status !== 'binned')) { await setKnowledgeStatus(store, tid, k.id, 'binned', by, () => true).catch(() => undefined); files++; }
+        return { memories, files };
+    }
+    async function memoryUsedBy(tid: string, wid: string, actor: { id: string; role: string; email?: string }): Promise<Record<string, { tokens: number; notes: Array<Pick<Memory, 'id' | 'level' | 'text' | 'status' | 'helpful' | 'wrong'> & { canManage?: boolean }> }>> {
+        const last = (await store.docGet<Record<string, { ids: string[]; tokens: number }>>(tid, MEMORY_USED_DOC, wid)) || {};
+        const stages = Object.entries(last).filter(([, u]) => u && Array.isArray(u.ids));
+        if (!stages.length) return {};
+        const admin = actor.role === 'owner' || actor.role === 'admin', gates = admin || actor.role === 'manager';
+        const mine = new Set((await groupsOf(tid)).filter((g) => g.members.includes(actor.id) || (!!actor.email && g.members.includes(actor.email))).map((g) => g.id));   // read once
+        const byId = new Map<string, Memory | null>();
+        for (const id of new Set(stages.flatMap(([, u]) => u.ids.slice(0, 60)))) byId.set(id, await getMemory(store, tid, id));   // each note read once, however many stages used it
+        const out: Record<string, { tokens: number; notes: Array<Pick<Memory, 'id' | 'level' | 'text' | 'status' | 'helpful' | 'wrong'> & { canManage?: boolean }> }> = {};
+        for (const [stage, u] of stages) {
+            const notes = [];
+            for (const id of u.ids.slice(0, 60)) {
+                const mm = byId.get(id); if (!mm) continue;
+                const hidden = (mm.level === 'person' && mm.scopeId !== actor.id && !admin) || (mm.level === 'group' && !gates && !mine.has(mm.scopeId));
+                const canManage = mm.level === 'person' ? (mm.scopeId === actor.id || admin) : mm.level === 'workspace' ? admin : gates;
+                notes.push(hidden ? { id: '', level: mm.level, text: mm.level === 'person' ? 'A personal note of the person who asked (only they and admins can read it)' : 'A note of one of their groups', status: mm.status, helpful: 0, wrong: 0 }
+                    : { id: mm.id, level: mm.level, text: mm.text, status: mm.status, helpful: mm.helpful, wrong: mm.wrong, canManage });
+            }
+            out[stage] = { tokens: u.tokens, notes };
+        }
+        return out;
+    }
+
+    async function submitterOf(tid: string, wi: { id: string; createdBy: string }): Promise<string> {
+        let who = wi.createdBy;
+        if (who.startsWith('key:')) who = (await store.docGet<ApiKey>(tid, KEYS_DOC, who.slice(4)))?.createdBy || who;
+        else who = (await store.docGet<WiMeta>(tid, META_DOC, wi.id))?.submittedBy || who;
+        return who;
+    }
+    /** This process is waiting on a run that another instance has already finished: stop waiting (without finishing it again). */
+    async function releaseFinishedElsewhere(): Promise<void> {
+        for (const rid of hub.activeIds()) {
+            const tid = hub.tenantOf(rid); if (!tid) continue;
+            const run = await store.getRun(tid, rid).catch(() => null);
+            if (run && run.state !== 'running' && run.state !== 'queued') hub.settledElsewhere(rid);
+        }
+    }
+
+    // ── restarts and deploys ─────────────────────────────────────────────────────────────────────────────
+    // A deploy starts a new control plane while the old one is still finishing its runs (it drains; see server.ts).
+    // Each process says it is alive every 30 s; a run is only "interrupted" when the process that owns it has stopped
+    // saying so — never just because THIS process did not start it.
+    async function heartbeat(): Promise<void> { await store.docPut(PLATFORM, PODS_DOC, POD, { at: new Date().toISOString(), draining: shuttingDown }); }
+    let shuttingDown = false;
+    function drain(): number { shuttingDown = true; return inflightCount(); }
+    async function ownerAlive(runId: string): Promise<boolean> {
+        const o = await store.docGet<{ pod: string }>(PLATFORM, RUN_OWNER_DOC, runId);
+        if (!o?.pod) return false;
+        if (o.pod === POD) return inflight.has(runId) || hub.has(runId);
+        const b = await store.docGet<{ at: string }>(PLATFORM, PODS_DOC, o.pod);
+        return !!b && Date.now() - Date.parse(b.at) < 100_000;
+    }
+    async function reapInterruptedRuns(): Promise<number> {
+        await releaseFinishedElsewhere().catch(() => undefined);
+        const stuck = (await store.listActiveRuns()).filter((r) => !hub.has(r.id) && !inflight.has(r.id));
+        let reaped = 0;
+        for (const r of stuck) {
+            const rec = await store.docGet<RunRec>(PLATFORM, RUN_REC_DOC, r.id);
+            const pastDeadline = !!rec?.deadline && Date.now() > rec.deadline;
+            if (!pastDeadline && await ownerAlive(r.id)) continue;   // the process that started it is still looking after it
+            // Its process is gone, but its sandbox may still be working — its runner will report to this instance.
+            if (!pastDeadline && rec?.sandboxRef && picked.provider.status) {
+                const st = await picked.provider.status(rec.sandboxRef);
+                if (st === 'active' || st === 'unknown') continue;
+                if (st === 'succeeded' && Date.now() - Date.parse(r.updatedAt) < 120_000) continue;   // its last report may still be arriving
+            }
+            if (rec?.sandboxRef) await picked.provider.cleanup?.(rec.sandboxRef).catch(() => undefined);
+            reaped++;
+            // Finished like any other run — so the model calls it made through the proxy are still billed.
+            const t: TakenRun = { rid: r.id, tid: r.tenantId, rec: rec || { workItemId: r.workItemId, repoId: '' }, secrets: openJson<Record<string, string>>(rec?.sealed) || {} };
+            await finishRun(deps, ctxFor(r.tenantId), r.id, r.workItemId, { error: new Error('this run was interrupted by a platform restart — submit it again') }, (type, payload) => takeoverEmit(t, type, payload)).catch(() => undefined);
+            if ((await store.getRun(r.tenantId, r.id))?.state === 'running') await store.updateRun(r.tenantId, r.id, { state: 'failed' });   // never leave it running
+            takeSeq.delete(r.id); await deps.forgetRun!(r.id).catch(() => undefined);
+        }
+        return reaped;
+    }
+
+    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments };
 }
 
 /** Browsers get the session as an HttpOnly cookie and never see the token. An API client that wants the

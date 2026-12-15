@@ -8,6 +8,7 @@
 //                                   [hold:dev] stop at a requirements-coverage gate after Dev
 //                                   [fail:<stage>] fail that stage
 
+import { pickForStage, DEFAULT_MEMORY_BUDGET } from '../memory/pick';
 import { putArtifact } from '../engine/orchestrator/artifacts';
 import { briefFor, withFeature, type Spine } from '../context/spine';
 import type { RunJob, JobEmit, JobOutput, RunAction } from './job';
@@ -32,7 +33,7 @@ function newItem(job: RunJob): any {
         status: { stage: 'triage', state: 'pending' }, targetRepo: job.repo.fullName,
         origin: { requester: job.workItem.createdBy, channel: 'api', rawRequest: job.workItem.rawRequest },
         trace: { perStageCost: {} }, artifacts: { gcsRefs: [] }, conversation: [], questions: [], requirements: [], quality: {}, coverage: {}, gate: null,
-        workflow: { skipGtm: true, ...(job.workflow || {}) }, rulesApplied: job.rules || [], attachmentsSeen: (job.attachments || []).map((a) => a.name), startBranch: job.startBranch || null, contextSeen: ((given) => ({ hadIndex: !!job.spine, map: given.map.split('\n')[0] || '', relevant: given.hits.map((h) => h.path) }))(briefFor(job.spine || null, `${job.workItem.title}\n${job.workItem.rawRequest}`, 5, job.semanticPaths || [])),
+        workflow: { skipGtm: true, ...(job.workflow || {}) }, rulesApplied: job.rules || [], knowledgeSeen: job.knowledge || null, attachmentsSeen: (job.attachments || []).map((a) => a.name), startBranch: job.startBranch || null, contextSeen: ((given) => ({ hadIndex: !!job.spine, map: given.map.split('\n')[0] || '', relevant: given.hits.map((h) => h.path) }))(briefFor(job.spine || null, `${job.workItem.title}\n${job.workItem.rawRequest}`, 5, job.semanticPaths || [])),
     };
 }
 
@@ -135,6 +136,7 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
         if (wi.status.state !== 'pending') return out();
         wi.status = { stage, state: 'running' }; await save();
         await emit('stage_start', { type: 'stage_start', stage, workItemId: wi.id });
+        { const mem = pickForStage(job.memories, stage, job.memoryBudget ?? DEFAULT_MEMORY_BUDGET); if (mem.notes.length) { await emit('memory_used', { type: 'memory_used', stage, workItemId: wi.id, ids: mem.notes.map((n) => n.id), tokens: mem.tokens }); wi.memoriesSeen = { ...(wi.memoriesSeen || {}), [stage]: mem.notes.map((n) => n.text) }; } }
         await obs(stage, 'stage.started');
         await obs(stage, 'model.turn', { turn: 0, tokens: Math.round(COST[stage] / 3), latencyMs: 1800, text: `Planning ${stage}: reading the request, grounding in the repository, deciding the smallest change that satisfies it.`, toolCalls: ['code.search'] }, 'debug');
         await obs(stage, 'tool.called', { name: 'code.search', args: '{"query":"FastAPI router include_router"}' });
@@ -168,7 +170,9 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
                 return out();
             }
             const notes = wi.conversation.filter((c: any) => c.stage === 'prd' && c.role === 'user').map((c: any) => c.text);
-            wi.prd = {
+            // Like the real engine: a PRD a person edited is revised from their version, never replaced.
+            if (wi.prd?.humanEdits) { const last = notes[notes.length - 1]; wi.prd = { ...wi.prd, acceptanceCriteria: [...(wi.prd.acceptanceCriteria || []), ...(last ? [`THE SYSTEM SHALL ${last}`] : [])] }; }
+            else wi.prd = {
                 problem: 'Uptime monitors have no cheap, unauthenticated way to check the API is alive.',
                 acceptanceCriteria: ['WHEN a client sends GET /api/health, THE SYSTEM SHALL respond 200 with {"status":"ok"}.', 'THE endpoint SHALL require no authentication.', ...notes.map((n: string) => `Human revision: ${n}`), ...(job.rules || []).map((r) => `Workspace rule: ${r}`)],
                 outOfScope: ['Deep dependency checks (database, broker).'], designNeed: 'none', riskTier: 'standard',

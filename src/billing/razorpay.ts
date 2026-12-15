@@ -5,8 +5,9 @@
 
 import crypto from 'node:crypto';
 import type { Meter } from './meter';
-import type { DataStore } from '../db/store';
+import { docMutate, type DataStore } from '../db/store';
 
+export interface RazorpayPayment { id: string; orderId: string; amount: number; currency: string; status: string; method?: string; createdAt: number; }
 export interface RazorpayOrder { id: string; amount: number; currency: string; status: string; receipt?: string; }
 
 function timingSafeEqualHex(a: string, b: string): boolean {
@@ -39,6 +40,16 @@ export class RazorpayBilling {
         return { id: j.id, amount: j.amount, currency: j.currency, status: j.status, receipt: j.receipt };
     }
 
+    /** The payments made against an order, AS RAZORPAY RECORDS THEM. This — never a browser callback or a webhook body —
+     *  is what decides whether money arrived: those only tell us which order to go and look at. */
+    async orderPayments(orderId: string): Promise<RazorpayPayment[]> {
+        if (!/^order_[A-Za-z0-9]{6,40}$/.test(orderId)) throw new Error('not a Razorpay order id');
+        const res = await fetch(`${(process.env.RAZORPAY_API_URL || 'https://api.razorpay.com').replace(/\/+$/, '')}/v1/orders/${orderId}/payments`, { headers: { Authorization: this.auth() }, signal: AbortSignal.timeout(15_000) });
+        const j: any = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`Razorpay status check failed (${res.status}): ${j?.error?.description || 'no detail'}`);
+        return (Array.isArray(j?.items) ? j.items : []).map((x: any) => ({ id: String(x.id), orderId: String(x.order_id || ''), amount: Number(x.amount), currency: String(x.currency || ''), status: String(x.status || ''), method: x.method ? String(x.method) : undefined, createdAt: Number(x.created_at) || 0 }));
+    }
+
     /** Verify a Razorpay Checkout success callback: HMAC_SHA256(`${orderId}|${paymentId}`, keySecret) === signature. */
     verifyPaymentSignature(orderId: string, paymentId: string, signature: string): boolean {
         const expected = crypto.createHmac('sha256', this.keySecret).update(`${orderId}|${paymentId}`).digest('hex');
@@ -59,6 +70,9 @@ export interface CreditsLedger {
     balance(tenantId: string): Promise<number>;
     credit(tenantId: string, credits: number, ref: string): Promise<number>;
     debit(tenantId: string, credits: number, ref: string): Promise<number>;
+    /** Credit a PAYMENT at most once, whatever retries or crashes happen around it: the ids of applied payments are kept
+     *  in the same single write as the balance, so "credited" and "recorded as credited" can never disagree. */
+    creditOnce(tenantId: string, credits: number, paymentRef: string): Promise<{ balance: number; applied: boolean }>;
 }
 // A Meter that also DEBITS the credits wallet as a run burns tokens — closing the usage→credits loop. Wraps
 // the real meter (keeps run/token accounting) and debits credits = tokens × rate from the tenant's wallet.
@@ -70,7 +84,13 @@ export class CreditsMeter implements Meter {
     ) {}
     async record(ev: Parameters<Meter['record']>[0]): Promise<void> {
         await this.base.record(ev);
-        if (ev.kind === 'tokens' && ev.quantity > 0) await this.ledger.debit(ev.tenantId, ev.quantity * this.creditsPerToken, ev.runId || 'run');
+        // The usage is recorded above; a failed debit must not make the caller record it a second time. Retry it here.
+        if (ev.kind === 'tokens' && ev.quantity > 0) {
+            for (let i = 0; ; i++) {
+                try { await this.ledger.debit(ev.tenantId, ev.quantity * this.creditsPerToken, ev.runId || 'run'); break; }
+                catch (e) { if (i >= 2) { console.error(`[credits] could not debit ${ev.tenantId} for ${ev.runId}:`, (e as Error)?.message || e); break; } await new Promise((r) => setTimeout(r, 200 * (i + 1))); }
+            }
+        }
     }
     summary(tenantId: string) { return this.base.summary(tenantId); }
 }
@@ -84,6 +104,12 @@ export class InMemoryCreditsLedger implements CreditsLedger {
         this.bal.set(tenantId, next); this.log.push({ tenantId, delta: Math.round(credits), ref, at: new Date().toISOString() });
         return next;
     }
+    private applied = new Map<string, Set<string>>();
+    async creditOnce(tenantId: string, credits: number, paymentRef: string): Promise<{ balance: number; applied: boolean }> {
+        const set = this.applied.get(tenantId) || new Set<string>(); this.applied.set(tenantId, set);
+        if (set.has(paymentRef)) return { balance: await this.balance(tenantId), applied: false };
+        set.add(paymentRef); return { balance: await this.credit(tenantId, credits, paymentRef), applied: true };
+    }
     async debit(tenantId: string, credits: number, ref: string): Promise<number> {
         const next = Math.max(0, (this.bal.get(tenantId) || 0) - Math.max(0, Math.round(credits)));
         this.bal.set(tenantId, next); this.log.push({ tenantId, delta: -Math.round(credits), ref, at: new Date().toISOString() });
@@ -96,34 +122,43 @@ export class InMemoryCreditsLedger implements CreditsLedger {
 export interface CreditEntry { at: string; delta: number; ref: string; balance: number }
 export class StoreCreditsLedger implements CreditsLedger {
     constructor(private readonly store: DataStore, private readonly starter = Number(process.env.AIDLC_STARTER_CREDITS ?? 50_000)) {}
-    private chain = new Map<string, Promise<unknown>>();   // serialize writes per tenant (read-modify-write)
-    private locked<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-        const next = (this.chain.get(tenantId) || Promise.resolve()).then(fn, fn);
-        this.chain.set(tenantId, next.catch(() => undefined));
-        return next;
-    }
-    private async wallet(tenantId: string): Promise<{ balance: number }> {
-        const w = await this.store.docGet<{ balance: number }>(tenantId, 'credits', 'wallet');
+    // Every balance change is a compare-and-swap on the wallet document (docMutate): safe with any number of servers —
+    // a concurrent change on another server makes this one re-read and re-apply, never overwrite.
+    private async ensureWallet(tenantId: string): Promise<{ balance: number; applied?: string[] }> {
+        const w = await this.store.docGet<{ balance: number; applied?: string[] }>(tenantId, 'credits', 'wallet');
         if (w) return w;
         const fresh = { balance: Math.max(0, Math.round(this.starter)) };
-        await this.store.docPut(tenantId, 'credits', 'wallet', fresh);
-        if (fresh.balance) await this.entry(tenantId, fresh.balance, 'starter credits', fresh.balance);
-        return fresh;
+        if (await this.store.docCreate(tenantId, 'credits', 'wallet', { ...fresh, _v: 1 }) && fresh.balance) await this.entry(tenantId, fresh.balance, 'starter credits', fresh.balance).catch(() => undefined);
+        return (await this.store.docGet<{ balance: number; applied?: string[] }>(tenantId, 'credits', 'wallet')) || fresh;
     }
     private async entry(tenantId: string, delta: number, ref: string, balance: number): Promise<void> {
         const at = new Date().toISOString();
         await this.store.docPut<CreditEntry>(tenantId, 'credit_entries', `${at}_${Math.random().toString(36).slice(2, 8)}`, { at, delta, ref, balance });
     }
-    balance(tenantId: string): Promise<number> { return this.locked(tenantId, async () => (await this.wallet(tenantId)).balance); }
-    private change(tenantId: string, delta: number, ref: string): Promise<number> {
-        return this.locked(tenantId, async () => {
-            const w = await this.wallet(tenantId);
-            const balance = Math.max(0, w.balance + Math.round(delta));
-            if (balance === w.balance && Math.round(delta) !== 0 && delta > 0) return balance;
-            await this.store.docPut(tenantId, 'credits', 'wallet', { balance });
-            if (Math.round(delta) !== 0) await this.entry(tenantId, balance - w.balance, ref, balance);
-            return balance;
+    async balance(tenantId: string): Promise<number> { return (await this.ensureWallet(tenantId)).balance; }
+    private async change(tenantId: string, delta: number, ref: string): Promise<number> {
+        await this.ensureWallet(tenantId);
+        let before = 0;
+        const w = await docMutate<{ balance: number; applied?: string[] }>(this.store, tenantId, 'credits', 'wallet', (cur) => {
+            before = cur?.balance || 0;
+            const balance = Math.max(0, before + Math.round(delta));
+            return balance === before ? undefined : { ...(cur || {}), balance };
         });
+        const balance = w?.balance ?? before;
+        if (balance !== before) await this.entry(tenantId, balance - before, ref, balance).catch(() => undefined);
+        return balance;
+    }
+    async creditOnce(tenantId: string, credits: number, paymentRef: string): Promise<{ balance: number; applied: boolean }> {
+        await this.ensureWallet(tenantId);
+        let applied = false, before = 0;
+        const w = await docMutate<{ balance: number; applied?: string[] }>(this.store, tenantId, 'credits', 'wallet', (cur) => {
+            before = cur?.balance || 0; applied = false;
+            if ((cur?.applied || []).includes(paymentRef)) return undefined;
+            applied = true;
+            return { ...(cur || {}), balance: before + Math.max(0, Math.round(credits)), applied: [...(cur?.applied || []), paymentRef].slice(-500) };   // ONE write: balance + "this payment is in it"
+        });
+        if (applied) await this.entry(tenantId, (w?.balance || 0) - before, paymentRef, w?.balance || 0).catch(() => undefined);   // the log line; losing it cannot cause a second credit
+        return { balance: w?.balance ?? before, applied };
     }
     credit(tenantId: string, credits: number, ref: string): Promise<number> { return this.change(tenantId, Math.max(0, credits), ref); }
     debit(tenantId: string, credits: number, ref: string): Promise<number> { return this.change(tenantId, -Math.max(0, credits), ref); }

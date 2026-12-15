@@ -9,12 +9,22 @@ import fs from 'node:fs';
 import { executeJob, type RunJob } from './job';
 import { setArtifactSink } from '../engine/orchestrator/artifacts';
 
-interface JobFile { job: RunJob; callback: { url: string; token: string } }
+interface JobFile { job: RunJob; callback: { url: string; token: string; fallbackUrl?: string } }
+
+// The control plane that started this run answers at callback.url. If it goes away (a deploy replaced it, or it
+// crashed), any other instance can finish the run: from the first failure to reach it, everything goes to
+// callback.fallbackUrl instead — for the rest of the run.
+let switched = false;
+const base = (cb: { url: string; fallbackUrl?: string }): string => (switched && cb.fallbackUrl ? cb.fallbackUrl : cb.url);
+async function reach(cb: { url: string; fallbackUrl?: string }, path: string, init: RequestInit): Promise<Response> {
+    try { return await fetch(`${base(cb)}${path}`, init); }
+    catch (e) { if (!cb.fallbackUrl || switched) throw e; switched = true; console.error('runner: the control plane that started this run is unreachable — reporting to another instance'); return fetch(`${base(cb)}${path}`, init); }
+}
 
 async function post(cb: JobFile['callback'], path: string, body: unknown): Promise<boolean> {
     for (let attempt = 0; attempt < 5; attempt++) {
         try {
-            const r = await fetch(`${cb.url}${path}`, {
+            const r = await reach(cb, path, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cb.token}` },
                 body: JSON.stringify(body),
@@ -30,14 +40,14 @@ async function post(cb: JobFile['callback'], path: string, body: unknown): Promi
 async function main(): Promise<number> {
     const file = process.env.AIDLC_JOB_FILE;
     if (!file) { console.error('runner: AIDLC_JOB_FILE is not set'); return 2; }
-    const onDisk = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<JobFile> & { bootstrap?: { url: string; code: string } };
+    const onDisk = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<JobFile> & { bootstrap?: { url: string; code: string; fallbackUrl?: string } };
     try { fs.unlinkSync(file); } catch { /* read-only mount (k8s secret volume) — it holds only a one-time code */ }
     // The file holds a one-time code. Trade it for the job now, before any repository code runs in this sandbox.
     let job!: RunJob, callback!: JobFile['callback'];
     if (onDisk.bootstrap) {
         let got: JobFile | null = null;
         for (let attempt = 0; attempt < 5 && !got; attempt++) {
-            try { const r = await fetch(`${onDisk.bootstrap.url}/bootstrap`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: onDisk.bootstrap.code }), signal: AbortSignal.timeout(15_000) });
+            try { const r = await reach(onDisk.bootstrap, '/bootstrap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: onDisk.bootstrap.code }), signal: AbortSignal.timeout(15_000) });
                 if (r.ok) got = (await r.json()) as JobFile; else if (r.status === 401 || r.status === 410) break; } catch { /* retry */ }
             if (!got) await new Promise((z) => setTimeout(z, 400 * 2 ** attempt));
         }
@@ -48,7 +58,7 @@ async function main(): Promise<number> {
     // Screenshots / test video / reports go to the control plane over the same run-scoped callback.
     setArtifactSink(async (a) => {
         try {
-            const r = await fetch(`${callback.url}/artifacts`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${callback.token}` },
+            const r = await reach(callback, '/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${callback.token}` },
                 body: JSON.stringify({ name: a.name, contentType: a.contentType, dataBase64: a.data.toString('base64') }) });
             return r.ok ? (await r.json()) as { ref: string; url: string } : null;
         } catch { return null; }
@@ -56,13 +66,13 @@ async function main(): Promise<number> {
 
     // The large parts of the job (saved engine document, attached files) come over the callback.
     try {
-        const r = await fetch(`${callback.url}/input`, { headers: { Authorization: `Bearer ${callback.token}` } });
+        const r = await reach(callback, '/input', { headers: { Authorization: `Bearer ${callback.token}` } });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         Object.assign(job, await r.json());
     } catch (e: any) { await post(callback, '/result', { error: `could not load this step's inputs from the control plane: ${e?.message || e}` }); return 1; }
 
     // No model key of its own: model calls go to the control plane's proxy, authorised by this run's token.
-    if (job.modelViaProxy) { job.config = { ...job.config, modelBaseURL: `${callback.url}/model` }; job.secrets = { ...job.secrets, MODEL_API_KEY: callback.token }; }
+    if (job.modelViaProxy) { job.config = { ...job.config, modelBaseURL: `${callback.fallbackUrl || callback.url}/model` }; job.secrets = { ...job.secrets, MODEL_API_KEY: callback.token }; }
 
     // Events are queued and flushed strictly in order, in batches the control plane accepts whole.
     let queue: Array<{ type: string; payload?: Record<string, unknown> }> = [];

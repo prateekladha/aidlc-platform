@@ -24,6 +24,9 @@ spec:
         runAsGroup: 1000
         seccompProfile: { type: RuntimeDefault }
       imagePullSecrets: [{ name: {{ .Values.imagePullSecret }} }]
+      # Room for short runs to finish where they started when a deploy replaces this pod (server.ts → drain, 10 min).
+      # Longer ones are finished by the new pod (app.ts → takeover).
+      terminationGracePeriodSeconds: 660
       containers:
         - name: aidlc
           image: {{ include "aidlc.image" . }}
@@ -44,7 +47,13 @@ spec:
             - { name: AIDLC_RUNNER_IMAGE, value: {{ include "aidlc.image" . | quote }} }
             - { name: AIDLC_RUNNER_PULL_SECRET, value: {{ .Values.imagePullSecret | quote }} }
             - { name: AIDLC_RUNNER_SERVICE_ACCOUNT, value: aidlc-runner }
-            - { name: AIDLC_CALLBACK_URL, value: "http://aidlc.{{ .Release.Namespace }}.svc.cluster.local" }
+            # Each run calls back to the control plane that STARTED it (this pod's own address) while it is alive —
+            # that process holds the run's fast path.
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - { name: AIDLC_CALLBACK_URL, value: "http://$(POD_IP):{{ .Values.app.port }}" }
+            # …and if that pod is gone (deploy, crash), any instance finishes the run: see app.ts → takeover.
+            - { name: AIDLC_CALLBACK_FALLBACK_URL, value: "http://aidlc.{{ .Release.Namespace }}.svc.cluster.local" }
             - { name: AIDLC_RUNNER_CPU_REQUEST, value: {{ .Values.sandbox.runner.resources.requests.cpu | quote }} }
             - { name: AIDLC_RUNNER_MEMORY_REQUEST, value: {{ .Values.sandbox.runner.resources.requests.memory | quote }} }
             - { name: AIDLC_RUNNER_MEMORY_LIMIT, value: {{ .Values.sandbox.runner.resources.limits.memory | quote }} }

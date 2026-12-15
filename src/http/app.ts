@@ -591,6 +591,7 @@ export function createApp(opts: AppOptions): App {
             }
             // A failing build turns into a fix: a red CI run on a connected repo opens a work item (when the
             // workspace has switched this on). It goes through the same gated pipeline as anything else.
+            if (event === 'workflow_run' && String(ev.workflow_run?.head_branch || '').startsWith('aidlc/')) ciCache.clear();
             if (event === 'workflow_run' && ev.action === 'completed' && ev.workflow_run?.conclusion === 'failure' && ev.installation?.id && ev.repository?.full_name) {
                 await openCiFix(Number(ev.installation.id), String(ev.repository.full_name), ev.workflow_run).catch((e) => console.error('[ci-fix] failed:', e?.message || e));
             }
@@ -1472,6 +1473,7 @@ export function createApp(opts: AppOptions): App {
                     workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch } : null,
                     engine: engine || null, runs: mine, ...sum, meta: (await store.docGet<WiMeta>(tid, META_DOC, wi.id)) || { source: 'web' },
                     canDecide: !!rule?.allowed, whoDecides: rule?.who || null, whoDecidesFrom: rule?.from || null,
+                    ci: repo && sum.prUrl ? await ciOf(tid, wi.id, repo, String(sum.prUrl)) : null,
                     approvals: engine?.gate && gov.approvalsRequired > 1 && rule?.restricted
                         ? { need: gov.approvalsRequired, have: (await store.docGet<{ approvers: string[] }>(tid, APPROVALS_DOC, approvalKey(wi.id, engine.gate)))?.approvers || [] } : null,
                 });
@@ -2281,6 +2283,43 @@ export function createApp(opts: AppOptions): App {
         };
     }
     /** A red CI run on a connected repository becomes a work item — gated like any other. */
+    // ── CI on the pull requests the pipeline opens ─────────────────────────────────────────────────────
+    // What GitHub Actions says about the PR's latest commit: shown at the PR and merge gates, so nobody approves or
+    // merges a red pull request without seeing it. Read through the Actions API (the app's "Actions: read"), cached briefly.
+    interface CiState { state: 'passing' | 'failing' | 'running' | 'none' | 'unknown'; checks: number; failing: Array<{ name: string; url: string }>; inProgress: number; url?: string; sha?: string; at: string; note?: string }
+    const ciCache = new Map<string, { at: number; v: CiState }>();
+    async function ciOf(tid: string, wid: string, repo: { fullName: string; installationId: string }, prUrl: string): Promise<CiState | null> {
+        const num = /\/pull\/(\d+)/.exec(prUrl)?.[1]; if (!num) return null;
+        const key = `${tid}/${wid}/${num}`, hit = ciCache.get(key);
+        if (hit && Date.now() - hit.at < 45_000) return hit.v;
+        const at = new Date().toISOString(), unknown = (note: string): CiState => ({ state: 'unknown', checks: 0, failing: [], inProgress: 0, at, note });
+        let v: CiState;
+        try {
+            const inst = (await ctxFor(tid).listInstallations()).find((i) => i.id === repo.installationId);
+            const cfg = ghApp();
+            const token = inst?.kind === 'app' && cfg
+                ? (await mintInstallationToken(cfg, inst.installationId, { repositories: [repo.fullName.split('/').pop()!], permissions: { actions: 'read', pull_requests: 'read', metadata: 'read' } })).token
+                : await secrets.get(ctxFor(tid), 'GITHUB_TOKEN');
+            if (!token) v = unknown('no GitHub access to read CI');
+            else {
+                const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+                const H = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'sliploop' };
+                const get = async (u: string) => { const r = await fetch(`${api}${u}`, { headers: H, signal: AbortSignal.timeout(8000) }); if (!r.ok) throw new Error(`GitHub ${r.status}`); return r.json() as Promise<any>; };
+                const pr = await get(`/repos/${repo.fullName}/pulls/${num}`);
+                const sha = String(pr?.head?.sha || '');
+                const runs: any[] = sha ? ((await get(`/repos/${repo.fullName}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=50`)).workflow_runs || []) : [];
+                // The newest run of each workflow is the one that counts (a re-run replaces an earlier failure).
+                const latest = new Map<string, any>(); for (const r of runs) { const k = String(r.workflow_id ?? r.name); const was = latest.get(k); if (!was || String(r.created_at) > String(was.created_at)) latest.set(k, r); }
+                const list = [...latest.values()];
+                const failing = list.filter((r) => r.status === 'completed' && ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(String(r.conclusion))).map((r) => ({ name: String(r.name || 'workflow').slice(0, 80), url: String(r.html_url || '') }));
+                const inProgress = list.filter((r) => r.status !== 'completed').length;
+                v = { state: !list.length ? 'none' : failing.length ? 'failing' : inProgress ? 'running' : 'passing', checks: list.length, failing, inProgress, url: `${prUrl}/checks`, sha: sha.slice(0, 12), at };
+            }
+        } catch (e: any) { v = unknown(`could not read CI (${String(e?.message || e).slice(0, 80)})`); }
+        ciCache.set(key, { at: Date.now(), v }); if (ciCache.size > 2000) for (const k of ciCache.keys()) { ciCache.delete(k); if (ciCache.size <= 1500) break; }
+        return v;
+    }
+
     async function openCiFix(installationGhId: number, fullName: string, run: any): Promise<void> {
         const inst = await store.getInstallationByGh(installationGhId);
         if (!inst) return;

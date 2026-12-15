@@ -62,6 +62,10 @@ function reqFor(deps: LoopDeps, runId: string, tool: string, args: Record<string
     };
 }
 
+// How much of a model turn, a tool call and a tool result the run trace keeps. These are what a person reads in the
+// Reasoning tab, so they are kept whole for any normal turn; only a very large blob (a whole file, a huge listing) is
+// cut, and then the cut is marked. (They are not sent back to the model — this is the trace only.)
+const TRACE_TEXT = 20_000, TRACE_ARGS = 8_000, TRACE_RESULT = 8_000;
 // Compact a tool arg/result for an event payload (never ship huge blobs through the event stream).
 function brief(v: unknown, max = 600): string {
     try { const s = typeof v === 'string' ? v : JSON.stringify(v); return s.length > max ? s.slice(0, max) + '…' : s; } catch { return ''; }
@@ -174,7 +178,7 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
         const activeDecls = writeLocked ? writePhaseDecls : (forceFinal ? [] : decls);
         const mt = await deps.model.generate({ system: sys, context, messages: windowForModel(messages), tools: activeDecls, trace, thinking: deps.thinking });
         spentTokens += mt.usage?.totalTokens || 0;
-        deps.sink?.emit({ type: 'model.turn', level: 'debug', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { turn, tokens: mt.usage?.totalTokens || 0, cachedTokens: mt.usage?.cachedTokens || 0, thinkingTokens: mt.usage?.thinkingTokens || 0, latencyMs: Date.now() - t0, text: mt.text ? brief(mt.text, 400) : undefined, toolCalls: (mt.toolCalls || []).map((c) => c.name) } });
+        deps.sink?.emit({ type: 'model.turn', level: 'debug', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { turn, tokens: mt.usage?.totalTokens || 0, cachedTokens: mt.usage?.cachedTokens || 0, thinkingTokens: mt.usage?.thinkingTokens || 0, latencyMs: Date.now() - t0, text: mt.text ? brief(mt.text, TRACE_TEXT) : undefined, toolCalls: (mt.toolCalls || []).map((c) => c.name) } });
         if (maxTokens && spentTokens > maxTokens) {
             return { status: 'error', error: `limit: token budget exceeded (${spentTokens}/${maxTokens})`, messages, spentTokens };
         }
@@ -192,10 +196,10 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
             messages.push({ role: 'assistant', text: mt.text, toolCalls: mt.toolCalls });
 
             for (const call of mt.toolCalls) {
-                deps.sink?.emit({ type: 'tool.called', level: 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, args: brief(call.args) } });
+                deps.sink?.emit({ type: 'tool.called', level: 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, args: brief(call.args, TRACE_ARGS) } });
                 const tCall = Date.now();
                 const outcome = await brokerRequest(reqFor(deps, runId, call.name, call.args), deps.log);
-                deps.sink?.emit({ type: 'tool.result', level: outcome.decision === 'EXECUTE' && outcome.result?.ok ? 'info' : outcome.decision === 'DENY' ? 'warn' : 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, decision: outcome.decision, ok: outcome.decision === 'EXECUTE' ? !!outcome.result?.ok : false, durationMs: Date.now() - tCall, summary: outcome.decision === 'DENY' ? outcome.reason : brief(outcome.result?.output, 300) } });
+                deps.sink?.emit({ type: 'tool.result', level: outcome.decision === 'EXECUTE' && outcome.result?.ok ? 'info' : outcome.decision === 'DENY' ? 'warn' : 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, decision: outcome.decision, ok: outcome.decision === 'EXECUTE' ? !!outcome.result?.ok : false, durationMs: Date.now() - tCall, summary: outcome.decision === 'DENY' ? outcome.reason : brief(outcome.result?.output, TRACE_RESULT) } });
 
                 if (outcome.decision === 'PROPOSE') {
                     proposals += 1;
@@ -296,10 +300,10 @@ async function stepStreamImpl(deps: LoopDeps, messages: Msg[], runId: string, em
         if (mt.toolCalls && mt.toolCalls.length) {
             messages.push({ role: 'assistant', text: mt.text, toolCalls: mt.toolCalls });
             for (const call of mt.toolCalls) {
-                deps.sink?.emit({ type: 'tool.called', level: 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, args: brief(call.args) } });
+                deps.sink?.emit({ type: 'tool.called', level: 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, args: brief(call.args, TRACE_ARGS) } });
                 const tCall = Date.now();
                 const outcome = await brokerRequest(reqFor(deps, runId, call.name, call.args), deps.log);
-                deps.sink?.emit({ type: 'tool.result', level: outcome.decision === 'EXECUTE' && outcome.result?.ok ? 'info' : outcome.decision === 'DENY' ? 'warn' : 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, decision: outcome.decision, ok: outcome.decision === 'EXECUTE' ? !!outcome.result?.ok : false, durationMs: Date.now() - tCall, summary: outcome.decision === 'DENY' ? outcome.reason : brief(outcome.result?.output, 300) } });
+                deps.sink?.emit({ type: 'tool.result', level: outcome.decision === 'EXECUTE' && outcome.result?.ok ? 'info' : outcome.decision === 'DENY' ? 'warn' : 'info', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { name: call.name, decision: outcome.decision, ok: outcome.decision === 'EXECUTE' ? !!outcome.result?.ok : false, durationMs: Date.now() - tCall, summary: outcome.decision === 'DENY' ? outcome.reason : brief(outcome.result?.output, TRACE_RESULT) } });
                 if (outcome.decision === 'PROPOSE') {
                     proposals += 1;
                     if (proposals > deps.agent.limits.maxProposals) {

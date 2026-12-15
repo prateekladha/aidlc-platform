@@ -1138,6 +1138,10 @@ a{color:inherit;text-decoration:none}
 .trow:last-child{border-bottom:0}.trow:hover{background:var(--surface-2)}
 .trow .tt{min-width:0}.trow .tt b{font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.trow .tt .sub{font-size:11.5px;color:var(--faint);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trow .meta{font-family:var(--font-m);font-size:11.5px;color:var(--faint);display:flex;align-items:center;gap:10px;white-space:nowrap}
+.ciline{font-size:12.5px;margin:2px 0 10px;line-height:1.5;overflow-wrap:anywhere}.ciline.bad{color:var(--crit)}.ciline.ok{color:var(--good)}.ciline.run{color:var(--warn)}.ciline.dim{color:var(--faint)}.ciline a{color:inherit;font-weight:600}
+#c-meta .prlink.cibad{color:var(--crit);border-color:var(--crit)}#c-meta .prlink.ciok{color:var(--good)}
+.prlink{color:var(--accent-ink);font-weight:600;text-decoration:none}.prlink:hover{text-decoration:underline}
+#c-meta .prlink{margin-left:6px;padding:2px 8px;border:1px solid var(--border);border-radius:7px;font-size:12px;white-space:nowrap}
 .trow .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none;padding:3px 8px;border:1px solid var(--border);border-radius:7px;font-family:var(--font-b)}
 .trow .prlink:hover{border-color:var(--accent)}
 .feed{display:flex;flex-direction:column;gap:9px;max-height:460px;overflow:auto;font-size:13px;padding-right:4px}
@@ -1327,6 +1331,8 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
 #c-tabpane{min-width:0;overflow-wrap:anywhere}
 #c-tabpane .chip{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 #c-tabpane pre{max-width:100%;box-sizing:border-box}
+.targ{flex-basis:100%}.targ summary{cursor:pointer;overflow-wrap:anywhere}.targ pre.out{margin-top:4px}
+.tfields{margin-top:4px}.tf{margin:0 0 8px}.tfk{font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--faint);margin-bottom:2px}.tfv{font-size:12.5px;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
 #c-tabpane .turn,#c-tabpane .tstep{min-width:0;max-width:100%}
 .prose{font-size:13px;line-height:1.6;color:var(--fg);margin:2px 0 12px}.prose p{margin:0 0 8px}.prose ol{margin:0 0 8px;padding-left:20px}.prose li{margin:0 0 6px}.prose code{font-family:var(--font-m);font-size:11.5px;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:0 4px}
 .trun{border:1px solid var(--border);border-radius:8px;padding:7px 10px;margin-bottom:6px;font-size:12px}.trun summary{cursor:pointer;overflow-wrap:anywhere}.trun summary code{font-family:var(--font-m);font-size:11.5px}.trun[open] summary{margin-bottom:6px}.trun .okc{color:var(--good);font-weight:700}.trun .bad{color:var(--crit);font-weight:700}.trun pre.out{margin-top:6px}
@@ -1997,8 +2003,8 @@ async function api(path,body,method){
 }
 // Run data is written by sandboxes. Renderers print some fields as numbers or as CSS class names without
 // escaping, so make sure those fields really are numbers / plain tokens before anything is rendered.
-var NUM_KEYS={score:1,bar:1,revision:1,humanEdits:1,passed:1,failed:1,blocked:1,attempts:1,regressions:1,performance:1,accessibility:1,bestPractices:1,seo:1,durationMs:1,loadMs:1,fcpMs:1,ttfbMs:1,domContentLoadedMs:1,requests:1,transferKb:1,violations:1,serious:1,nodes:1,filesEmbedded:1,added:1,removed:1,unchanged:1,tokens:1,lines:1,bytes:1,exitCode:1,costTokens:1,repairAttempts:1,spentTokens:1,errors:1,failures:1,total:1,weight:1};
-var ARR_KEYS={groups:1,members:1,unmet:1,files:1,items:1,criteria:1,runs:1,events:1,filesTouched:1,acceptanceCriteria:1,outOfScope:1,questions:1,requirements:1,conversation:1,path:1,reached:1,top:1,docs:1,features:1,paths:1,points:1,proposals:1,entries:1};   // (not "metrics": Settings → Integrations returns an object under that name)
+var NUM_KEYS={checks:1,inProgress:1,score:1,bar:1,revision:1,humanEdits:1,passed:1,failed:1,blocked:1,attempts:1,regressions:1,performance:1,accessibility:1,bestPractices:1,seo:1,durationMs:1,loadMs:1,fcpMs:1,ttfbMs:1,domContentLoadedMs:1,requests:1,transferKb:1,violations:1,serious:1,nodes:1,filesEmbedded:1,added:1,removed:1,unchanged:1,tokens:1,lines:1,bytes:1,exitCode:1,costTokens:1,repairAttempts:1,spentTokens:1,errors:1,failures:1,total:1,weight:1};
+var ARR_KEYS={failing:1,groups:1,members:1,unmet:1,files:1,items:1,criteria:1,runs:1,events:1,filesTouched:1,acceptanceCriteria:1,outOfScope:1,questions:1,requirements:1,conversation:1,path:1,reached:1,top:1,docs:1,features:1,paths:1,points:1,proposals:1,entries:1};   // (not "metrics": Settings → Integrations returns an object under that name)
 function cleanData(o,depth){
   depth=depth||0; if(o===null||typeof o!=='object'||depth>12) return o;
   if(Array.isArray(o)){ for(var i=0;i<o.length;i++) o[i]=cleanData(o[i],depth+1); return o; }
@@ -2691,6 +2697,14 @@ async function topUp(amountInr,btn){ setMsg('s-topupmsg',''); btn.disabled=true;
 var STATUS_META={running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused']};
 function statusChip(st){ var m=STATUS_META[st]||['mut',st||'—']; return '<span class="chip '+m[0]+'">'+(m[0]==='mut'?'':'<span class="dot" style="background:var(--'+(m[0]==='acc'?'accent':m[0])+')"></span> ')+esc(m[1])+'</span>'; }
 function prOf(u){ return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
+// CI on the pull request, as one line: shown wherever someone is about to approve or merge it.
+function ciHtml(ci){ if(!ci) return '';
+  if(ci.state==='failing') return '<div class="ciline bad">✗ CI failing on the pull request: '+ci.failing.map(function(f){ return /^https:\/\//.test(f.url)?'<a href="'+esc(f.url)+'" target="_blank" rel="noopener">'+esc(f.name)+' ↗</a>':esc(f.name); }).join(', ')+'. Check whether this change caused it before approving.</div>';
+  if(ci.state==='running') return '<div class="ciline run">… CI running ('+(ci.checks-ci.inProgress)+' of '+ci.checks+' finished)</div>';
+  if(ci.state==='passing') return '<div class="ciline ok">✓ CI passing ('+ci.checks+' workflow'+(ci.checks>1?'s':'')+')</div>';
+  if(ci.state==='none') return '<div class="ciline dim">No CI ran on this pull request.</div>';
+  return '<div class="ciline dim">CI status unavailable'+(ci.note?' — '+esc(ci.note):'')+'.</div>'; }
+function prNum(u){ var m=/\/pull\/(\d+)/.exec(String(u||'')); return m?m[1]:''; }
 function miniPipe(w){
   var path=w.path||[], cur=path.indexOf(w.stage);
   return '<span class="minipipe" title="'+esc(path.map(sl).join(' → '))+'">'+path.map(function(s,i){
@@ -2874,7 +2888,8 @@ function renderHeader(){
   if(e.triage){ chips+='<span class="kindtag">'+esc(e.triage.kind)+'</span><span class="mtag">'+esc(e.triage.surface)+' · '+esc(e.triage.complexity)+'</span>';
     (e.triage.risk||[]).filter(function(r){return r!=='standard'}).forEach(function(r){ chips+='<span class="mtag risk">'+esc(r)+'</span>'; }); }
   if(e.repairAttempts) chips+='<span class="mtag risk">repair ×'+esc(e.repairAttempts)+'</span>';
-  $('c-meta').innerHTML=chips+'<span>'+esc(v.repo?v.repo.fullName:'')+' · '+esc(fmtWhen(wi.createdAt))+'</span>';
+  var hpr=prOf(v.prUrl);
+  $('c-meta').innerHTML=chips+'<span>'+esc(v.repo?v.repo.fullName:'')+' · '+esc(fmtWhen(wi.createdAt))+'</span>'+(hpr?' <a class="prlink" href="'+esc(hpr)+'" target="_blank" rel="noopener">Pull request #'+esc(prNum(hpr))+' ↗</a>':'')+(v.ci&&v.ci.state==='failing'?' <a class="prlink cibad" href="'+esc(hpr+'/checks')+'" target="_blank" rel="noopener">✗ CI failing</a>':v.ci&&v.ci.state==='passing'?' <span class="prlink ciok">✓ CI</span>':'');
   var m=STATUS_META[v.status]||['mut',v.status]; $('c-state').className='chip '+m[0]; $('c-state').textContent=(v.stage?sl(v.stage)+' · ':'')+m[1];
   $('c-elapsed').textContent=leadTime();
   $('c-request').textContent=wi.rawRequest; $('c-reqbox').hidden=!wi.rawRequest||wi.rawRequest.trim()===String(wi.title||'').trim();
@@ -2939,7 +2954,8 @@ function renderTab(){
   if(C.tab==='logs'){ pane.innerHTML='<div class="feed" id="c-feed"></div>'; C.feedStage=s; C.feedN=0; C.cmds=[]; appendLogs(); var f=$('c-feed'); f.scrollTop=f.scrollHeight; if(!f.children.length) f.innerHTML='<div class="empty">'+(st==='pending'?'This stage has not run yet.':'No activity recorded for this stage.')+'</div>'; return; }
   if(C.tab==='reasoning'){ pane.innerHTML=reasoningHtml(s)||'<div class="empty">'+(st==='pending'?'This stage has not run yet.':'No model turns recorded for this stage.')+'</div>'; return; }
   if(C.tab==='changes'){ var d=e.dev;
-    pane.innerHTML=d&&d.diff?'<p class="lead" style="font-size:13px;margin-bottom:10px">'+esc(d.diffSummary||'')+'</p>'+(d.branch?kv('Branch','<span class="mono">'+esc(d.branch)+'</span>'):'')+'<div style="margin-top:10px">'+diffHtml(d.diff)+'</div>'
+    var cpr=prOf(C.view.prUrl);
+    pane.innerHTML=d&&d.diff?'<p class="lead" style="font-size:13px;margin-bottom:10px">'+esc(d.diffSummary||'')+'</p>'+(cpr?'<p style="margin:0 0 10px"><a class="prlink" href="'+esc(cpr)+'/files" target="_blank" rel="noopener">See these changes in pull request #'+esc(prNum(cpr))+' on GitHub ↗</a></p>':'')+(d.branch?kv('Branch','<span class="mono">'+esc(d.branch)+'</span>'):'')+'<div style="margin-top:10px">'+diffHtml(d.diff)+'</div>'
       :'<div class="empty">'+(d?'The builder reported no diff.':'No code has been changed yet — the builder stage has not run.')+'</div>'; return; }
   if(C.tab==='tests'){ pane.innerHTML=testsHtml(e); return; }
   if(C.tab==='quality'){ pane.innerHTML=qualityHtml(e.quality&&e.quality[s],s,st); return; }
@@ -3023,29 +3039,32 @@ function costHtml(e){
 // Tool arguments and results arrive as (possibly truncated) JSON text. Show them as a person would read them.
 function looseJson(t){ t=String(t==null?'':t); try{ return JSON.parse(t); }catch(_){ return null; } }
 function unescapeJson(t){ return String(t||'').replace(/\\n/g,'\n').replace(/\\t/g,'  ').replace(/\\"/g,'"').replace(/\\\\/g,'\\'); }
+// Only a very large value is ever cut when the trace is recorded (it then ends in "…"). Say so, instead of leaving a silent "…".
+function cutNote(t){ return /…$/.test(String(t||''))?'<div class="dnote">Only the first part of this was recorded (runs before 15 Dec kept a short preview; newer runs keep it whole unless it is very large).</div>':''; }
 function argsHtml(name,raw){
   var o=looseJson(raw);
   if(o&&typeof o==='object'){
     var cmd=o.cmd||o.command, rest=Object.keys(o).filter(function(k){ return k!=='cmd'&&k!=='command'&&k!=='sandboxId'&&k!=='content'; });
     var h=cmd?'<pre class="out cmd">'+esc(cleanCmd(cmd))+'</pre>':'';
-    if(rest.length) h+='<div class="targs">'+rest.map(function(k){ var v=o[k]; v=typeof v==='string'?v:JSON.stringify(v); return '<span><b>'+esc(k)+'</b> '+esc(String(v).slice(0,200))+'</span>'; }).join('')+'</div>';
-    if(o.content!=null) h+='<div class="dnote">'+Number(String(o.content).length).toLocaleString()+' characters of file content</div>';
+    if(rest.length) h+='<div class="targs">'+rest.map(function(k){ var v=o[k]; v=String(typeof v==='string'?v:JSON.stringify(v,null,2));
+      return v.length>160||v.indexOf('\n')>=0?'<details class="targ"><summary><b>'+esc(k)+'</b> '+esc(v.replace(/\s+/g,' ').slice(0,90))+'…</summary><pre class="out">'+esc(v)+'</pre></details>':'<span><b>'+esc(k)+'</b> '+esc(v)+'</span>'; }).join('')+'</div>';
+    if(o.content!=null) h+='<details class="targ"><summary>'+Number(String(o.content).length).toLocaleString()+' characters of file content</summary><pre class="out">'+esc(String(o.content))+'</pre></details>';
     return h||'<div class="dnote">no arguments</div>';
   }
   var t=String(raw||''); if(!t) return '';
   var m=/"cmd"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t);   // cut off mid-way: still show the command
-  return m?'<pre class="out cmd">'+esc(cleanCmd(unescapeJson(m[1])))+(t.length>=290?'…':'')+'</pre>':'<pre class="out">'+esc(unescapeJson(t))+'</pre>';
+  return (m?'<pre class="out cmd">'+esc(cleanCmd(unescapeJson(m[1])))+'</pre>':'<pre class="out">'+esc(unescapeJson(t))+'</pre>')+cutNote(t);
 }
 function resultHtml(raw,out){
   if(out){ var text=String(out.chunk||''); return '<pre class="out res">'+(text.trim()?esc((out.truncated?'… (earlier output trimmed)\n':'')+text):'(no output)')+'</pre>'; }
   var o=looseJson(raw);
   if(o&&typeof o==='object'){
     if(o.stdout!=null||o.stderr!=null){ var t=String(o.stdout||'')+(o.stderr?'\n'+o.stderr:''); return '<pre class="out res">'+(t.trim()?esc(t):'(no output)')+'</pre>'; }
-    return '<pre class="out res">'+esc(JSON.stringify(o,null,2).slice(0,4000))+'</pre>';
+    return '<pre class="out res">'+esc(JSON.stringify(o,null,2))+'</pre>';
   }
   var t=String(raw||''); if(!t.trim()) return '';
   var m=/"stdout"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t);
-  return '<pre class="out res">'+esc(unescapeJson(m?m[1]:t))+(t.length>=290?'\n… (shortened)':'')+'</pre>';
+  return '<pre class="out res">'+esc(unescapeJson(m?m[1]:t))+'</pre>'+cutNote(t);
 }
 // A model's prose summary: paragraphs, "(1) … (2) …" as a list, `code` as code — in the reading font, not monospace.
 function proseHtml(t){
@@ -3056,10 +3075,22 @@ function proseHtml(t){
     return '<div class="prose">'+(lead?'<p>'+inline(lead)+'</p>':'')+'<ol>'+items.map(function(x){ return '<li>'+inline(x)+'</li>'; }).join('')+'</ol></div>'; }
   return '<div class="prose">'+t.split(/\n{2,}/).map(function(p){ return '<p>'+inline(p).replace(/\n/g,'<br>')+'</p>'; }).join('')+'</div>';
 }
+// A model turn's text is sometimes its final answer as JSON (e.g. the Deploy agent's {"prTitle":…,"prBody":…}),
+// and the trace keeps only its first part. Show it as labelled fields with real line breaks, not as escaped JSON.
+function turnTextHtml(t){
+  t=String(t||''); var trimmed=t.trim();
+  if(trimmed.charAt(0)!=='{') return '<div class="tx">'+esc(t.replace(/…$/,''))+'</div>'+cutNote(t);
+  var fields=[], o=looseJson(trimmed);
+  if(o&&typeof o==='object'&&!Array.isArray(o)) Object.keys(o).forEach(function(k){ var v=o[k]; fields.push([k,typeof v==='string'?v:JSON.stringify(v,null,2)]); });
+  else { var re=/"([A-Za-z0-9_]{1,40})"\s*:\s*"((?:[^"\\]|\\.)*)("?)/g, m; while((m=re.exec(trimmed))){ fields.push([m[1],unescapeJson(m[2]).replace(/…$/,'')]); } }
+  if(!fields.length) return '<div class="tx">'+esc(unescapeJson(t))+'</div>'+cutNote(t);
+  var label=function(k){ var w=k.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').toLowerCase(); return w.replace(/\b(pr|prd|ui|ux|api|ci|url|id)\b/g,function(x){return x.toUpperCase();}).replace(/^./,function(c){return c.toUpperCase();}); };
+  return '<div class="tfields">'+fields.map(function(f){ return '<div class="tf"><div class="tfk">'+esc(label(f[0]))+'</div><div class="tfv">'+esc(f[1])+'</div></div>'; }).join('')+'</div>'+cutNote(t);
+}
 function reasoningHtml(s){
   var all=stageEvents(s), h=[];
   all.forEach(function(e,i){ var d=(e.payload||{}).payload||{};
-    if(e.type==='obs.model.turn'){ h.push('<div class="turn"><div class="th"><b>Model turn '+(Number(d.turn)+1)+'</b><span class="mono dim">'+esc(fmtClock(e.ts))+' · '+Number(d.tokens||0).toLocaleString()+' tok'+(d.latencyMs?' · '+fmtDur(d.latencyMs):'')+'</span></div>'+(d.text?'<div class="tx">'+esc(d.text)+'</div>':'')+((d.toolCalls||[]).length?'<div class="tcs">'+d.toolCalls.map(function(c){ return '<span class="chip mut">'+esc(c.name||c)+'</span>'; }).join('')+'</div>':'')+'</div>'); return; }
+    if(e.type==='obs.model.turn'){ h.push('<div class="turn"><div class="th"><b>Model turn '+(Number(d.turn)+1)+'</b><span class="mono dim">'+esc(fmtClock(e.ts))+' · '+Number(d.tokens||0).toLocaleString()+' tok'+(d.latencyMs?' · '+fmtDur(d.latencyMs):'')+'</span></div>'+(d.text?turnTextHtml(d.text):'')+((d.toolCalls||[]).length?'<div class="tcs">'+d.toolCalls.map(function(c){ return '<span class="chip mut">'+esc(c.name||c)+'</span>'; }).join('')+'</div>':'')+'</div>'); return; }
     if(e.type==='obs.tool.called'){ h.push('<div class="tstep"><div class="tlab">→ <b class="mono">'+esc(d.name)+'</b></div>'+argsHtml(d.name,d.args)+'</div>'); return; }
     if(e.type==='obs.tool.result'){
       // The full output of a sandbox command is recorded separately (sandbox.output) — prefer it to the short summary.
@@ -3195,11 +3226,12 @@ function renderRight(){
     if(round) h='<div class="gatebox"><div class="gh"><b>The '+esc(sl(round.stage))+' agent needs your input</b></div>'+round.questions.map(function(q,i){ return '<label class="ql">'+(i+1)+'. '+esc(q)+'</label><textarea class="inp" rows="2" data-ans="'+i+'"></textarea>'; }).join('')+'<div class="actions"><button class="btn pri sm" id="g-answer">Send answers</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='awaiting_gate'&&v.gate){
     var k=v.gate.kind, q=e.quality&&e.quality[v.gate.stage], lock=can?'':'<p class="gp lock">This gate is decided by '+esc(v.whoDecides||'a workspace owner or admin')+(v.whoDecidesFrom&&v.whoDecidesFrom!=='workspace'?' — set for this '+esc(v.whoDecidesFrom):'')+'.</p>', dis=can?'':' disabled';
-    if(k==='merge_confirmation') h='<div class="gatebox"><div class="gh"><b>PR open — awaiting merge</b></div><p class="gp">The pull request is approved and open. <b>Nothing is deployed yet.</b> Merge it on GitHub, then confirm here so the pipeline reflects reality.</p>'+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Open the pull request ↗</a>':'')+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>Confirm merged &amp; deployed</button></div><p class="gp" style="margin-top:8px">Not merged yet? Leave this open — it keeps waiting.</p><div class="setmsg" id="g-err"></div></div>';
+    if(k==='merge_confirmation') h='<div class="gatebox"><div class="gh"><b>PR open — awaiting merge</b></div><p class="gp">The pull request is approved and open. <b>Nothing is deployed yet.</b> Merge it on GitHub, then confirm here so the pipeline reflects reality.</p>'+ciHtml(v.ci)+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Open the pull request ↗</a>':'')+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>Confirm merged &amp; deployed</button></div><p class="gp" style="margin-top:8px">Not merged yet? Leave this open — it keeps waiting.</p><div class="setmsg" id="g-err"></div></div>';
     else if(k==='coverage_review') h='<div class="gatebox"><div class="gh"><b>'+((e.coverage&&e.coverage[v.gate.stage]&&e.coverage[v.gate.stage].unmet.length)||0)+' required instruction(s) not covered</b></div><p class="gp">'+esc(sl(v.gate.stage))+' did not address every instruction, and it cannot pass these on its own. Re-run the stage to try again, or defer each one explicitly.</p>'+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>↻ Re-run stage</button><button class="btn sm" id="g-coverage">Review &amp; defer</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
     if(v.approvals) lock+='<p class="gp"><b>'+v.approvals.have.length+' of '+v.approvals.need+' approvals</b>'+(v.approvals.have.length?' — '+esc(v.approvals.have.map(who).join(', ')):'')+'</p>';
     if(k==='merge_confirmation'||k==='coverage_review'){}
     else h='<div class="gatebox"><div class="gh"><b>'+esc(gateLabel(k))+'</b>'+(q?'<span class="chip '+(q.pass?'good':'warn')+'" style="margin-left:auto">Q '+q.score+'</span>':'')+'</div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+lock
+      +(k==='pr_approval'?ciHtml(v.ci):'')+(k==='pr_approval'&&pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a><p class="gp dim" style="margin-top:0">It is a draft pull request. Read the changes and comment on GitHub, then come back here to approve, request changes or reject. Approving does not merge it; you merge on GitHub.</p>':'')
       +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>'+(k==='pr_approval'?'Approve the pull request':k==='prd_approval'?'Approve PRD':'Approve')+'</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='failed'){
     var lastErr=''; for(var i=C.events.length-1;i>=0;i--){ var ev=C.events[i]; if(ev.type==='error'||ev.type==='run.error'){ lastErr=String((ev.payload||{}).error||''); break; } }

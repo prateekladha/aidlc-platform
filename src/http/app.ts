@@ -557,6 +557,24 @@ export function createApp(opts: AppOptions): App {
             } finally { use.open--; }
         }
 
+        // A long step renews its repository token (GitHub App tokens last one hour): a fresh one, for THIS step's repository
+        // only, while the step is live. A tenant-supplied token does not expire and is not re-issued here.
+        if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && seg[3] === 'github-token') {
+            const rid = seg[2];
+            let tid: string | null;
+            if (hub.has(rid)) { if (!hub.authorize(rid, req.headers.authorization)) return send(res, 401, { error: 'not authorized for this run' }); tid = hub.tenantOf(rid); }
+            else { const t = await takeover(rid, req.headers.authorization); if (t.status) return send(res, t.status, { error: t.error }); tid = t.run!.tid; }
+            if (!tid) return send(res, 410, { error: 'run is no longer active' });
+            const c = ctxFor(tid); const run = await c.getRun(rid);
+            if (!run || (run.state !== 'running' && run.state !== 'queued')) return send(res, 410, { error: 'this step has ended' });
+            const wi = await c.getWorkItem(run.workItemId); const repo = wi ? await c.getRepo(wi.repoId) : null;
+            const inst = repo ? (await c.listInstallations()).find((i) => i.id === repo.installationId) : null;
+            if (!repo || !inst) return send(res, 404, { error: 'no repository connection for this step' });
+            if (inst.kind !== 'app') return send(res, 204, {});
+            try { return send(res, 200, { token: await deps.github.mintRepoToken(inst.installationId, repo.fullName) }); }
+            catch (e: any) { return send(res, 502, { error: `could not renew the repository token: ${String(e?.message || e).slice(0, 200)}` }); }
+        }
+
         // A run stores an artifact (screenshot, test video, report). Kept with the workspace's records.
         if (m === 'POST' && seg[0] === 'internal' && seg[1] === 'runs' && seg[2] && seg[3] === 'artifacts') {
             const rid = seg[2];

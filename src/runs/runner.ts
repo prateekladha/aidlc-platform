@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import { executeJob, type RunJob } from './job';
 import { setArtifactSink } from '../engine/orchestrator/artifacts';
+import { setGithubTokenSource } from './engine.aidlc.local';
 
 interface JobFile { job: RunJob; callback: { url: string; token: string; fallbackUrl?: string } }
 
@@ -55,6 +56,13 @@ async function main(): Promise<number> {
         job = got.job; callback = got.callback;
     } else { job = onDisk.job as RunJob; callback = onDisk.callback as JobFile['callback']; }
 
+    // A repository token lasts an hour; a long step asks the control plane for a fresh one (scoped to this step's repo).
+    setGithubTokenSource(async () => {
+        try {
+            const r = await reach(callback, '/github-token', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${callback.token}` }, body: '{}' });
+            return r.status === 200 ? String(((await r.json()) as { token?: string }).token || '') || null : null;
+        } catch { return null; }
+    });
     // Screenshots / test video / reports go to the control plane over the same run-scoped callback.
     setArtifactSink(async (a) => {
         try {

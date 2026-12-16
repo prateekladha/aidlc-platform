@@ -93,7 +93,23 @@ export async function ensureLocalClone(fullName: string, token?: string): Promis
 
 /** Real push/PR deploy port for LOCAL mode: commit the worktree, push the branch to origin (via local gh),
  *  open a DRAFT PR (honest: PR open, NOT merged — that is the human gate). Replaces the no-push local port. */
-function makePushDeployPort(baseBranch: string, fullName: string, token?: string): DeployPort {
+/** Where a fresh repository token comes from (the runner sets it: the control plane mints one for this run's repository).
+ *  A GitHub App installation token lasts ONE hour; a step can run longer — and its final save must still push. */
+let tokenSource: (() => Promise<string | null>) | null = null;
+export function setGithubTokenSource(fn: (() => Promise<string | null>) | null): void { tokenSource = fn; }
+export class RepoToken {
+    private at = Date.now();
+    constructor(private t?: string) {}
+    /** The token, renewed first when it is older than 45 minutes (no-op for a token that never expires: no source). */
+    async get(): Promise<string | undefined> {
+        if (this.t && tokenSource && Date.now() - this.at > 45 * 60_000) {
+            const fresh = await tokenSource().catch(() => null);
+            if (fresh) { this.t = fresh; this.at = Date.now(); }
+        }
+        return this.t;
+    }
+}
+function makePushDeployPort(baseBranch: string, fullName: string, tok: RepoToken): DeployPort {
     const sbxRoot = process.env.AIDLC_SANDBOX_ROOT || path.join(os.tmpdir(), 'aidlc-sandboxes');
     return {
         async openPr(branch: string, body: string): Promise<{ prUrl: string }> {
@@ -106,6 +122,7 @@ function makePushDeployPort(baseBranch: string, fullName: string, token?: string
             const title = (md.split('\n').find((l) => l.trim()) || `AIDLC: ${branch}`).replace(/^#+\s*/, '').slice(0, 72);
             await sh(wt, 'git add -A');
             await sh(wt, `git ${AUTHOR()} commit -m ${shq(title)} --no-verify`);
+            const token = await tok.get();
             const push = await sh(wt, `git ${ghAuth(token)} push -u origin ${shq(branch)} --force-with-lease`);
             if (push.code !== 0) return { prUrl: `push-failed://${branch} :: ${push.out.slice(-300)}` };
             // Token present → open the PR via REST (works headless). Else fall back to the gh CLI (local dev).
@@ -240,6 +257,7 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
     // installation token, or the tenant's fine-grained PAT). Without one, fall back to local `gh`
     // (operator dev mode only — a sandbox has no gh auth).
     const ghToken = job.secrets.GITHUB_TOKEN || undefined;
+    const gh = new RepoToken(ghToken);   // renewed when a long step needs it later (pushes, the pull request)
     const repoRoot = await ensureLocalClone(job.repo.fullName, ghToken);
     await emit('local.clone_ready', { repo: job.repo.fullName, auth: ghToken ? 'token' : 'gh-cli' });
 
@@ -311,12 +329,12 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
     }
 
     const log = new InMemoryDecisionLog();
-    const pushDeploy = makePushDeployPort(job.repo.defaultBranch, job.repo.fullName, ghToken);
+    const pushDeploy = makePushDeployPort(job.repo.defaultBranch, job.repo.fullName, gh);
     const portsFactory = (_repoFullName: string): AidlcServicePorts => {
         const ports = makeLocalAidlcPorts(store, repoRoot);
         // After a building stage the engine commits + pushes the work branch (so the PR has a head, and so a
         // later step can restore it).
-        ports.sandbox.commitAndPush = (sandboxId, message) => commitAndPushBranch(sandboxId, `aidlc/${sandboxId}`, message, ghToken);
+        ports.sandbox.commitAndPush = async (sandboxId, message) => commitAndPushBranch(sandboxId, `aidlc/${sandboxId}`, message, await gh.get());
         return { ...ports, deploy: pushDeploy };   // real push/PR deploy port
     };
 
@@ -360,7 +378,7 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
         else done = await sup.deferRequirement(itemId, a.reqId, a.reason, a.by);
     };
     try {
-        await (softLimit ? Promise.race([body(), new Promise<never>((_, rej) => { limitTimer = setTimeout(() => rej(new Error(`the step reached its ${Math.round((job.timeLimitMs || 0) / 60000)}-minute limit — the work so far is saved on the branch; re-run the stage to continue from it`)), softLimit); limitTimer.unref?.(); })]) : body());
+        await (softLimit ? Promise.race([body(), new Promise<never>((_, rej) => { limitTimer = setTimeout(() => rej(new Error(`the step reached its ${Math.round((job.timeLimitMs || 0) / 60000)}-minute limit and was stopped; re-run the stage to continue from where it got to`)), softLimit); limitTimer.unref?.(); })]) : body());
     } catch (e) { thrown = e; } finally { if (limitTimer) clearTimeout(limitTimer); }
 
     // Whatever happened, the work must outlive this sandbox: push what is in the worktree and persist the
@@ -369,7 +387,7 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
     let pushError = '';
     if (final?.sandbox) {
         // Publish an absent, empty branch only while no pull request holds the work.
-        const res = await commitAndPushBranch(final.sandbox.sandboxId, final.sandbox.branch, `Sliploop: checkpoint (${final.status.stage})`, ghToken, { publishIfAbsent: !realPr(final.deploy?.prUrl) }).catch((e) => { pushError = String(e?.message || e); return null; });
+        const res = await commitAndPushBranch(final.sandbox.sandboxId, final.sandbox.branch, `Sliploop: checkpoint (${final.status.stage})`, await gh.get(), { publishIfAbsent: !realPr(final.deploy?.prUrl) }).catch((e) => { pushError = String(e?.message || e); return null; });
         // Remember the commit the work reached (pushed or not): the next sandbox must find it on the branch.
         const wtDir = path.join(sbxRoot(), final.sandbox.sandboxId);
         const head = res?.head || (fs.existsSync(path.join(wtDir, '.git')) ? String((await sh(wtDir, 'git rev-parse HEAD')).out).trim() : '');

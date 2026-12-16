@@ -3086,3 +3086,29 @@ it('sandbox commands: a command over the limit is stopped whole and reported as 
         assert.strictEqual(f.exitCode, 3, 'an ordinary failure keeps its own exit code'); assert.ok(!/TIMED OUT/.test(f.stderr));
     } finally { if (keep === undefined) delete process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS; else process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS = keep; }
 });
+
+it('repository token: a long step renews it (tokens last an hour) — only with its own run token, only while live', async () => {
+    const { RepoToken, setGithubTokenSource } = await import('../runs/engine.aidlc.local');
+    let asked = 0; setGithubTokenSource(async () => { asked++; return 'fresh-token'; });
+    try {
+        const t = new RepoToken('old-token');
+        assert.strictEqual(await t.get(), 'old-token', 'a young token is used as is'); assert.strictEqual(asked, 0);
+        (t as any).at = Date.now() - 50 * 60_000;
+        assert.strictEqual(await t.get(), 'fresh-token', 'an old one is renewed first'); assert.strictEqual(asked, 1);
+        assert.strictEqual(await t.get(), 'fresh-token'); assert.strictEqual(asked, 1, 'and then reused');
+        assert.strictEqual(await new RepoToken(undefined).get(), undefined, 'no token (gh CLI): nothing to renew');
+    } finally { setGithubTokenSource(null); }
+    // The endpoint: a token connection never expires (204); an outsider is refused; an ended step gets nothing.
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    await settled(h, w, wid);
+    const { TenantContext } = await import('../tenancy/context'); const c = new TenantContext(h.store, w.tid);
+    const run = await c.createRun({ workItemId: wid, state: 'running', costTokens: 0, action: 'message' } as any);
+    const reg = h.app.hub.register(run.id, w.tid, async () => undefined, {});
+    const ask = (token: string) => call(h.base, 'POST', `/internal/runs/${run.id}/github-token`, { token, body: {} });
+    assert.strictEqual((await ask('nope')).status, 401);
+    assert.strictEqual((await ask(reg.token)).status, 204, 'a tenant-supplied token is not re-issued');
+    await c.updateRun(run.id, { state: 'failed' });
+    assert.strictEqual((await ask(reg.token)).status, 410, 'an ended step gets nothing');
+    h.app.hub.release(run.id);
+});

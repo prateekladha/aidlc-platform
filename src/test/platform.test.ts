@@ -2972,7 +2972,10 @@ it('CI on the pull request: shown at the PR gate, and "fix the CI failure" sends
         assert.deepStrictEqual([f2.status, f2.json.workItemId, f2.json.existing], [200, f1.json.workItemId, true], 'asking twice opens nothing new');
         const fu = (await items(h, w)).find((x) => x.id === f1.json.workItemId);
         assert.match(fu.title, /^Fix tests already failing on main \(CI\)/); assert.strictEqual(fu.source, 'ci'); assert.match(fu.rawRequest, /not caused by the change in pull request #1/);
-        assert.match(fu.rawRequest, /46 failed, 743 passed/); assert.match(fu.rawRequest, /Do not skip, disable or loosen a test/);
+        assert.match(fu.rawRequest, /46 failed, 743 passed/); assert.match(fu.rawRequest, /Goal: these tests pass on main because their root cause is fixed/);
+        assert.doesNotMatch(fu.rawRequest, /skip, disable or loosen|Run the whole test suite/, 'how-to-work rules are not requirements the Fix stage must prove');
+        const fuMeta = (await call(h.base, 'GET', `${T}/work-items/${f1.json.workItemId}`, { token: w.token })).json.meta;
+        assert.match(fuMeta.guidance, /Never skip, disable or loosen a test/, '…they travel as standing guidance for every stage');
         assert.strictEqual((await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json.meta.ciFollowup, f1.json.workItemId, 'the original remembers its follow-up');
         assert.strictEqual((await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json.status, 'awaiting_gate', 'and is left as it was');
         await settled(h, w, f1.json.workItemId);

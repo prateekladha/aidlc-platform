@@ -2030,11 +2030,15 @@ export function createApp(opts: AppOptions): App {
                     const facts = await ciFailureFacts(tid, repo, ci);
                     const raw = [`CI is failing on ${repo.fullName}, and the failures are not caused by the change in pull request #${/\/pull\/(\d+)/.exec(prUrl)?.[1]} ("${wi!.title}") — the same tests fail without it.`, '',
                         ...facts, '',
-                        `Work on ${repo.defaultBranch}. Reproduce the failing tests, find the root cause, and make the smallest change that makes them pass for the right reason.`,
-                        'Do not skip, disable or loosen a test to make it pass. If a test is wrong rather than the code, say why before changing it.',
-                        'Run the whole test suite before you finish and report what passed.'].join('\n').slice(0, 7900);
+                        `Goal: these tests pass on ${repo.defaultBranch} because their root cause is fixed.`].join('\n').slice(0, 7900);
+                    // HOW to work is standing guidance for every stage — not part of the request, where each sentence would become
+                    // a requirement the Fix stage must "prove" (it cannot show a full-suite run or a branch name; Testing runs the suite).
+                    const guidance = [`This work item fixes tests that already fail on ${repo.defaultBranch}; it starts from ${repo.defaultBranch}.`,
+                        'Reproduce the failures first, then find the root cause; make the smallest change that fixes it for the right reason.',
+                        'Never skip, disable or loosen a test to make it pass. If a test itself is wrong rather than the code, say why before changing it.',
+                        'Say in your output which tests you ran and their result.'].join(' ');
                     const failing = ci.failing.map((f) => f.name).join(', ');
-                    const nw = await openWork(tid, auth.user, { repo, title: `Fix tests already failing on ${repo.defaultBranch} (${failing})`.slice(0, 120), rawRequest: raw, source: 'ci',
+                    const nw = await openWork(tid, auth.user, { repo, title: `Fix tests already failing on ${repo.defaultBranch} (${failing})`.slice(0, 120), rawRequest: raw, guidance, source: 'ci',
                         signal: { kind: 'ci_failure', title: `${failing} failing on ${repo.fullName}`, detail: `Found on pull request for "${wi!.title}"`, source: 'GitHub Actions', link: ci.failing[0]?.url || prUrl },
                         detail: { from: wid } });
                     await docMutate<WiMeta>(store, tid, META_DOC, wid, (now) => ({ ...(now || meta), ciFollowup: nw.id }));

@@ -1197,6 +1197,11 @@ pre.out.code{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-ra
 .bc a:hover,.bc button:hover{color:var(--fg);text-decoration:underline}.bc a:focus-visible,.bc button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
 .bc [aria-current]{color:var(--fg);font-weight:600;overflow:hidden;text-overflow:ellipsis;max-width:320px}
 @media(max-width:640px){.bc li:not(:first-child):not(:last-child):not(:nth-last-child(2)){display:none}.bc a,.bc button{max-width:120px}.bc [aria-current]{max-width:150px}}
+.advice{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:10px 0;background:var(--surface)}
+.advice summary{cursor:pointer;display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-size:12.5px;list-style:none}.advice summary::-webkit-details-marker{display:none}
+.advice .dlabel{margin-top:10px}.advice .gp{margin:4px 0 0}
+.advlist{margin:4px 0 0;padding-left:18px;font-size:13px;line-height:1.5}.advlist li{margin:4px 0}.advlist .dim{font-size:12px}
+.advdraft{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;line-height:1.5;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:9px 11px;margin:6px 0 0;font-family:var(--font-b)}
 .lbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}.lbar .lsearch{flex:1 1 240px;max-width:420px}.lbar .pills{margin:0}
 .lpager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px;font-size:12.5px;color:var(--muted)}
 .prlink{color:var(--accent-ink);font-weight:600;text-decoration:none}.prlink:hover{text-decoration:underline}
@@ -3266,6 +3271,39 @@ var STATUS_META={closed:['mut','closed'],running:['acc','running'],queued:['acc'
 function statusChip(st){ var m=STATUS_META[st]||['mut',st||'—']; return '<span class="chip '+m[0]+'">'+(m[0]==='mut'?'':'<span class="dot" style="background:var(--'+(m[0]==='acc'?'accent':m[0])+')"></span> ')+esc(m[1])+'</span>'; }
 function prOf(u){ return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
 // CI on the pull request, as one line: shown wherever someone is about to approve or merge it.
+// ---- gate recommendation: what the stage's own reviewers found, turned into a decision you can act on ----
+function firstSentence(t,max){ t=String(t||'').replace(/\s+/g,' ').trim(); var m=/^[\s\S]*?[.!?](\s|$)/.exec(t); t=(m?m[0]:t).trim(); return t.length>(max||220)?t.slice(0,(max||220)-1)+'…':t; }
+/** The sentences of a reviewer's note that say what is wrong or missing (praise is left out); the first one if none do. */
+function critical(t,max){ var ss=String(t||'').replace(/\s+/g,' ').trim().match(/[^.!?]+[.!?]*/g)||[];
+  var bad=ss.filter(function(x){ return /\b(not|no|never|missing|lacks?|without|fails?|failing|should|must|however|but|unclear|unverified|unproven|doesn't|isn't|wasn't|cannot|can't|only)\b/i.test(x); }).map(function(x){ return x.trim(); });
+  var out=(bad.length?bad:[ss[0]||'']).join(' ').trim(); return out.length>(max||320)?out.slice(0,(max||320)-1)+'…':out; }
+function gateAdvice(v,e,stage){
+  var q=e.quality&&e.quality[stage], cov=e.coverage&&e.coverage[stage], reqs={}; (e.requirements||[]).forEach(function(r){ reqs[r.id]=r.text; });
+  var gaps=((cov&&cov.items)||[]).filter(function(it){ return it.status&&it.status!=='met'; }).map(function(it){ return {id:it.reqId,text:reqs[it.reqId]||it.reqId,status:it.status,why:it.evidence||''}; });
+  var bar=q&&q.bar!=null?q.bar:80, weak=((q&&q.criteria)||[]).filter(function(c){ return c.score!=null&&c.score<bar; }).sort(function(a,b){ return a.score-b.score; });
+  var art=(stage==='dev'||stage==='fix')?e.dev:stage==='prd'?e.prd:stage==='ux'?e.design:stage==='testing'?e.tests:stage==='deploy'?e.deploy:null;
+  var found=art&&(art.rootCause||(stage==='prd'&&art.problem)||'')||'', changed=art&&(art.diffSummary||(stage==='ux'&&art.spec)||'')||'';
+  var testsRed=e.tests&&e.tests.verdict==='red'&&(stage==='testing'||stage==='deploy');
+  if(!q&&!cov&&!found&&!changed) return null;
+  var ok=(!q||q.pass)&&!gaps.length&&!testsRed;
+  var lines=[]; weak.slice(0,4).forEach(function(c){ lines.push('- '+c.name+': '+critical(c.feedback,320)); });
+  gaps.slice(0,5).forEach(function(g){ lines.push('- Not '+(g.status==='partial'?'fully ':'')+'done: '+firstSentence(g.text,140)+(g.why?' — '+critical(g.why,260):'')); });
+  if(testsRed) lines.unshift('- Tests are failing: '+firstSentence((e.tests.functional&&e.tests.functional.details)||'see the Tests tab',220));
+  var draft=lines.length?('Before this can be approved, please fix the following and show the test output that proves it:\n'+lines.join('\n')).slice(0,1800):'';
+  return {ok:ok,q:q,bar:bar,weak:weak,gaps:gaps,found:found,changed:changed,testsRed:testsRed,draft:draft,coverTotal:((cov&&cov.items)||[]).length};
+}
+function adviceHtml(a){
+  if(!a) return '';
+  var h='<details class="advice" open><summary><span class="chip '+(a.ok?'good':'warn')+'">'+(a.ok?'Recommendation: approve':'Recommendation: request changes')+'</span>'
+    +(a.q?'<span class="dim" style="margin-left:8px">quality '+a.q.score+' / bar '+a.bar+'</span>':'')+(a.coverTotal?'<span class="dim" style="margin-left:8px">'+(a.coverTotal-a.gaps.length)+' of '+a.coverTotal+' requirements met</span>':'')+'</summary>';
+  if(a.found) h+='<div class="dlabel">What it found</div><p class="gp">'+esc(firstSentence(a.found,520))+'</p>';
+  if(a.changed) h+='<div class="dlabel">What it changed</div><p class="gp">'+esc(firstSentence(a.changed,420))+'</p>';
+  if(a.weak.length) h+='<div class="dlabel">Why the quality is below the bar</div><ul class="advlist">'+a.weak.slice(0,4).map(function(c){ return '<li><b>'+esc(c.name)+'</b> <span class="dim">'+c.score+'</span> — '+esc(critical(c.feedback,340))+'</li>'; }).join('')+'</ul>';
+  if(a.gaps.length) h+='<div class="dlabel">Not covered</div><ul class="advlist">'+a.gaps.slice(0,6).map(function(g){ return '<li><b>'+esc(g.id)+'</b> '+esc(firstSentence(g.text,160))+' <span class="chip '+(g.status==='partial'?'warn':'crit')+'">'+esc(g.status)+'</span>'+(g.why?'<div class="dim">'+esc(critical(g.why,300))+'</div>':'')+'</li>'; }).join('')+'</ul>';
+  if(a.ok) h+='<p class="gp">Quality cleared its bar and every requirement is covered. Approve if the change looks right to you.</p>';
+  else if(a.draft) h+='<div class="dlabel">Suggested change request</div><pre class="advdraft" id="g-advdraft">'+esc(a.draft)+'</pre><div class="actions" style="margin-top:6px"><button class="btn sm" id="g-usedraft">Use this as the change request</button></div>';
+  return h+'</details>';
+}
 function ciHtml(ci,can,follow){ if(!ci) return '';
   if(ci.state==='failing') return '<div class="ciline bad">✗ CI failing on the pull request: '+ci.failing.map(function(f){ return /^https:\/\//.test(f.url)?'<a href="'+esc(f.url)+'" target="_blank" rel="noopener">'+esc(f.name)+' ↗</a>':esc(f.name); }).join(', ')+'. Check whether this change caused it before approving.</div>'
     +'<div class="actions" style="margin:0 0 10px">'+(can?'<button class="btn sm" id="g-cifix" title="Sends the failing jobs and the end of their logs back to the build agent. It first checks whether the failure was already there without this change.">↻ Ask the agent to fix the CI failure</button>':'')
@@ -3859,10 +3897,10 @@ function renderRight(){
   } else if(v.status==='awaiting_gate'&&v.gate){
     var k=v.gate.kind, q=e.quality&&e.quality[v.gate.stage], lock=can?'':'<p class="gp lock">This gate is decided by '+esc(v.whoDecides||'a workspace owner or admin')+(v.whoDecidesFrom&&v.whoDecidesFrom!=='workspace'?' — set for this '+esc(v.whoDecidesFrom):'')+'.</p>', dis=can?'':' disabled';
     if(k==='merge_confirmation') h='<div class="gatebox"><div class="gh"><b>PR open — awaiting merge</b></div><p class="gp">The pull request is approved and open. <b>Nothing is deployed yet.</b> Merge it on GitHub, then confirm here so the pipeline reflects reality.</p>'+ciHtml(v.ci,can,v.meta&&v.meta.ciFollowup)+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Open the pull request ↗</a>':'')+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>Confirm merged &amp; deployed</button></div><p class="gp" style="margin-top:8px">Not merged yet? Leave this open — it keeps waiting.</p><div class="setmsg" id="g-err"></div></div>';
-    else if(k==='coverage_review') h='<div class="gatebox"><div class="gh"><b>'+((e.coverage&&e.coverage[v.gate.stage]&&e.coverage[v.gate.stage].unmet.length)||0)+' required instruction(s) not covered</b></div><p class="gp">'+esc(sl(v.gate.stage))+' did not address every instruction, and it cannot pass these on its own. Re-run the stage to try again, or defer each one explicitly.</p>'+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>↻ Re-run stage</button><button class="btn sm" id="g-coverage">Review &amp; defer</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
+    else if(k==='coverage_review') h='<div class="gatebox"><div class="gh"><b>'+((e.coverage&&e.coverage[v.gate.stage]&&e.coverage[v.gate.stage].unmet.length)||0)+' required instruction(s) not covered</b></div><p class="gp">'+esc(sl(v.gate.stage))+' did not address every instruction, and it cannot pass these on its own. Re-run the stage to try again, or defer each one explicitly.</p>'+adviceHtml(gateAdvice(v,e,v.gate.stage))+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>↻ Re-run stage</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm" id="g-coverage">Review &amp; defer</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
     if(v.approvals) lock+='<p class="gp"><b>'+v.approvals.have.length+' of '+v.approvals.need+' approvals</b>'+(v.approvals.have.length?' — '+esc(v.approvals.have.map(who).join(', ')):'')+'</p>';
     if(k==='merge_confirmation'||k==='coverage_review'){}
-    else h='<div class="gatebox"><div class="gh"><b>'+esc(gateLabel(k))+'</b>'+(q?'<span class="chip '+(q.pass?'good':'warn')+'" style="margin-left:auto">Q '+q.score+'</span>':'')+'</div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+lock
+    else h='<div class="gatebox"><div class="gh"><b>'+esc(gateLabel(k))+'</b>'+(q?'<span class="chip '+(q.pass?'good':'warn')+'" style="margin-left:auto">Q '+q.score+'</span>':'')+'</div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+adviceHtml(gateAdvice(v,e,v.gate.stage))+lock
       +(k==='pr_approval'?ciHtml(v.ci,can,v.meta&&v.meta.ciFollowup):'')+(k==='pr_approval'&&pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a><p class="gp dim" style="margin-top:0">It is a draft pull request. Read the changes and comment on GitHub, then come back here to approve, request changes or reject. Approving does not merge it; you merge on GitHub.</p>':'')
       +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>'+(k==='pr_approval'?'Approve the pull request':k==='prd_approval'?'Approve PRD':'Approve')+'</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
   } else if(v.status==='failed'){
@@ -3885,10 +3923,11 @@ function renderRight(){
   on('g-approve',function(b){ act('gate',{decision:'approve'},b,'g-err'); });
   on('g-cifix',function(b){ act('ci-fix',{},b,'g-err'); });
   on('g-restart',function(b){ act('restart',{},b,'g-err'); });
+  on('g-usedraft',function(){ var d=$('g-advdraft'); if(!d) return; $('c-msg').value=d.textContent; $('c-msg').focus(); $('c-msg').scrollIntoView({block:'center'}); setMsg('g-err','Draft placed in the message box — edit it if you like, then press Request changes',true); });
   on('g-resume',async function(b){ b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/resume-gate',{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(true); } }catch(e){ b.disabled=false; setMsg('g-err',e.message,false); } });
   on('g-cifollow',async function(b){ b.disabled=true; try{ var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/ci-followup',{}); var nv=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)); if(C){ C.view=cleanData(nv); renderAll(false); } setMsg('g-err',(r.existing?'Already opened: ':'Opened ')+'a work item to fix those tests.',true); }catch(e){ b.disabled=false; setMsg('g-err',e.message,false); } });
   on('g-reject',function(b){ act('gate',{decision:'reject',note:$('c-msg').value.trim()||undefined},b,'g-err'); });
-  on('g-changes',function(b){ var txt=$('c-msg').value.trim(); if(!txt){ $('c-msg').focus(); setMsg('g-err','Write what should change in the message box below, then press Request changes',false); return; } act('message',{text:txt,attachmentIds:CFILES.ids()},b,'g-err').then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); });
+  on('g-changes',function(b){ var txt=$('c-msg').value.trim(); if(!txt&&$('g-advdraft')){ $('c-msg').value=$('g-advdraft').textContent; $('c-msg').focus(); setMsg('g-err','The suggested change request is in the message box — check it, then press Request changes again to send it',true); return; } if(!txt){ $('c-msg').focus(); setMsg('g-err','Write what should change in the message box below, then press Request changes',false); return; } act('message',{text:txt,attachmentIds:CFILES.ids()},b,'g-err').then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); });
   on('g-coverage',function(b){ C.sel=v.gate.stage; C.tab='coverage'; renderRail(); renderTabbar(); renderTab(); });
   on('g-rerun',function(b){ act('revise',{stage:v.stage,text:$('c-msg').value.trim()||'Re-run this stage.',attachmentIds:CFILES.ids()},b,'g-err').then(function(ok){ if(ok){ $('c-msg').value=''; CFILES.clear(); } }); });
   on('g-answer',function(b){ var a=[].slice.call(document.querySelectorAll('#c-gateslot [data-ans]')).map(function(x){return x.value.trim()}); if(a.some(function(x){return !x})){ setMsg('g-err','Answer every question',false); return; } act('answer',{answers:a},b,'g-err'); });

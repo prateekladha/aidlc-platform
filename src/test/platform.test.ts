@@ -3082,6 +3082,10 @@ it('sandbox commands: a command over the limit is stopped whole and reported as 
         const r = await ports.sandbox.run(box.sandboxId, 'sleep 30 | tail -1');
         assert.ok(Date.now() - t0 < 12_000, 'stopped near the limit, not after 30s');
         assert.strictEqual(r.exitCode, 124); assert.match(r.stderr, /TIMED OUT: the command was stopped after 2s/); assert.match(r.stderr, /will time out again/);
+        const out = await ports.sandbox.run(box.sandboxId, `cd ${repo} && ls`);
+        assert.strictEqual(out.exitCode, 1); assert.match(out.stderr, /do not cd to .* it is not your copy/, 'the shared base clone is refused');
+        assert.strictEqual((await ports.sandbox.run(box.sandboxId, 'cd /tmp && pwd')).exitCode, 0, '/tmp is fine');
+        assert.strictEqual((await ports.sandbox.run(box.sandboxId, 'mkdir -p sub && cd sub && pwd')).exitCode, 0, 'relative paths inside the copy are fine');
         const f = await ports.sandbox.run(box.sandboxId, 'exit 3');
         assert.strictEqual(f.exitCode, 3, 'an ordinary failure keeps its own exit code'); assert.ok(!/TIMED OUT/.test(f.stderr));
     } finally { if (keep === undefined) delete process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS; else process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS = keep; }
@@ -3111,4 +3115,27 @@ it('repository token: a long step renews it (tokens last an hour) — only with 
     await c.updateRun(run.id, { state: 'failed' });
     assert.strictEqual((await ask(reg.token)).status, 410, 'an ended step gets nothing');
     h.app.hub.release(run.id);
+});
+
+it('spend ceiling: counts every step the item ran (failed ones too), cached input at a tenth; raising it lets the item go on', async () => {
+    const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
+    const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    await settled(h, w, wid);
+    const T = `/v1/tenants/${w.tid}`;
+    await call(h.base, 'POST', `${T}/config`, { token: w.token, body: { overrides: { tokenBudgetPerRun: 1_000_000 } } });
+    // 3M used, 2.5M of it cached → 3M − 0.9 × 2.5M = 750k: under the 1M ceiling.
+    await h.store.docPut(w.tid, 'tokens', wid, { input: 2_800_000, cached: 2_500_000, total: 3_000_000, steps: 4 });
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/message`, { token: w.token, body: { text: 'Please also log the request id.' } })).status, 202);
+    let v = await settled(h, w, wid); assert.notStrictEqual(v.status, 'failed', 'cached input counts at a tenth');
+    // Mostly uncached: 3M − 0.9 × 100k = 2.91M → over the ceiling. The step is refused with the reason, not run.
+    await h.store.docPut(w.tid, 'tokens', wid, { input: 2_900_000, cached: 100_000, total: 3_000_000, steps: 5 });
+    await call(h.base, 'POST', `${T}/work-items/${wid}/message`, { token: w.token, body: { text: 'One more thing.' } });
+    await sleep(400);
+    const runs = (await h.store.listRuns(w.tid)).filter((r: any) => r.workItemId === wid).sort((a: any, b: any) => a.createdAt < b.createdAt ? 1 : -1);
+    const err = (await h.store.listEvents(w.tid, runs[0].id)).find((e: any) => e.type === 'run.error') as any;
+    assert.strictEqual(runs[0].state, 'failed'); assert.match(err.payload.error, /spend ceiling \(2,910,000 of 1,000,000 tokens/); assert.match(err.payload.error, /Settings → Models/);
+    // Raised → it goes on.
+    await call(h.base, 'POST', `${T}/config`, { token: w.token, body: { overrides: { tokenBudgetPerRun: 5_000_000 } } });
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/message`, { token: w.token, body: { text: 'One more thing.' } })).status, 202);
+    v = await settled(h, w, wid); assert.notStrictEqual(v.status, 'failed');
 });

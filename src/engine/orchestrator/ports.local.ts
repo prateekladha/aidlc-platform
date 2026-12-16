@@ -131,6 +131,15 @@ class LocalSandboxPort implements SandboxPort {
             || /\b(uvicorn|gunicorn|flask\s+run|npm\s+(run\s+)?(start|dev|serve)|yarn\s+(start|dev)|http\.server|manage\.py\s+runserver)\b/.test(cmd);
         if (wholeFsScan) return { exitCode: 1, stdout: '', stderr: 'Rejected: whole-filesystem traversal is not allowed. Scope the search to the repo, e.g. `rg "PATTERN"` or `find . -name "..."` (never `/`).' };
         if (blocking) return { exitCode: 1, stdout: '', stderr: 'Rejected: interactive or long-running/server commands are not allowed (they would block). Run a one-shot command that exits, e.g. a test or a type/lint check.' };
+        // Commands already run IN this work item's own copy. A `cd` to another absolute path (the shared base clone above
+        // all, which does not have this item's changes) makes every later result meaningless: refuse it and say why.
+        const home = this.box(id).worktree;
+        for (const m of cmd.matchAll(/(?:^|[;&|(]\s*)cd\s+["']?(\/[^\s"';&|)]*)/g)) {
+            const to = path.resolve(m[1]);
+            if (to !== home && !to.startsWith(home + path.sep) && !/^\/(tmp|var\/tmp)(\/|$)/.test(to)) {
+                return { exitCode: 1, stdout: '', stderr: `Rejected: commands already run in YOUR working copy (${home}) — do not cd to ${m[1]}: it is not your copy, so your changes are not there and anything run there tells you nothing about them. Use paths relative to your working copy.` };
+            }
+        }
         const timeoutMs = Number(process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS) || 180_000; // 3 min — a runaway fails fast and the agent adapts
         const secs = Math.round(timeoutMs / 1000), wt = this.box(id).worktree;
         // Under coreutils `timeout`, the WHOLE command (the shell and the test runner it started) is stopped at the limit —

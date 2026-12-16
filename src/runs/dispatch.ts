@@ -153,6 +153,15 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
     const tenant = await deps.store.getTenant(ctx.tenantId);
     const config = await resolveConfig(deps.store, ctx.tenantId, tenant?.modelBilling);
 
+    // The work item's spend ceiling, over EVERY step it has run — failed and stopped ones too (the engine's own count
+    // only sees stages that finished, so an item that keeps failing could otherwise spend without limit). Cached input at
+    // its rate, as billed.
+    if (action.type !== 'start' && config.tokenBudgetPerRun) {
+        const t = await deps.store.docGet<{ cached: number; total: number }>(ctx.tenantId, TOKENS_DOC, workItemId);
+        const used = t ? billableTokens(t.total || 0, t.cached || 0) : 0;
+        if (used >= config.tokenBudgetPerRun) throw new Error(`this work item reached its spend ceiling (${used.toLocaleString('en')} of ${config.tokenBudgetPerRun.toLocaleString('en')} tokens, cached input at a tenth) — raise "Token budget per work item" in Settings → Models to continue it`);
+    }
+
     // Concurrency cap (per-tenant, from config).
     const active = (await ctx.listRuns()).filter((r) => r.state === 'running' || r.state === 'queued');
     if (active.length >= config.maxConcurrentRuns) {

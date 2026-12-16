@@ -93,6 +93,19 @@ export async function ensureLocalClone(fullName: string, token?: string): Promis
 
 /** Real push/PR deploy port for LOCAL mode: commit the worktree, push the branch to origin (via local gh),
  *  open a DRAFT PR (honest: PR open, NOT merged — that is the human gate). Replaces the no-push local port. */
+async function preparePythonDeps(repoRoot: string, emit: (type: string, payload?: Record<string, unknown>) => Promise<void> | void): Promise<void> {
+    const reqs = ['requirements.txt', 'requirements-dev.txt', 'requirements_dev.txt', 'dev-requirements.txt'].filter((f) => fs.existsSync(path.join(repoRoot, f)));
+    const pyproject = fs.existsSync(path.join(repoRoot, 'pyproject.toml'));
+    if (!reqs.length && !pyproject) return;
+    if ((await sh(repoRoot, 'python3 --version', 10_000)).code !== 0) return;
+    const t0 = Date.now();
+    const cmds = [...reqs.map((f) => `python3 -m pip install -q --user -r ${shq(f)}`), ...(!reqs.length && pyproject ? ['python3 -m pip install -q --user -e .'] : []),
+        // tests are run with pytest almost everywhere; harmless when it is already there
+        ...(fs.existsSync(path.join(repoRoot, 'tests')) ? ['python3 -c "import pytest" 2>/dev/null || python3 -m pip install -q --user pytest'] : [])];
+    const r = await sh(repoRoot, cmds.join(' && '), 5 * 60_000);
+    await emit('deps.installed', { python: true, ok: r.code === 0, files: reqs, seconds: Math.round((Date.now() - t0) / 1000), ...(r.code === 0 ? {} : { tail: String(r.out).slice(-300) }) });
+}
+
 /** Where a fresh repository token comes from (the runner sets it: the control plane mints one for this run's repository).
  *  A GitHub App installation token lasts ONE hour; a step can run longer — and its final save must still push. */
 let tokenSource: (() => Promise<string | null>) | null = null;
@@ -260,6 +273,9 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
     const gh = new RepoToken(ghToken);   // renewed when a long step needs it later (pushes, the pull request)
     const repoRoot = await ensureLocalClone(job.repo.fullName, ghToken);
     await emit('local.clone_ready', { repo: job.repo.fullName, auth: ghToken ? 'token' : 'gh-cli' });
+    // A Python project's dependencies, installed once here — otherwise every step's agent spends turns discovering that
+    // pytest (or the app's own packages) is missing and installing them itself. Best effort, time-boxed, never fails the step.
+    await preparePythonDeps(repoRoot, emit);
 
     // The context index: refreshed from the fresh clone (only files whose content changed are re-read), then
     // used to hand every stage the code map and the files most relevant to THIS work item — so the agents do

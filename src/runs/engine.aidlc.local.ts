@@ -341,7 +341,11 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
     const a = job.action || { type: 'start' as const };
     if (a.type !== 'start' && !itemId) throw new Error('this work item has no saved state to continue from — submit it again');
     let done: WorkItem | null = null; let thrown: unknown = null;
-    try {
+    // Stop a few minutes BEFORE the sandbox's hard limit, so the save below (push the worktree, persist the document) runs:
+    // a step killed by the cluster at its deadline would lose everything it did.
+    const softLimit = job.timeLimitMs ? Math.max(60_000, job.timeLimitMs - 4 * 60_000) : 0;
+    let limitTimer: NodeJS.Timeout | undefined;
+    const body = async (): Promise<void> => {
         if (a.type === 'start') {
             const wi = job.workItem;
             const created = await sup.submit({ requester: wi.createdBy || 'platform', channel: 'api', rawRequest: wi.rawRequest }, wi.title || wi.rawRequest.slice(0, 60), repoRoot, undefined, job.workflow as WorkItem['workflow']);
@@ -352,7 +356,10 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
         else if (a.type === 'message') { done = await sup.message(itemId, a.text, undefined, a.by); if (['pending', 'running', 'dispatched'].includes(String(done.status?.state))) done = await sup.advance(itemId); }
         else if (a.type === 'revise') done = await sup.reviseStage(itemId, a.stage as Stage, a.text, undefined, a.by);
         else done = await sup.deferRequirement(itemId, a.reqId, a.reason, a.by);
-    } catch (e) { thrown = e; }
+    };
+    try {
+        await (softLimit ? Promise.race([body(), new Promise<never>((_, rej) => { limitTimer = setTimeout(() => rej(new Error(`the step reached its ${Math.round((job.timeLimitMs || 0) / 60000)}-minute limit — the work so far is saved on the branch; re-run the stage to continue from it`)), softLimit); limitTimer.unref?.(); })]) : body());
+    } catch (e) { thrown = e; } finally { if (limitTimer) clearTimeout(limitTimer); }
 
     // Whatever happened, the work must outlive this sandbox: push what is in the worktree and persist the
     // latest document — also when the engine threw part-way through a stage.

@@ -2,6 +2,7 @@
 // process: it turns the dispatch input into a self-contained RunJob (work item + repo + config + exactly
 // the two secrets a run needs) and hands it to the run's sandbox, which hosts the isolated runner.
 
+import { STEP_TIMEOUT_MS } from './dispatch';
 import type { Engine, EngineRunInput, EngineRunOutput } from './dispatch';
 import type { RunJob } from './job';
 
@@ -48,6 +49,7 @@ export class SandboxedEngine implements Engine {
         if (engine === 'aidlc' && !secrets.GITHUB_TOKEN) throw new Error('no GitHub access for this repository — install the GitHub App or add a token in Settings');
 
         const job: RunJob = {
+            timeLimitMs: STEP_TIMEOUT_MS(),
             runId: run.id, tenantId: ctx.tenantId, engine, config, secrets,
             action: input.action || { type: 'start' }, engineItem: input.engineItem, autoApproveStages: input.autoApproveStages || [],
             rules: input.rules, memories: input.memories, memoryBudget: input.memoryBudget, knowledge: input.knowledge, workflow: input.workflow, attachments: input.attachments, startBranch: input.startBranch,

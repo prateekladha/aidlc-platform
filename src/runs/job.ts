@@ -21,6 +21,8 @@ export type RunAction =
 export interface JobAttachment { name: string; mimeType: string; dataBase64: string }
 
 export interface RunJob {
+    /** How long this step may run in its sandbox (ms). The engine stops a few minutes earlier so its work is saved first. */
+    timeLimitMs?: number;
     runId: string;
     tenantId: string;
     workItem: { title: string; rawRequest: string; createdBy: string };

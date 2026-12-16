@@ -188,7 +188,7 @@ class K8sJobSandbox implements Sandbox {
             const FATAL_WAITING = /ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError/;
             let started = false, stop = false;
             const died = (why: string): Error => (started
-                ? new Error(`the run's sandbox stopped unexpectedly${why ? ` (${why})` : ''}`)
+                ? new Error(/DeadlineExceeded/.test(why) ? `the step reached its ${Math.round(this.spec.timeoutMs / 60000)}-minute limit and was stopped` : `the run's sandbox stopped unexpectedly${why ? ` (${why})` : ''}`)
                 : new SandboxStartError(`the run's sandbox failed to start${why ? ` (${why})` : ''}`));
             const watch = (async () => {
                 const hardStop = Date.now() + this.spec.timeoutMs + 120_000;   // the step's own limit, plus grace — whatever the cluster API is doing

@@ -81,6 +81,8 @@ export interface DispatchDeps {
 }
 
 /** Where the engine's durable work-item document is kept (see DataStore.docGet/docPut). */
+/** How long one pipeline step may run (a Fix with its reviews can pass 30 minutes). AIDLC_STEP_TIMEOUT_MIN, default 90. */
+export const STEP_TIMEOUT_MS = (): number => Math.min(240, Math.max(15, Number(process.env.AIDLC_STEP_TIMEOUT_MIN) || 90)) * 60_000;
 export const ENGINE_DOC = 'engine';
 export const SETTINGS_DOC = 'settings';
 export const RULES_DOC = 'rules';
@@ -233,11 +235,11 @@ async function dispatchStarted(deps: DispatchDeps, ctx: TenantContext, wi: any, 
             tenantId: ctx.tenantId, runId: run.id,
             repoFullName: repo.fullName, branch: repo.defaultBranch,
             cloneToken, secrets, egressAllowlist: config.egressAllowlist,
-            timeoutMs: 30 * 60 * 1000,
+            timeoutMs: STEP_TIMEOUT_MS(),
         });
         if (life.cancels.has(run.id)) { await sandbox.destroy().catch(() => undefined); checkCancel(run.id); }
         await ctx.updateRun(run.id, { sandboxRef: sandbox.ref });
-        await deps.recordRun?.(run.id, { tenantId: ctx.tenantId, workItemId, repoId: repo.id, action: action.type, sandboxRef: sandbox.ref, deadline: Date.now() + 30 * 60 * 1000 + 120_000, secrets: { ...secrets, ...(cloneToken ? { CLONE_TOKEN: cloneToken } : {}) } }).catch(() => undefined);
+        await deps.recordRun?.(run.id, { tenantId: ctx.tenantId, workItemId, repoId: repo.id, action: action.type, sandboxRef: sandbox.ref, deadline: Date.now() + STEP_TIMEOUT_MS() + 120_000, secrets: { ...secrets, ...(cloneToken ? { CLONE_TOKEN: cloneToken } : {}) } }).catch(() => undefined);
 
         let out: EngineRunOutput;
         try {

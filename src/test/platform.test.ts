@@ -3068,3 +3068,21 @@ it('CI on the pull request: shown at the PR gate, and "fix the CI failure" sends
         assert.match((await call(h.base, 'POST', `${T}/work-items/${wid}/ci-fix`, { token: w.token, body: {} })).json.error, /still running/);
     } finally { delete h.idp.ci; }
 });
+
+it('sandbox commands: a command over the limit is stopped whole and reported as TIMED OUT (not a silent exit 1)', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'aidlc-timeout-repo-'));
+    execSync('git -c user.name=t -c user.email=t@t.test init -q -b main && echo x > a.txt && git add -A && git -c user.name=t -c user.email=t@t.test commit -q -m base', { cwd: repo, stdio: 'pipe' });
+    const ports = makeLocalAidlcPorts(new InMemoryWorkItemStore(), repo);
+    const box = await ports.sandbox.create('wi_to', repo, 'main');
+    const keep = process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS; process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS = '1500';
+    try {
+        const q = await ports.sandbox.run(box.sandboxId, `echo 'it'"'"'s quoted' && echo "and $((1+1))"`);
+        assert.strictEqual(q.exitCode, 0); assert.match(q.stdout, /it's quoted\nand 2/, 'quoting survives the wrapper');
+        const t0 = Date.now();
+        const r = await ports.sandbox.run(box.sandboxId, 'sleep 30 | tail -1');
+        assert.ok(Date.now() - t0 < 12_000, 'stopped near the limit, not after 30s');
+        assert.strictEqual(r.exitCode, 124); assert.match(r.stderr, /TIMED OUT: the command was stopped after 2s/); assert.match(r.stderr, /will time out again/);
+        const f = await ports.sandbox.run(box.sandboxId, 'exit 3');
+        assert.strictEqual(f.exitCode, 3, 'an ordinary failure keeps its own exit code'); assert.ok(!/TIMED OUT/.test(f.stderr));
+    } finally { if (keep === undefined) delete process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS; else process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS = keep; }
+});

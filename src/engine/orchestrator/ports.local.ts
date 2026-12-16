@@ -21,14 +21,16 @@ import { scopedTypecheck } from './ports.typecheck';
 const pexec = promisify(exec);
 const SANDBOX_ROOT = process.env.AIDLC_SANDBOX_ROOT || path.join(os.tmpdir(), 'aidlc-sandboxes');
 
-async function sh(cwd: string, cmd: string, timeoutMs = 10 * 60_000): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+async function sh(cwd: string, cmd: string, timeoutMs = 10 * 60_000): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut?: boolean }> {
     try {
         const { stdout, stderr } = await pexec(cmd, { cwd, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: process.env });
         return { exitCode: 0, stdout: String(stdout), stderr: String(stderr) };
     } catch (e: any) {
-        return { exitCode: typeof e?.code === 'number' ? e.code : 1, stdout: String(e?.stdout ?? ''), stderr: String(e?.stderr ?? e?.message ?? '') };
+        return { exitCode: typeof e?.code === 'number' ? e.code : 1, stdout: String(e?.stdout ?? ''), stderr: String(e?.stderr ?? e?.message ?? ''), timedOut: !!e?.killed };
     }
 }
+let timeoutBin: Promise<boolean> | null = null;
+const hasTimeout = (): Promise<boolean> => (timeoutBin ||= pexec('timeout --version', { timeout: 5000 }).then(() => true, () => false));
 
 // Guard a path stays inside the sandbox worktree (no ../ escape).
 function safeJoin(root: string, rel: string): string {
@@ -129,8 +131,21 @@ class LocalSandboxPort implements SandboxPort {
             || /\b(uvicorn|gunicorn|flask\s+run|npm\s+(run\s+)?(start|dev|serve)|yarn\s+(start|dev)|http\.server|manage\.py\s+runserver)\b/.test(cmd);
         if (wholeFsScan) return { exitCode: 1, stdout: '', stderr: 'Rejected: whole-filesystem traversal is not allowed. Scope the search to the repo, e.g. `rg "PATTERN"` or `find . -name "..."` (never `/`).' };
         if (blocking) return { exitCode: 1, stdout: '', stderr: 'Rejected: interactive or long-running/server commands are not allowed (they would block). Run a one-shot command that exits, e.g. a test or a type/lint check.' };
-        const timeoutMs = Number(process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS) || 120_000; // 2 min — a runaway fails fast and the agent adapts
-        return sh(this.box(id).worktree, cmd, timeoutMs);
+        const timeoutMs = Number(process.env.AIDLC_SANDBOX_CMD_TIMEOUT_MS) || 180_000; // 3 min — a runaway fails fast and the agent adapts
+        const secs = Math.round(timeoutMs / 1000), wt = this.box(id).worktree;
+        // Under coreutils `timeout`, the WHOLE command (the shell and the test runner it started) is stopped at the limit —
+        // killing only the shell would leave a hung test run going in the sandbox.
+        const r = (await hasTimeout())
+            ? await sh(wt, `timeout -k 5 ${secs} sh -c '${cmd.replace(/'/g, `'\\''`)}'`, timeoutMs + 20_000)
+            : await sh(wt, cmd, timeoutMs);
+        if (r.exitCode === 124 || r.exitCode === 137 || r.timedOut) {
+            // Say so plainly: an empty "exit 1" made the agent re-run the same hanging command again and again.
+            r.exitCode = 124;
+            r.stderr = `${r.stderr ? r.stderr + '\n' : ''}TIMED OUT: the command was stopped after ${secs}s (the per-command limit), so its output may be missing (a "| tail" never prints). `
+                + 'Running it again the same way will time out again. Something in it hangs or is slow — usually one test (network, a server, a sleep, a lock). '
+                + 'Find it: run a narrower selection, or `pytest -x -v --durations=10` / `--timeout=30` (if pytest-timeout is installed) and write output to a file you read in parts.';
+        }
+        return r;
     }
     async diff(id: string): Promise<string> {
         const wt = this.box(id).worktree;

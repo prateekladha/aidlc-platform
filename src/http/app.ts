@@ -4,6 +4,8 @@
 //
 // createApp() builds the server without listening, so tests can drive the real routes on an ephemeral port.
 
+import { billableTokens, CACHED_TOKEN_RATE } from '../billing/meter';
+import { LiveHub, withLive, changeOfAudit } from './live';
 import { sendMail, invitationMail, mailConfigured } from '../notify/mail';
 import { docMutate, docListAll } from '../db/store';
 import { addKnowledge, allKnowledge, setKnowledgeStatus, knowledgeText, fillKnowledgeVectors, type Knowledge, type KScope } from '../memory/knowledge';
@@ -58,7 +60,7 @@ export interface AppOptions {
     /** Throttle the unauthenticated auth endpoints per client address (default on). */
     rateLimit?: boolean;
 }
-export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number> }
+export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number>; pollLive(): Promise<number>; live: LiveHub }
 
 /** A caller mistake → 400 with the message (anything else is a 500 with a generic message). */
 const BadRequest = UserError;
@@ -119,7 +121,9 @@ function pickSandbox(hub: RunnerHub, callbackBaseUrl: () => string): { provider:
 }
 
 export function createApp(opts: AppOptions): App {
-    const { store } = opts;
+    // Live updates (src/http/live.ts): every run change written through `store` tells the browsers watching that workspace.
+    const live = new LiveHub(opts.store, POD, PLATFORM);
+    const store = withLive(opts.store, live);
     const secrets = new EnvelopeSecretProvider();
     const ledger = new StoreCreditsLedger(store);   // durable prepaid-credits wallet
     const rzp = RazorpayBilling.fromEnv();   // null until RAZORPAY_KEY_ID/SECRET are set
@@ -141,6 +145,10 @@ export function createApp(opts: AppOptions): App {
         proxiedTokens: async (rid) => { const docs = await store.docList<{ n: number }>(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => []);
             const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + (Number(d.data?.n) || 0), 0), mine = Number(docs.find((d) => d.key === POD)?.data?.n) || 0;
             return others + Math.max(mine, hub.proxiedTokens(rid)); },   // this instance's own count may be ahead of its last write
+        proxiedRawTokens: async (rid) => { const docs = await store.docList<{ n: number; raw?: number }>(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => []);
+            const r = (d: { data: { n: number; raw?: number } }) => Number(d.data?.raw ?? d.data?.n) || 0;
+            const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + r(d), 0), mine = r(docs.find((d) => d.key === POD) || { data: { n: 0 } });
+            return others + Math.max(mine, hub.proxiedRaw(rid)); },
         claimRun: async (tid, rid) => { await store.docPut(PLATFORM, RUN_OWNER_DOC, rid, { pod: POD, tenantId: tid, at: new Date().toISOString() }); },
         recordRun: (rid, rec) => { const { secrets: sec, ...rest } = rec as Record<string, any>; return mergeRunRec(rid, (cur) => ({ ...rest, pod: POD, ...(sec ? { sealed: sealJson({ ...(openJson<Record<string, string>>(cur.sealed) || {}), ...sec }) } : {}) })); },
         forgetRun: async (rid) => {
@@ -522,7 +530,8 @@ export function createApp(opts: AppOptions): App {
             const rid = seg[2], key = process.env.AIDLC_OPENAI_COMPAT_API_KEY;
             const tid = hub.has(rid) ? (hub.authorize(rid, req.headers.authorization) ? hub.tenantOf(rid) : null) : (await takeover(rid, req.headers.authorization)).run?.tid ?? null;
             if (!tid) return send(res, 401, { error: { message: 'not authorized for this run' } });
-            { const rn = await store.getRun(tid, rid); if (rn && rn.state !== 'running' && rn.state !== 'queued') return send(res, 410, { error: { message: 'this step has ended' } }); }
+            { const rn = await store.getRun(tid, rid); if (rn && rn.state !== 'running' && rn.state !== 'queued') return send(res, 410, { error: { message: 'this step has ended' } });
+              if (rn?.ownModelKey) return send(res, 403, { error: { message: 'this step runs on the workspace\'s own model key — the platform model is not available to it' } }); }
             if (!key) return send(res, 503, { error: { message: 'no platform model is configured' } });
             if ((await ledger.balance(tid)) <= 0) return send(res, 402, { error: { message: 'this workspace is out of credits' } });
             const budget = (await resolveConfig(store, tid)).tokenBudgetPerRun || 4_000_000;
@@ -542,7 +551,7 @@ export function createApp(opts: AppOptions): App {
                 try { r = await fetch(`${PLATFORM_MODEL_BASE()}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10 * 60_000), body: JSON.stringify(out) }); }
                 catch (e: any) { return send(res, 502, { error: { message: `the model provider could not be reached (${e?.name || 'error'})` } }); }
                 const text = await r.text();
-                try { hub.addProxied(rid, Number(JSON.parse(text)?.usage?.total_tokens) || 0); } catch { /* not JSON: nothing to count */ }
+                try { const us = JSON.parse(text)?.usage || {}; const tot = Number(us.total_tokens) || 0; hub.addProxied(rid, billableTokens(tot, Math.max(Number(us.prompt_tokens_details?.cached_tokens) || 0, Number(us.prompt_cache_hit_tokens) || 0)), tot); } catch { /* not JSON: nothing to count */ }   // billable: cached input at its rate
                 res.writeHead(r.status, { 'Content-Type': r.headers.get('content-type') || 'application/json' });
                 res.end(text); return;
             } finally { use.open--; }
@@ -1515,8 +1524,17 @@ export function createApp(opts: AppOptions): App {
                 }
                 const prev = (await store.getConfigRow(tid))?.overrides || {};
                 await store.setConfigRow({ tenantId: tid, overrides: { ...prev, ...allowed }, updatedAt: '' } as any);
+                if (allowed.maxConcurrentRuns != null && allowed.maxConcurrentRuns !== (prev as any).maxConcurrentRuns) {
+                    await audit(tid, auth.user, 'workspace.concurrency', 'workspace', { name: `${(prev as any).maxConcurrentRuns ?? 2} → ${allowed.maxConcurrentRuns} steps at once` });
+                    void startQueued(tid);   // a higher limit frees a slot now: whoever is waiting in line starts
+                }
                 return send(res, 200, { ok: true });
             }
+            // Live updates: one stream per browser tab for this workspace (notices only — what changed and its id).
+            if (m === 'GET' && sub === 'live') { if (auth.user.id.startsWith('key:')) return send(res, 403, { error: 'the live stream is for people signed in to the app' }); const sv = auth.user.sessionVersion;
+                live.subscribe(tid, res, async () => { let u; try { u = await store.getUser(tid, auth.user.id); } catch { return true; }   // a database hiccup is not a 'no'
+                    return !!u && !u.disabled && (u.sessionVersion || 0) === (sv || 0); });   // removed / signed out → stream closes
+                return; }
             if (m === 'GET' && sub === 'config') return send(res, 200, { config: (await store.getConfigRow(tid))?.overrides || null });
 
             // GitHub connection ------------------------------------------------------------------------
@@ -2270,7 +2288,7 @@ export function createApp(opts: AppOptions): App {
             for (const w of waiting) {
                 // An entry for an item that already has a run is stale (its removal failed, or it was re-added by a
                 // duplicate request). Starting it again would restart its pipeline: drop the entry and look at the next.
-                if (runsNow.some((r) => r.workItemId === w.data.workItemId)) { await store.docDelete(PLATFORM, QUEUED_DOC, w.key); continue; }
+                if (runsNow.some((r) => r.workItemId === w.data.workItemId && (r.state === 'running' || r.state === 'queued' || r.createdAt >= w.data.at))) { await store.docDelete(PLATFORM, QUEUED_DOC, w.key); continue; }   // stale only if a step is live or began after it joined the line (an old failed run is why it is waiting)
                 await runStep(tid, w.data.workItemId);   // it stays in line (same place) until its run actually exists
                 break;
             }
@@ -2580,6 +2598,7 @@ export function createApp(opts: AppOptions): App {
      *  production pool has 4 connections — thousands of reads at once would starve every other request), shared by
      *  overlapping callers, and reused for 3 seconds (the Tasks page polls every 4). */
     const listCache = new Map<string, { at: number; done: boolean; rows: Promise<any[]> }>();
+    live.onNotice = (tid) => { listCache.delete(tid); };   // any change, on this server or another: the next listing is fresh
     const LIST_TTL = 3000;
     function listRows(tid: string): Promise<any[]> {
         const hit = listCache.get(tid);
@@ -2603,11 +2622,12 @@ export function createApp(opts: AppOptions): App {
         const ctx = ctxFor(tid);
         const { items } = await ctx.listWorkItems({ limit: 5000 });
         const runs = await ctx.listRuns();
+        const inLine = new Set((await store.docList<{ tenantId: string; workItemId: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).filter((d) => d.data?.tenantId === tid).map((d) => d.data.workItemId));
         return mapLimit(items, 8, async (wi) => {
             const mine = runs.filter((r) => r.workItemId === wi.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
             const engine = await store.docGet<any>(tid, ENGINE_DOC, wi.id);
             const meta = await store.docGet<WiMeta>(tid, META_DOC, wi.id);
-            const sum = summarize(engine, mine); if (meta?.closed && sum.status !== 'running') sum.status = 'closed';
+            const sum = summarize(engine, mine); if (meta?.closed && sum.status !== 'running') sum.status = 'closed'; else if (inLine.has(wi.id) && sum.status !== 'running') sum.status = 'queued';
             return { ...wi, run: mine[0] || null, ...sum, closed: meta?.closed || null, source: meta?.source || 'web', signal: meta?.signal || null, product: meta?.product || null, prd: engine?.prd ? { criteria: (engine.prd.acceptanceCriteria || []).length, editedBy: engine.prd.editedBy || null, approvedBy: engine.prd.approvedBy || null } : null,
                 updatedAt: meta?.lastActionAt && (!mine[0] || meta.lastActionAt > mine[0].updatedAt) ? meta.lastActionAt : (mine[0]?.updatedAt || wi.createdAt), updatedBy: meta?.lastActionBy || null, createdByName: await nameOf(tid, wi.createdBy) };
         });
@@ -2642,7 +2662,12 @@ export function createApp(opts: AppOptions): App {
         if (meta0?.closed && sum.status !== 'running') sum.status = 'closed';
         const rule = engine?.gate && !meta0?.closed ? await gateRule(tid, actor, String(engine.gate.kind), gov, { wid: wi.id, repoId: wi.repoId }) : null;
         const submitter = await submitterOf(tid, wi);
+        // Waiting in line for a free slot (the workspace's limit on steps at once): that is its state now — not the last
+        // step's failure, which the person has already acted on by starting it again.
+        const inLine = sum.status !== 'running' ? await store.docGet<{ at: string }>(PLATFORM, QUEUED_DOC, `${tid}_${wi.id}`) : null;
+        if (inLine) sum.status = 'queued';
         return {
+            queuedAt: inLine?.at || null,
             workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch, removed: await ctx.isRepoRemoved(repo.id) } : null,
             engine: engine || null, runs: mine, ...sum, meta: (await store.docGet<WiMeta>(tid, META_DOC, wi.id)) || { source: 'web' },
             canDecide: !!rule?.allowed, whoDecides: rule?.who || null, whoDecidesFrom: rule?.from || null,
@@ -3171,6 +3196,7 @@ export function createApp(opts: AppOptions): App {
     /** Append-only: entries are only ever added, keyed by time so they list newest-first. */
     async function audit(tid: string, actor: User, action: string, target: string, detail?: Record<string, unknown>): Promise<void> {
         listCache.delete(tid);   // someone just changed something: the next listing shows it at once
+        const ch = changeOfAudit(action, target); if (ch) live.publish(tid, ch.k, ch.id); live.publish(tid, 'audit');   // …and every open screen hears about it
         const at = new Date().toISOString();
         const entry: AuditEntry = { at, actor: actor.email, actorId: actor.id, role: actor.role, action, target, detail };
         // The sequence keeps two entries written in the same millisecond in the order they happened.
@@ -3198,7 +3224,7 @@ export function createApp(opts: AppOptions): App {
         registered: (rid, tid, secrets) => { void mergeRunRec(rid, (cur) => ({ tenantId: tid, sealed: sealJson({ ...(openJson<Record<string, string>>(cur.sealed) || {}), ...secrets }) })).catch(() => undefined); },
         bootstrapped: (rid, hash, payload) => { void mergeRunRec(rid, () => ({ boot: { hash, sealed: sealJson(payload) } })).catch(() => undefined); },
         // One counter per run PER INSTANCE: only this process writes its own, so there is nothing to race (summed on read).
-        proxied: (rid, n) => { void artifactTurn(`use/${rid}`, async () => { const cur = (await store.docGet<{ n: number }>(PLATFORM, useKind(rid), POD))?.n || 0; await store.docPut(PLATFORM, useKind(rid), POD, { n: cur + n }); }).catch(() => undefined); },
+        proxied: (rid, n, raw = n) => { void docMutate<{ n: number; raw?: number }>(store, PLATFORM, useKind(rid), POD, (cur) => ({ n: (cur?.n || 0) + n, raw: (cur?.raw ?? cur?.n ?? 0) + raw })).catch(() => undefined); },
     };
     const useKind = (rid: string) => `use:${rid}`.slice(0, 40);
     interface TakenRun { rid: string; tid: string; rec: RunRec; secrets: Record<string, string> }
@@ -3417,7 +3443,7 @@ export function createApp(opts: AppOptions): App {
         return reaped;
     }
 
-    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments };
+    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments, pollLive: () => live.poll(), live };
 }
 
 /** Browsers get the session as an HttpOnly cookie and never see the token. An API client that wants the

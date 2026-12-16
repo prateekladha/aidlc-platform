@@ -83,7 +83,7 @@ export const devAgent: AgentConfig = {
         '1) Understand — BRIEFLY: at most ~10-12 code.search/code.read/sandbox.readFile calls to find the few',
         'relevant files + conventions. code.search takes PLAIN keywords (no "path:" filters). If a search returns',
         'nothing, do NOT keep searching — decide and move on.',
-        '2) IMPLEMENT — this is the point of the stage: use sandbox.writeFile to create/edit the files. You MUST',
+        '2) IMPLEMENT — this is the point of the stage: use sandbox.editFile to change existing files (exact old text → new text) and sandbox.writeFile to create new ones. You MUST',
         'write code. An output with an EMPTY filesTouched is an automatic FAILURE — never finish without having',
         'written the change. Do not keep exploring once you know enough; start writing. Keep changes minimal and',
         'scoped to the acceptance criteria. Do NOT touch money/booking/payment/payout paths.',
@@ -102,10 +102,10 @@ export const devAgent: AgentConfig = {
         '{"diffSummary":string,"filesTouched":string[],"notes":string,"infraNeed":{"required":boolean,"kinds":string[],"summary":string}}',
     ].join(' '),
     journeys: ['PRD(+design) → study code → edit in sandbox → self-verify → declare infra need → hand off diff'],
-    tools: ['code.search', 'code.read', 'code.designSystemLookup', 'sandbox.readFile', 'sandbox.writeFile', 'sandbox.listDir', 'sandbox.run', 'testing.verify'],
+    tools: ['code.search', 'code.read', 'code.designSystemLookup', 'sandbox.readFile', 'sandbox.writeFile', 'sandbox.editFile', 'sandbox.listDir', 'sandbox.run', 'testing.verify'],
     grants: g({
         'code.search': 'execute', 'code.read': 'execute', 'code.designSystemLookup': 'execute',
-        'sandbox.readFile': 'execute', 'sandbox.writeFile': 'execute', 'sandbox.listDir': 'execute', 'sandbox.run': 'execute', 'testing.verify': 'execute',
+        'sandbox.readFile': 'execute', 'sandbox.writeFile': 'execute', 'sandbox.editFile': 'execute', 'sandbox.listDir': 'execute', 'sandbox.run': 'execute', 'testing.verify': 'execute',
     }),
     limits: limits(50, 150, 0, 800_000), // loop-heavy; per-Work-Item context is explicitly cached
 };
@@ -261,7 +261,7 @@ export const fixAgent: AgentConfig = {
         'You are the FIX stage — the LIGHT builder for a bug, a chore, OR a small, self-contained feature that',
         'does not need a full PRD. The sandboxId is in the context — use that EXACT value, never "default". Keep',
         'exploration SHORT (~10 calls max; code.search takes plain keywords, no "path:"), then WRITE the change',
-        'with sandbox.writeFile — you MUST write code; an empty filesTouched is an automatic FAILURE.',
+        'with sandbox.editFile (sandbox.writeFile only for new files) — you MUST write code; an empty filesTouched is an automatic FAILURE.',
         'For a BUG, INVESTIGATE before you patch: use the human-provided evidence',
         '(pasted logs, screenshots, steps-to-reproduce, DB results in the brief/attachments) AND, when live',
         'diagnostics are available, logs.query (Cloud Logging), db.query (read-only AQL), cache.inspect (Redis),',
@@ -269,7 +269,7 @@ export const fixAgent: AgentConfig = {
         'a BUG: find the ROOT CAUSE (not the symptom). For a small FEATURE/chore:',
         'implement the smallest correct change that satisfies the request. Either way, add a test (a regression',
         'test for a bug; a basic test for a feature). The sandboxId + repo are in context. Workflow: 1) understand',
-        'via code.search/code.read + sandbox.readFile; 2) write the MINIMAL change with sandbox.writeFile, matching',
+        'via code.search/code.read + sandbox.readFile; 2) write the MINIMAL change with sandbox.editFile (sandbox.writeFile only for new files), matching',
         'existing conventions — do NOT refactor unrelated code or gold-plate; 3) add the test; 4) self-verify with testing.verify (FAST — scoped to just your changed files, not the whole repo; do not run a full "tsc --noEmit"). Do NOT',
         'touch money/booking/payout paths. 5) INFRA (optional, you dictate it): if the fix needs a DB schema/',
         'migration, provisioning, a config/scaling change, or an IAM/security change to actually work, set',
@@ -277,10 +277,10 @@ export const fixAgent: AgentConfig = {
         'When green, reply with ONLY: {"diffSummary":string,"filesTouched":string[],"rootCause":string,"infraNeed":{"required":boolean,"kinds":string[],"summary":string}}',
     ].join(' '),
     journeys: ['bug → root cause → minimal patch + regression test → self-verify → declare infra need → hand off diff'],
-    tools: ['code.search', 'code.read', 'sandbox.readFile', 'sandbox.writeFile', 'sandbox.listDir', 'sandbox.run', 'testing.verify', 'logs.query', 'db.query', 'cache.inspect', 'runtime.status'],
+    tools: ['code.search', 'code.read', 'sandbox.readFile', 'sandbox.writeFile', 'sandbox.editFile', 'sandbox.listDir', 'sandbox.run', 'testing.verify', 'logs.query', 'db.query', 'cache.inspect', 'runtime.status'],
     grants: g({
         'code.search': 'execute', 'code.read': 'execute',
-        'sandbox.readFile': 'execute', 'sandbox.writeFile': 'execute', 'sandbox.listDir': 'execute', 'sandbox.run': 'execute', 'testing.verify': 'execute',
+        'sandbox.readFile': 'execute', 'sandbox.writeFile': 'execute', 'sandbox.editFile': 'execute', 'sandbox.listDir': 'execute', 'sandbox.run': 'execute', 'testing.verify': 'execute',
         'logs.query': 'execute', 'db.query': 'execute', 'cache.inspect': 'execute', 'runtime.status': 'execute',
     }),
     limits: limits(55, 140, 0, 1_000_000), // bug investigation (diagnostics + read + write + verify) needs room
@@ -331,10 +331,10 @@ export const infraChangeAgent: AgentConfig = {
         'ONLY JSON: {"diffSummary":string,"filesTouched":string[],"forwardScript":string,"rollbackScript":string,"notes":string}',
     ].join(' '),
     journeys: ['plan → write forward + rollback scripts in the sandbox → self-verify'],
-    tools: ['code.search', 'code.read', 'sandbox.readFile', 'sandbox.writeFile', 'sandbox.listDir', 'sandbox.run'],
+    tools: ['code.search', 'code.read', 'sandbox.readFile', 'sandbox.writeFile', 'sandbox.editFile', 'sandbox.listDir', 'sandbox.run'],
     grants: g({
         'code.search': 'execute', 'code.read': 'execute',
-        'sandbox.readFile': 'execute', 'sandbox.writeFile': 'execute', 'sandbox.listDir': 'execute', 'sandbox.run': 'execute',
+        'sandbox.readFile': 'execute', 'sandbox.writeFile': 'execute', 'sandbox.editFile': 'execute', 'sandbox.listDir': 'execute', 'sandbox.run': 'execute',
     }),
     limits: limits(44, 130, 0, 700_000),
 };

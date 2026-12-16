@@ -75,7 +75,9 @@ export interface Run {
     state: RunState;
     stage?: string;
     action?: string;         // what this step did: start | gate | answer | message | revise | defer
-    by?: string;             // who asked for this step (email; the submitter for a start)
+    by?: string;
+    /** true when the workspace's own model key paid for this run: no credits are charged. */
+    ownModelKey?: boolean;             // who asked for this step (email; the submitter for a start)
     prUrl?: string;
     costTokens: number;      // AI cost (the #6 observability + #C cost wedge feed)
     sandboxRef?: string;

@@ -6,6 +6,7 @@
 // agnostic (E2B/Firecracker, Vault, Postgres swap in without touching this file). The `engine` seam is where
 // the hardened AIDLC Supervisor is plugged in (Phase-1 port); the scaffold stubs it.
 
+import { billableTokens } from '../billing/meter';
 import { embedTexts } from '../context/embed';
 import { docMutate } from '../db/store';
 import { selectFor, memoryBudget, knowledgeBudget, noteUses } from '../memory/memory';
@@ -57,7 +58,8 @@ export interface Engine { run(input: EngineRunInput): Promise<EngineRunOutput> }
 
 export interface DispatchDeps {
     /** Tokens a run spent through the control plane's model proxy. */
-    proxiedTokens?(runId: string): number | Promise<number>;
+    proxiedTokens?(runId: string): number | Promise<number>;   // billable (cached input at its rate)
+    proxiedRawTokens?(runId: string): number | Promise<number>; // every token, for usage figures
     /** Prepaid wallet check for runs that use the platform's model key. */
     credits?: { balance(tenantId: string): Promise<number>; platformKey(): boolean };
     /** Which embeddings endpoint this workspace's index uses: the platform's, its own, or none (null). Absent = the platform's. */
@@ -217,6 +219,11 @@ async function dispatchStarted(deps: DispatchDeps, ctx: TenantContext, wi: any, 
         checkCancel(run.id);
         // A run on the PLATFORM's model key is paid for by the platform: it needs credits in the wallet. A workspace
         // using its own key is never blocked here.
+        // Record which key pays for this run: billing charges credits only for runs on the platform's key.
+        if (secrets.MODEL_API_KEY || secrets.ANTHROPIC_API_KEY) {
+            // Written, then checked: a concurrent update of the run could otherwise drop the flag (and the run be charged).
+            for (let i = 0; i < 3; i++) { await ctx.updateRun(run.id, { ownModelKey: true } as Partial<Run>).catch(() => undefined); if ((await ctx.getRun(run.id).catch(() => null))?.ownModelKey) break; }
+        }
         if (deps.credits && !secrets.MODEL_API_KEY && !secrets.ANTHROPIC_API_KEY && deps.credits.platformKey() && (await deps.credits.balance(ctx.tenantId)) <= 0) {
             throw new Error('this workspace is out of credits — top up in Settings → Billing, or add your own model key in Settings → Models');
         }
@@ -283,8 +290,14 @@ export async function finishRun(deps: DispatchDeps, ctx: TenantContext, runId: s
         if (!out) throw o.error || new Error('the run reported no output');
         // A sandbox reports its own token count. For runs on the platform's key, the proxy counted independently —
         // never bill less than that.
-        out.costTokens = Math.max(out.costTokens || 0, (await deps.proxiedTokens?.(runId)) || 0);
-        await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: out.costTokens });
+        // Charged: tokens with cached input at its rate — from the sandbox's report, and never less than the platform's own
+        // proxy counted (the proxy counts in the same billable terms, from the provider's own usage figures).
+        // A run on the workspace's OWN model key is paid to its provider directly: no credits.
+        const own = (await ctx.getRun(runId))?.ownModelKey === true;
+        const proxiedB = (await deps.proxiedTokens?.(runId)) || 0;
+        const billable = own ? proxiedB : Math.max(billableTokens(out.costTokens || 0, out.cachedTokens || 0), proxiedB);   // own key: only what (if anything) went through our proxy
+        out.costTokens = Math.max(out.costTokens || 0, (await deps.proxiedRawTokens?.(runId)) || 0);   // usage in raw tokens, floored by the proxy's raw count
+        await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: out.costTokens, billable });
         metered = true;
         await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'run', quantity: 1 });
         if (out.engineItem) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, out.engineItem);
@@ -299,9 +312,12 @@ export async function finishRun(deps: DispatchDeps, ctx: TenantContext, runId: s
         const e = out ? e0 : (o.error ?? e0);
         await emit('run.error', { error: e?.message || String(e) });
         // A step that failed still used the model: meter it (and never less than the proxy itself counted).
-        const spent = metered ? 0 : Math.max(Number(e?.spent?.costTokens) || 0, (await deps.proxiedTokens?.(runId)) || 0);   // already billed if the failure came after metering
+        const proxied = metered ? 0 : ((await deps.proxiedTokens?.(runId)) || 0), proxiedRaw = metered ? 0 : ((await deps.proxiedRawTokens?.(runId)) || proxied);
+        const spent = metered ? 0 : Math.max(Number(e?.spent?.costTokens) || 0, proxiedRaw);   // already billed if the failure came after metering
         if (spent > 0) {
-            await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: spent }).catch(() => undefined);
+            const own = (await ctx.getRun(runId))?.ownModelKey === true;
+            const billable = own ? proxied : Math.max(billableTokens(Number(e?.spent?.costTokens) || 0, Number(e?.spent?.cachedTokens) || 0), proxied);
+            await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: spent, billable }).catch(() => undefined);
             const t = (await deps.store.docGet<{ input: number; cached: number; total: number; steps: number }>(ctx.tenantId, TOKENS_DOC, workItemId)) || { input: 0, cached: 0, total: 0, steps: 0 };
             await deps.store.docPut(ctx.tenantId, TOKENS_DOC, workItemId, { input: t.input + (Number(e?.spent?.inputTokens) || 0), cached: t.cached + (Number(e?.spent?.cachedTokens) || 0), total: t.total + spent, steps: t.steps + 1 }).catch(() => undefined);
         }

@@ -1183,6 +1183,7 @@ pre.out.code{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-ra
 @keyframes skmove{100%{transform:translateX(100%)}}
 @media (prefers-reduced-motion:reduce){.sk::after{animation:none}}
 .skrow{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--border)}.skrow:last-child{border-bottom:0}
+.sktab{display:inline-flex;align-items:center;box-sizing:border-box;height:43px;padding:0 11px;border-bottom:2px solid transparent;flex:none}
 .skwrap{padding:4px 0}.skline{height:11px;margin:9px 0}.skpill{height:26px;width:88px;border-radius:999px}
 .sktiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px}@media(max-width:700px){.sktiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .sktile{height:86px;border-radius:12px}
@@ -1769,6 +1770,10 @@ body.noscroll{overflow:hidden}
           <label class="tag" for="s-wsname">Workspace name</label>
           <div class="setrow"><input class="inp" id="s-wsname" maxlength="80" autocomplete="off"><button class="btn" id="s-wssave">Save</button></div>
           <div class="setmsg" id="s-wsmsg"></div>
+          <label class="tag" for="s-conc" style="margin-top:12px">Steps that can run at the same time</label>
+          <div class="setrow"><select class="inp" id="s-conc" style="flex:0 0 220px"><option value="1">1 — one at a time</option><option value="2">2</option><option value="3">3</option></select><button class="btn" id="s-concsave">Save</button></div>
+          <div class="hint">More than one lets work items progress side by side instead of waiting in line. Each running step uses its own sandbox and model calls, so spend grows with it.</div>
+          <div class="setmsg" id="s-concmsg"></div>
           <div class="kv"><span class="k">Workspace ID</span><b class="mono" id="s-wsid">—</b></div>
           <div class="kv"><span class="k">Plan</span><b id="s-plan">—</b></div>
           <div class="kv"><span class="k">Created</span><b id="s-created">—</b></div>
@@ -2348,14 +2353,68 @@ if(BOOT&&BOOT.securityNotice&&BOOT.user&&(BOOT.user.role==='owner'||BOOT.user.ro
 if($('emptyNewWork')) $('emptyNewWork').onclick=function(){ go('new'); };
 document.addEventListener('click',function(e){ if(e.target&&e.target.closest&&e.target.closest('[data-newwork]')) go('new'); });
 $('brandHome').onclick=function(){ go('tasks'); };
+// ---- live updates: one stream per tab (src/http/live.ts). A notice says what changed; the open screen re-reads it. ----
+var LIVE={es:null,ok:false,everOk:false,t:{}};
+function liveStart(){
+  if(!S.tid||LIVE.es||typeof EventSource==='undefined') return;
+  var es=new EventSource(T+S.tid+'/live'); LIVE.es=es;   // same-origin: the session cookie authenticates it
+  es.addEventListener('ready',function(){ var again=LIVE.everOk; LIVE.ok=true; LIVE.everOk=true; if(again) liveResync(); });
+  es.onmessage=function(ev){ var c; try{ c=JSON.parse(ev.data); }catch(e){ return; } liveOn(c); };
+  es.onerror=function(){ LIVE.ok=false;   // the browser reconnects by itself; meanwhile the old polling covers
+    // …except after a refused reconnect (a server error, a restart mid-handshake): the browser gives up for good. Start again later.
+    if(es.readyState===2&&LIVE.es===es){ LIVE.es=null; LIVE.back=Math.min(60e3,(LIVE.back||2e3)*2); setTimeout(liveStart,LIVE.back); } };
+  es.addEventListener('ready',function(){ LIVE.back=0; });
+}
+/** Several notices in a burst → one refresh per screen. */
+function liveSoon(key,fn,ms){ clearTimeout(LIVE.t[key]); LIVE.t[key]=setTimeout(function(){ try{ fn(); }catch(e){} },ms||300); }
+/** Never repaint a part of the page someone is typing in. */
+function typingIn(id){ var a=document.activeElement, r=$(id); return !!(r&&a&&r.contains(a)&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); }
+function liveOn(c){
+  var k=c.k;
+  if(k==='workitem'){
+    if(VIEW==='tasks') liveSoon('tasks',loadTasks);
+    if(VIEW==='console'&&!C) liveSoon('pick',loadPicker);
+    if(VIEW==='prd'&&!PRD_EDIT&&!typingIn('v-prd')) liveSoon('prd',function(){ loadPrd(); },600);
+    if(VIEW==='autofix'&&!typingIn('v-autofix')&&!($('af-note')&&$('af-note').value.trim())) liveSoon('af',loadAutofix,600);   // never over an unsent note
+    if(VIEW==='analytics') liveSoon('an',loadAnalytics,2000);
+    if(C&&c.id===C.wid) liveSoon('work',function(){ if(C&&C.wid===c.id) refetch(0); },200);   // e.g. a gate someone else decided
+    liveSoon('wallet',loadWallet,2500);   // a finished step has used credits
+    return;
+  }
+  if(k==='credits'){ liveSoon('wallet',loadWallet); if(VIEW==='settings'&&STAB==='billing') liveSoon('bill',loadBilling); return; }
+  if(c.id==='resync'){ liveSoon('resync',liveResync,500); return; }   // the server may have skipped notices: re-read the screen
+  if(k==='members'){ liveSoon('ws',loadWorkspaces,800); if(VIEW==='settings'&&STAB==='workspace'&&!typingIn('v-settings')&&!wsEdited()) liveSoon('wst',loadWorkspaceTab); return; }
+  if(VIEW!=='settings'||typingIn('v-settings')) return;
+  var tab={memory:['memory','knowledge'],rules:['rules'],products:['repositories'],repos:['repositories'],settings:['governance','lifecycle','models','integrations'],schedules:['schedules'],audit:['audit']};
+  if(!(tab[k]||[]).some(function(t){ return t===STAB; })&&!(k==='knowledge'&&STAB==='memory')) return;
+  if(k==='memory') liveSoon('mm',loadMemory); else if(k==='knowledge') liveSoon('kn',loadKnowledge);
+  else if(k==='rules') liveSoon('rules',loadRules); else if(k==='products') liveSoon('pd',loadProducts);
+  else if(k==='repos') liveSoon('repos',loadRepoTab); else if(k==='schedules') liveSoon('sched',loadScheds);
+  else if(k==='audit'){ if(!$('au-more')||$('au-more').hidden||!document.querySelectorAll('#s-audit .arow')[25]) liveSoon('au',function(){ loadAudit(); },800); }   // not while someone has paged back through it
+  else if(k==='settings') liveSoon('set',function(){ loadSettings(STAB); },800);
+}
+/** Workspace fields changed on screen but not saved (a reload would throw them away). */
+function wsEdited(){ var n=$('s-wsname'), c=$('s-conc'); return !!((n&&n.dataset.loaded!=null&&n.value!==n.dataset.loaded)||(c&&c.dataset.loaded!=null&&c.value!==c.dataset.loaded)); }
+/** Back after a dropped connection: anything may have changed meanwhile — refresh what is on screen once. */
+function liveResync(){
+  if(VIEW==='tasks') loadTasks(); else if(VIEW==='console'){ if(C) refetch(0); else loadPicker(); }
+  else if(VIEW==='prd'&&!PRD_EDIT) loadPrd(); else if(VIEW==='autofix'){ if(!($('af-note')&&$('af-note').value.trim())) loadAutofix(); } else if(VIEW==='analytics') loadAnalytics();
+  else if(VIEW==='settings'&&!typingIn('v-settings')&&!(STAB==='workspace'&&wsEdited())) loadSettings(STAB);
+  loadWallet(); loadWorkspaces();
+}
+
 // ---- loading placeholders: a shimmer shaped like what is coming (never painted over content that is only refreshing) ----
 var SK={
   rows:function(n){ var h=''; for(var i=0;i<(n||5);i++) h+='<div class="skrow"><span class="sk" style="width:'+(44+((i*17)%38))+'%;height:13px"></span><span class="sk" style="width:70px;height:20px;border-radius:999px;margin-left:auto"></span><span class="sk" style="width:48px;height:11px"></span></div>'; return '<div aria-busy="true" aria-label="Loading">'+h+'</div>'; },
   doc:function(){ var w=[92,84,96,70,88,60], h='<div class="card" aria-busy="true" aria-label="Loading"><span class="sk" style="width:46%;height:18px;margin-bottom:16px"></span>'; w.forEach(function(x){ h+='<span class="sk skline" style="width:'+x+'%"></span>'; }); return h+'</div>'; },
   lines:function(n){ var h='<div class="skwrap" aria-busy="true" aria-label="Loading">'; for(var i=0;i<(n||4);i++) h+='<span class="sk skline" style="width:'+(60+((i*23)%38))+'%"></span>'; return h+'</div>'; },
   tiles:function(){ return '<div aria-busy="true" aria-label="Loading"><div class="sktiles"><span class="sk sktile"></span><span class="sk sktile"></span><span class="sk sktile"></span><span class="sk sktile"></span></div><div class="card"><span class="sk" style="width:30%;height:16px;margin-bottom:14px"></span><span class="sk" style="height:140px"></span></div></div>'; },
-  rail:function(){ var h=''; ['Triage','PRD','Design','Build','Test','Deploy'].forEach(function(_,i){ h+='<div class="skrow" style="padding:10px 6px;border:0"><span class="sk" style="width:22px;height:22px;border-radius:50%"></span><span class="sk" style="width:'+(50+i*6)+'%;height:12px"></span></div>'; }); return '<div aria-busy="true" aria-label="Loading">'+h+'</div>'; },
-  tabs:function(){ return '<div style="display:flex;gap:8px" aria-hidden="true"><span class="sk skpill"></span><span class="sk skpill"></span><span class="sk skpill" style="width:70px"></span><span class="sk skpill" style="width:96px"></span></div>'; }
+  // Same box as a real stage row (number, name, a detail line; 10px 15px padding), so the list does not jump on arrival.
+  rail:function(){ var h=''; [0,1,2,3,4].forEach(function(i){ h+='<div class="railitem" style="cursor:default" aria-hidden="true"><span class="sk" style="width:22px;height:22px;border-radius:50%;flex:none"></span><span style="flex:1;min-width:0"><span class="sk" style="width:'+(38+i*7)+'%;height:12px;margin:3px 0 8px"></span><span class="sk" style="width:'+(60+((i*13)%25))+'%;height:9px;margin-bottom:3px"></span></span></div>'; }); return '<div aria-busy="true" aria-label="Loading">'+h+'</div>'; },
+  // A row of stage chips, like the real pipeline.
+  dag:function(){ return '<div class="flow" aria-hidden="true">'+[86,72,64,64,74].map(function(w,i){ return (i?'<span style="color:var(--faint)">→</span>':'')+'<span class="sk" style="width:'+w+'px;height:30px;border-radius:999px;flex:none"></span>'; }).join('')+'</div>'; },
+  // Same box as a real tab (12.5px text + 11px padding + 2px underline ≈ 41px), so nothing shifts when the tabs arrive.
+  tabs:function(){ return [62,38,70,62,40].map(function(w){ return '<span class="sktab" aria-hidden="true"><span class="sk" style="width:'+w+'px;height:12px"></span></span>'; }).join(''); }
 };
 /** Fill an element with a placeholder only while it has nothing real in it. */
 function skIn(id,html){ var el=$(id); if(!el) return; if(!el.children.length||el.querySelector('[aria-busy="true"]')||/^\s*Loading…\s*$/.test(el.textContent)) el.innerHTML=html; }
@@ -2421,7 +2480,7 @@ function drawAccountWorkspaces(){
 // ---- bootstrap ----
 function applyIdentity(me){
   S.tenant=me.tenant; S.user=me.user; S.session=me.session||null;
-  S.tid=me.tenant.id; S.uid=me.user.id; S.role=me.user.role; S.ws=me.tenant.name; S.email=me.user.email;
+  S.tid=me.tenant.id; S.uid=me.user.id; setTimeout(liveStart,0); S.role=me.user.role; S.ws=me.tenant.name; S.email=me.user.email;
   refreshCrumbs(); $('wsName').textContent=me.tenant.name; $('wsDot').textContent=(me.tenant.name||'W').charAt(0).toUpperCase(); $('wsRole').textContent=roleName(me.user.role); loadWorkspaces();
   $('uemail').textContent=me.user.email; $('uemail').title=me.user.email;
   var nm=String(me.user.name||'').trim(); $('uname').textContent=nm||me.user.email; $('uname').title=nm||me.user.email; $('uemail').hidden=!nm;
@@ -2484,7 +2543,9 @@ function loadSettings(tab){ var ok=function(t){ return t==='platform'?!!(BOOT&&B
 function loadWorkspaceTab(){
   skIn('s-members',SK.rows(3));
   var admin=isAdmin(), t=S.tenant||{};
-  $('s-wsname').value=t.name||''; $('s-wsid').textContent=t.id||'—'; $('s-plan').textContent=t.plan||'—'; $('s-created').textContent=fmtDate(t.createdAt);
+  api(T+S.tid+'/config').then(function(d){ var cv=String((d.config&&d.config.maxConcurrentRuns)||2); $('s-conc').value=cv; $('s-conc').dataset.loaded=cv; }).catch(function(){});
+  $('s-conc').disabled=$('s-concsave').disabled=!admin;
+  $('s-wsname').value=t.name||''; $('s-wsname').dataset.loaded=t.name||''; $('s-wsid').textContent=t.id||'—'; $('s-plan').textContent=t.plan||'—'; $('s-created').textContent=fmtDate(t.createdAt);
   $('s-wsname').disabled=$('s-wssave').disabled=!admin; setMsg('s-wsmsg',admin?'':'Only an owner or admin can change workspace settings',false);
   api(T+S.tid+'/users').then(function(d){
     $('s-members').innerHTML=(d.users||[]).map(function(m){
@@ -2677,6 +2738,7 @@ async function loadRules(){
     document.querySelectorAll('#s-rules [data-rule]').forEach(function(b){ b.onclick=async function(){ b.disabled=true; try{ await api(T+S.tid+'/rules/'+encodeURIComponent(b.getAttribute('data-rule')),null,'DELETE'); loadRules(); }catch(e){ setMsg('s-rulemsg',e.message,false); } }; });
   }catch(e){ if(e.message!=='session expired') setMsg('s-rulemsg',e.message,false); }
 }
+$('s-concsave').onclick=function(){ saveAct($('s-concsave'),'s-concmsg',async function(){ await api(T+S.tid+'/config',{overrides:{maxConcurrentRuns:Number($('s-conc').value)}}); $('s-conc').dataset.loaded=$('s-conc').value; },'Saved — up to '+$('s-conc').value+' step'+($('s-conc').value==='1'?'':'s')+' can now run at once'); };
 $('s-ruleadd').onclick=function(){ saveAct($('s-ruleadd'),'s-rulemsg',async function(){ await api(T+S.tid+'/rules',{text:$('s-rulenew').value.trim()}); $('s-rulenew').value=''; loadRules(); },'Rule added — every future run will follow it'); };
 // ── Memory ────────────────────────────────────────────────────────────────────────────────────────────
 var MM_OFF=0, MM_UNDO=null, MM_SCOPES={groups:[],products:[]};
@@ -2828,7 +2890,7 @@ async function loadBilling(){
   loadPlans();
   try{ var d=await api(T+S.tid+'/billing/balance');
     $('s-credits').textContent=Number(d.balance||0).toLocaleString()+' credits';
-    $('s-topup').textContent=d.topUpAvailable?'Top-ups are enabled on this deployment.':'Top-ups are not enabled on this deployment. Every workspace starts with starter credits; runs debit the wallet by tokens used.';
+    $('s-topup').textContent=d.topUpAvailable?'Top-ups are enabled on this deployment.':'Top-ups are not enabled on this deployment. Every workspace starts with starter credits; runs debit the wallet by tokens used (input served from the model\'s cache counts at a tenth).';
     $('s-packs').hidden=!(d.packs&&d.packs.length&&isAdmin());
     $('s-packs').innerHTML=(d.packs||[]).map(function(p){ return '<button class="btn" data-pack="'+p.amountInr+'">Add '+Number(p.credits).toLocaleString()+' credits · ₹'+Number(p.amountInr).toLocaleString('en-IN')+'</button>'; }).join('');
     document.querySelectorAll('#s-packs [data-pack]').forEach(function(b){ b.onclick=function(){ topUp(Number(b.getAttribute('data-pack')),b); }; });
@@ -2856,7 +2918,7 @@ async function loadAudit(more){
   $('au-q').addEventListener('input',re); ['au-action','au-from','au-to'].forEach(function(id){ $(id).addEventListener('change',re); }); $('au-more').onclick=function(){ loadAudit(true); }; })();
 $('s-wssave').onclick=function(){ saveAct($('s-wssave'),'s-wsmsg',async function(){
   var d=await api(T+S.tid+'/workspace',{name:$('s-wsname').value.trim()});
-  S.tenant=d.tenant; S.ws=d.tenant.name; refreshCrumbs();
+  S.tenant=d.tenant; S.ws=d.tenant.name; $('s-wsname').dataset.loaded=$('s-wsname').value=d.tenant.name; refreshCrumbs();
 },'Workspace renamed'); };
 $('s-pwsave').onclick=function(){ saveAct($('s-pwsave'),'s-pwmsg',async function(){
   await api('/v1/auth/password',{current:$('s-pwcur').value,next:$('s-pwnew').value});
@@ -3044,7 +3106,7 @@ async function loadPrd(wid){
     PRD_TITLE=v.workItem.title; refreshCrumbs();
     var e=v.engine||{}, d=e.prd, atGate=v.status==='awaiting_gate'&&v.gate&&v.gate.kind==='prd_approval', cov=e.coverage&&e.coverage.prd, q=e.quality&&e.quality.prd;
     var gov=(await api(T+S.tid+'/governance')).governance, cfg=(await api(T+S.tid+'/config')).config||{}, sm=(cfg.stageModels||{}).prd; if(PRD_SEL!==wid) return;
-    if(!d){ $('pr-doc').innerHTML='<div class="card"><div class="section-h"><h2>'+esc(v.workItem.title)+'</h2></div><p class="lead" style="font-size:13px">'+(v.status==='running'||v.status==='queued'?'The PRD agent is working on this — it will appear here when it reaches the gate.':v.status==='awaiting_input'?'The PRD agent has questions for you before it can write the PRD — answer them in the run console.':v.status==='failed'?'The PRD stage failed before it produced a PRD — see why, and re-run it, in the run console.':v.status==='closed'?'This work item was closed before a PRD was written.':(v.path||[]).indexOf('prd')<0?'This work item has no PRD — it was small enough to go straight to a fix.':'No PRD yet.')+'</p><div class="actions"><button class="btn" id="pr-open">Open in the run console</button></div></div>'; $('pr-open').onclick=function(){ openWork(wid); }; if(v.status==='running'||v.status==='queued'){ clearTimeout(PRD_T); PRD_T=setTimeout(function(){ if(VIEW==='prd') loadPrd(); },3000); } return; }
+    if(!d){ $('pr-doc').innerHTML='<div class="card"><div class="section-h"><h2>'+esc(v.workItem.title)+'</h2></div><p class="lead" style="font-size:13px">'+(v.status==='running'||v.status==='queued'?'The PRD agent is working on this — it will appear here when it reaches the gate.':v.status==='awaiting_input'?'The PRD agent has questions for you before it can write the PRD — answer them in the run console.':v.status==='failed'?'The PRD stage failed before it produced a PRD — see why, and re-run it, in the run console.':v.status==='closed'?'This work item was closed before a PRD was written.':(v.path||[]).indexOf('prd')<0?'This work item has no PRD — it was small enough to go straight to a fix.':'No PRD yet.')+'</p><div class="actions"><button class="btn" id="pr-open">Open in the run console</button></div></div>'; $('pr-open').onclick=function(){ openWork(wid); }; if(v.status==='running'||v.status==='queued'){ clearTimeout(PRD_T); PRD_T=setTimeout(function(){ if(VIEW==='prd') loadPrd(); },LIVE.ok?20000:3000); } return; }
     var list=function(a){ return (a||[]).length?'<ol class="ears">'+a.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ol>':'<p class="hint" style="margin-top:0">None listed.</p>'; };
     var bodyHtml=PRD_EDIT
       ?'<div class="dlabel">Problem</div><textarea class="inp" id="ps-problem" rows="4">'+esc(d.problem||'')+'</textarea><div class="dlabel">Acceptance criteria — one per line</div><textarea class="inp" id="ps-ac" rows="8">'+esc((d.acceptanceCriteria||[]).join('\n'))+'</textarea><div class="dlabel">Out of scope — one per line</div><textarea class="inp" id="ps-oos" rows="3">'+esc((d.outOfScope||[]).join('\n'))+'</textarea>'
@@ -3106,7 +3168,7 @@ async function loadAutofix(){
     $('af-open').onclick=function(){ openWork(wid); };
     on('af-approve',function(b){ gateFrom(wid,{decision:'approve'},b,'af-msg'); });
     on('af-back',async function(b){ var t=$('af-note').value.trim(); if(t.length<2){ $('af-note').focus(); setMsg('af-msg','Say what is wrong with it',false); return; } b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(wid)+'/message',{text:t}); openWork(wid); }catch(e){ b.disabled=false; setMsg('af-msg',e.message,false); } });
-    if(v.status==='running'||v.status==='queued'){ clearTimeout(AF_T); AF_T=setTimeout(function(){ if(VIEW==='autofix'&&!($('af-note')&&$('af-note').value)) loadAutofix(); },4000); }
+    if(v.status==='running'||v.status==='queued'){ clearTimeout(AF_T); AF_T=setTimeout(function(){ if(VIEW==='autofix'&&!($('af-note')&&$('af-note').value)) loadAutofix(); },LIVE.ok?30000:4000); }
   }catch(e){ if(e.message!=='session expired') $('af-doc').innerHTML='<div class="card"><div class="setmsg err">'+esc(e.message)+'</div></div>'; }
 }
 
@@ -3333,7 +3395,7 @@ async function loadPicker(){
     var h=group('Waiting on you',waiting,'A gate or a question is holding these — open one to decide.'+(totals[0]>waiting.length?' Tasks lists them all.':''),totals[0])+group('Running now',running,'')+group('Recent',recent,'');
     $('c-pick').innerHTML=h; $('c-pickempty').hidden=!!h;
     document.querySelectorAll('#c-pick .trow').forEach(function(r){ r.onclick=function(){ openWork(r.getAttribute('data-wid')); }; });
-    if(running.length) pickTimer=setTimeout(function(){ if(VIEW==='console'&&!C) loadPicker(); },4000);
+    if(running.length) pickTimer=setTimeout(function(){ if(VIEW==='console'&&!C) loadPicker(); },LIVE.ok?30000:4000);
   }catch(e){ if(e.message!=='session expired'){ $('c-pick').innerHTML=''; $('c-pickempty').hidden=false; $('c-title').classList.remove('skt'); } }
 }
 var TASK_FILTER='all', tasksTimer=null;
@@ -3358,7 +3420,7 @@ async function loadTasks(){
     $('tq-pager').innerHTML=listPager('tq',d.total);
     bindListBar('tq',loadTasks);
     document.querySelectorAll('#tasktable .trow').forEach(function(row){ row.onclick=function(ev){ if(ev.target.closest('a')) return; openWork(row.getAttribute('data-wid')); }; });
-    if(items.some(function(w){return w.status==='running'||w.status==='queued'}) && VIEW==='tasks') tasksTimer=setTimeout(function(){ if(VIEW==='tasks') loadTasks(); },4000);
+    if(items.some(function(w){return w.status==='running'||w.status==='queued'}) && VIEW==='tasks') tasksTimer=setTimeout(function(){ if(VIEW==='tasks') loadTasks(); },LIVE.ok?30000:4000);
   }catch(e){ if(e.message!=='session expired') $('tasktable').innerHTML='<div style="padding:30px;text-align:center;color:var(--crit)">'+esc(e.message)+'</div>'; }
 }
 
@@ -3390,7 +3452,7 @@ function fmtClock(ts){ var d=new Date(ts); return isNaN(d)?'':d.toLocaleTimeStri
 function fmtWhen(ts){ var d=new Date(ts); return isNaN(d)?'':d.toLocaleString([], {dateStyle:'medium',timeStyle:'short'}); }
 function who(v){ v=String(v||''); return v.indexOf('@')>0?v.split('@')[0]:v; }
 function isRunning(){ return C&&C.view&&(C.view.status==='running'||C.view.status==='queued'); }
-function isWaitingForSlot(){ return C&&C.view&&C.view.status==='queued'&&!(C.view.runs||[]).length; }
+function isWaitingForSlot(){ return C&&C.view&&C.view.status==='queued'&&(!!C.view.queuedAt||!(C.view.runs||[]).some(function(r){ return r.state==='running'; })); }
 
 function closeWork(){ if(!C) return; if(C.es){C.es.close();} clearInterval(C.timer); clearTimeout(C.refetchT); C=null; }
 /** Open a work item's console (also the target of /app/work/<id>). Loads state + history in two requests
@@ -3403,7 +3465,8 @@ async function openWork(wid,o){
   $('c-title').classList.toggle('skt',$('c-title').textContent==='Loading…');   // unknown title: a shimmer bar, not the word
   ['c-rail','c-dag','c-tabbar','c-tabpane','c-gateslot','c-convo'].forEach(function(id){ $(id).innerHTML=''; });
   // Until the work item arrives, show its shape — stages, tabs, a document — rather than an empty page.
-  $('c-rail').innerHTML=SK.rail(); $('c-dag').innerHTML='<span class="sk" style="height:40px;border-radius:10px" aria-hidden="true"></span>'; $('c-tabbar').innerHTML=SK.tabs(); $('c-tabpane').innerHTML=SK.doc(); $('c-convo').innerHTML=SK.lines(2);
+  $('c-rail').innerHTML=SK.rail(); $('c-dag').innerHTML=SK.dag(); $('c-tabbar').innerHTML=SK.tabs();
+  $('c-tabstage').innerHTML='<span class="sk" style="width:74px;height:10px;display:inline-block;vertical-align:middle" aria-hidden="true"></span>'; if($('c-count')) $('c-count').innerHTML='<span class="sk" style="width:58px;height:10px;display:inline-block;vertical-align:middle" aria-hidden="true"></span>'; $('c-tabpane').innerHTML=SK.doc(); $('c-convo').innerHTML=SK.lines(2);
   if($('c-meta')) $('c-meta').innerHTML='<span class="sk" style="width:260px;height:12px" aria-hidden="true"></span>';
   ['c-send','c-revise'].forEach(function(id){ if($(id)) $(id).disabled=true; }); if($('c-msg')) $('c-msg').disabled=true;   // re-enabled once the work item has loaded
   if(LAST_WID!==wid){ $('c-msg').value=''; CFILES.clear(); setMsg('c-msgerr',''); } LAST_WID=wid;
@@ -3466,6 +3529,7 @@ function refetch(delay){
       if(C.follow&&v.stage&&v.stage!==C.sel){ C.sel=v.stage; C.tab=C.tab==='overview'?'overview':C.tab; renderAll(true); }
       else renderAll(false);
       if(!C.es&&isRunning()) follow();
+      if(C.view.status==='queued') refetch(5000);   // waiting in line: look again until the step starts
       if(was!==v.status&&VIEW==='tasks') loadTasks();
     }catch(e){ if(C===mine&&e.message!=='session expired'){ C.retries=(C.retries||0)+1; refetch(C.retries<=5?2000:10000); } return; }   // keep looking: a deploy or a brief outage must not freeze the console
     C.retries=0;
@@ -3615,6 +3679,9 @@ function stageWho(s,e,tm){
   if(tm&&tm.first) bits.push('<div><span>Started</span><b>'+esc(fmtWhen(tm.first))+'</b></div>');
   if(tm&&tm.last) bits.push('<div><span>Last finished</span><b>'+esc(fmtWhen(tm.last))+'</b></div>');
   if(tm&&tm.runs>1) bits.push('<div><span>Runs of this stage</span><b>'+tm.runs+'</b></div>');
+  // Turns and how much of the input the provider served from its cache (cheaper and faster) — from the stage's own model turns.
+  var tt=0, tc=0, tn=0; C.events.forEach(function(x){ if(x.type==='obs.model.turn'){ var pl=x.payload||{}; if(pl.stage===s){ var q=pl.payload||{}; tn++; tt+=Number(q.tokens)||0; tc+=Number(q.cachedTokens)||0; } } });
+  if(tn) bits.push('<div><span>Model turns · cached input</span><b>'+tn+' · '+(tt?Math.round(tc*100/tt):0)+'%</b></div>');
   var by=(appr&&appr.approvedBy)||(dec&&dec.decision==='approve'&&dec.by);
   if(by) bits.push('<div><span>Approved by</span><b>'+esc(by==='auto'||/^auto/.test(by)?'auto-approved':who(by))+'</b></div>');
   else if(dec&&dec.by) bits.push('<div><span>Decided by</span><b>'+esc(who(dec.by))+' ('+esc(dec.decision)+')</b></div>');
@@ -3878,6 +3945,9 @@ async function act(verb,body,btn,errId){
     var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/'+verb,body);
     if(C!==mine) return false;
     if(r&&r.pending){ if(btn) btn.disabled=false; refetch(0); if(err) setMsg(err.id,'Approval recorded — '+r.pending+' more approver'+(r.pending>1?'s':'')+' needed',true); return true; }
+    // What the person just sent stays on screen at once: the step records it in the conversation only when it picks it up
+    // (seconds later), and until then the thread must not look as if it was lost.
+    if((verb==='message'||verb==='revise')&&body&&body.text) (C.pendingMsgs=C.pendingMsgs||[]).push({text:String(body.text),stage:body.stage||(C.view.gate&&C.view.gate.stage)||C.view.stage||'',at:new Date().toISOString(),kind:verb==='revise'?'Sent back':'Message'});
     C.view.status='running'; C.follow=true; renderHeader(); renderRight();
     refetch(250);
     return true;
@@ -3935,8 +4005,13 @@ function renderRight(){
   var items=[]; (e.conversation||[]).forEach(function(c){ items.push({at:c.at,role:c.role,stage:c.stage,by:c.by,text:c.text}); });
   (e.questions||[]).forEach(function(r){ items.push({at:r.askedAt,role:'agent',stage:r.stage,text:r.questions.map(function(q,i){return (i+1)+'. '+q}).join('\n')}); if(r.answeredAt) items.push({at:r.answeredAt,role:'user',stage:r.stage,by:r.answeredBy,text:(r.answers||[]).map(function(a,i){return (i+1)+'. '+a}).join('\n')}); });
   items.sort(function(a,b){ return a.at<b.at?-1:1; });
+  // Sent from this screen but not yet in the saved conversation: shown as "on its way", dropped once the step has saved it.
+  // Saved = the same text from a person, written at or after it was sent (a minute's leeway for clocks) — an earlier
+  // "yes" in the thread is not this one.
+  C.pendingMsgs=(C.pendingMsgs||[]).filter(function(p){ var t=p.text.trim(), since=Date.parse(p.at)-10*60e3; /* ten minutes' leeway: a browser clock may be well off the server's */ return !items.some(function(x){ return x.role!=='agent'&&String(x.text||'').trim()===t&&Date.parse(x.at)>=since; })&&Date.now()-Date.parse(p.at)<15*60e3; });
+  C.pendingMsgs.forEach(function(p){ items.push({at:p.at,role:'user',stage:p.stage,by:S.email,text:p.text,pending:p.kind}); });
   CONVO_ITEMS=items;
-  $('c-convo').innerHTML=(items.length?items.map(function(c,i){ return '<div class="cmsg '+(c.role==='user'?'me':'ag')+'"><div class="mh">'+(c.role==='user'?esc(who(c.by)||'you'):esc(sl(c.stage))+' agent')+' <span>· '+esc(sl(c.stage))+' · '+esc(fmtWhen(c.at))+'</span>'+(c.role==='user'&&c.text&&c.text.length>=5?' <button class="linkbtn" data-remember="'+i+'" title="Keep this for later work">Remember this</button>':'')+'</div><div class="mb">'+esc(c.text)+'</div><div class="rembox" id="rem-'+i+'" hidden></div></div>'; }).join('')
+  $('c-convo').innerHTML=(items.length?items.map(function(c,i){ return '<div class="cmsg '+(c.role==='user'?'me':'ag')+'"><div class="mh">'+(c.role==='user'?esc(who(c.by)||'you'):esc(sl(c.stage))+' agent')+' <span>· '+esc(sl(c.stage))+' · '+esc(fmtWhen(c.at))+'</span>'+(c.pending?' <span class="chip mut" title="The step records it in the conversation when it picks it up — usually within seconds">'+esc(c.pending)+' · on its way to the agent</span>':(c.role==='user'&&c.text&&c.text.length>=5?' <button class="linkbtn" data-remember="'+i+'" title="Keep this for later work">Remember this</button>':''))+'</div><div class="mb">'+esc(c.text)+'</div><div class="rembox" id="rem-'+i+'" hidden></div></div>'; }).join('')
     :'<div class="empty" style="padding:12px 0">No messages yet. Tell the agent what to change, or revise a stage and everything after it re-runs.</div>')
     +(((v.meta&&v.meta.attachments)||[]).length?'<div class="dlabel" style="margin-top:12px">Files attached to this work item</div><div class="attrow">'+v.meta.attachments.map(function(a){ return '<span class="fchip"><span title="'+esc(a.name)+'">'+esc(a.name)+'</span><button data-kn-save="'+esc(a.id)+'" title="Save as a knowledge file for later work">Save to knowledge</button></span>'; }).join('')+'</div><div class="setmsg" id="c-knmsg"></div>':'');
   var busy=isRunning(), reached=(v.reached||[]).indexOf(s)>=0;

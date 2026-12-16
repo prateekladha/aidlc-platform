@@ -2,7 +2,12 @@
 // (#6 observability + the cost wedge). In-memory impl for tests; StripeMeter (usage-based billing) in prod.
 
 export type MeterKind = 'tokens' | 'run' | 'seat';
-export interface MeterEvent { tenantId: string; runId?: string; kind: MeterKind; quantity: number; at: string }
+export interface MeterEvent { tenantId: string; runId?: string; kind: MeterKind; quantity: number; at: string; /** tokens only: what is charged (cached input at a fraction); defaults to quantity */ billable?: number }
+
+/** Input the provider served from its prompt cache costs it (and us) a fraction of a normal token: charge it the same way. */
+export const CACHED_TOKEN_RATE = (): number => { const raw = String(process.env.AIDLC_CACHED_TOKEN_RATE ?? '').trim(); if (!raw) return 0.1; const v = Number(raw); return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.1; };   // empty → default, never free
+/** What a model's usage costs in token-equivalents: every token, less the discount on input served from cache. */
+export const billableTokens = (total: number, cached: number): number => Math.max(0, Math.round((Number(total) || 0) - (1 - CACHED_TOKEN_RATE()) * Math.min(Number(cached) || 0, Number(total) || 0)));
 
 export interface Meter {
     record(ev: Omit<MeterEvent, 'at'>): Promise<void>;

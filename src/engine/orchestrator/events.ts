@@ -21,7 +21,7 @@ export type ObsEventType =
     // human-in-the-loop
     | 'clarify.asked' | 'clarify.answered' | 'gate.opened' | 'gate.decided' | 'proposal.raised' | 'message'
     // quality (the metric) + instruction adherence + cost
-    | 'quality.scored' | 'quality.revising' | 'verifier.checked'
+    | 'quality.scored' | 'quality.revising' | 'quality.stalled' | 'testing.verified' | 'verifier.checked'
     | 'requirements.extracted' | 'coverage.checked' | 'requirement.deferred'
     | 'cost.recorded' | 'cache.hit' | 'budget.exceeded'
     // deploy

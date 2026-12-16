@@ -21,6 +21,7 @@ const PORT = Number(process.env.PORT) || 8787;
     const reaps = setInterval(() => { void reap('sweep'); }, 120_000); reaps.unref();
     // A Stop clicked on another instance for a run this one is looking after: picked up within seconds.
     const stops = setInterval(() => { app.pollStops().catch(() => undefined); }, 3000); stops.unref();
+    const liveT = setInterval(() => { app.pollLive().catch(() => undefined); }, 1000); liveT.unref();   // notices other servers published → this server's browsers
     const pays = setInterval(() => { app.reconcilePayments().then((n) => { if (n) console.log(`[razorpay] reconciliation applied ${n} payment(s)`); }).catch(() => undefined); }, 30_000); pays.unref();   // cheap: only orders whose next back-off check is due are asked about
     app.server.listen(PORT, () => console.log(`aidlc-platform on http://localhost:${PORT}  (sandbox: ${app.sandboxKind}, engine: ${app.engineKind})`));
     // A deploy (or scale-down) asks this process to stop. Runs it started are still working in their own pods and call

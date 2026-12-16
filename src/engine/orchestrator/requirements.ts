@@ -53,21 +53,35 @@ export async function extractRequirements(model: Model, wi: WorkItem, now: strin
         'separate items. Capture EVERY explicit instruction, including ones in later [conversation] messages',
         '(those often CORRECT or ADD to earlier ones — keep both unless clearly superseded, and prefer the later).',
         'Mark mustHave=false ONLY for genuinely optional/nice-to-have asks; default mustHave=true.',
-        'Do NOT invent requirements the human did not state. Do NOT merge distinct asks. Be exhaustive but precise.',
+        'A requirement is an OUTCOME the delivered change must have (behaviour, a constraint on the code, a test that must exist or pass).',
+        'Do NOT list instructions about HOW to work or what to REPORT — which commands to run, reproducing first,',
+        '"show the output", "include evidence", "explain why": the platform records the commands and test runs itself and checks those.',
+        'A delivery constraint IS a requirement (e.g. "open the PR against release/2.1", "do not change the public API").',
+        'At most 15 requirements: combine closely related asks about the same outcome into one; never merge unrelated outcomes.',
+        'Do NOT invent requirements the human did not state. Be exhaustive about outcomes but precise.',
         'Reply with ONLY JSON: {"requirements":[{"text":string,"source":"request"|"prd"|"conversation"|"clarification","mustHave":boolean}]}',
     ].join(' ');
     try {
-        const turn = await model.generate({ system, messages: [{ role: 'user', text: `Request + context:\n${blob.slice(0, 24000)}`, ts: now }], tools: [], thinking: 'low' });
+        // The current checklist goes with it: an item still wanted keeps its EXACT wording (so it keeps its id and its
+        // review history instead of coming back as a near-duplicate).
+        const prior = (wi.requirements || []).filter((r) => !r.deferral).map((r) => `- ${r.text}`).join('\n');
+        const deferred = (wi.requirements || []).filter((r) => r.deferral).map((r) => `- ${r.text}`).join('\n');
+        const text = `Request + context:\n${blob.slice(0, 24000)}${prior ? `\n\nCURRENT CHECKLIST — reuse an item's exact wording when it is still wanted:\n${prior.slice(0, 6000)}` : ''}${deferred ? `\n\nDEFERRED BY A PERSON — if you list any of these, copy the line EXACTLY as written (nothing added):\n${deferred.slice(0, 3000)}` : ''}`;
+        const turn = await model.generate({ system, messages: [{ role: 'user', text, ts: now }], tools: [], thinking: 'low' });
         const p = parseJsonLoose<{ requirements: any[] }>(turn.text || '');
         const list = Array.isArray(p?.requirements) ? p!.requirements : [];
-        return list
-            .filter((r) => r && typeof r.text === 'string' && r.text.trim())
+        const valid = list.filter((r) => r && typeof r.text === 'string' && r.text.trim());
+        // Must-haves first, so a long list loses its nice-to-haves, never an instruction; and never silently.
+        const ordered = [...valid.filter((r) => r.mustHave !== false), ...valid.filter((r) => r.mustHave === false)];
+        // eslint-disable-next-line no-console
+        if (ordered.length > 15) console.warn(`[aidlc:requirements] ${wi.id}: ${ordered.length} extracted, kept 15 (dropped: ${ordered.slice(15).map((r) => String(r.text).slice(0, 60)).join(' | ')})`);
+        return ordered.slice(0, 15)
             .map((r) => ({
-                text: String(r.text).trim(),
+                text: String(r.text).replace(/\s*\((?:deferred by a person|already deferred)[^)]*\)\s*$/i, '').trim(),   // a copied status note is not part of the text
                 source: (['request', 'prd', 'conversation', 'clarification'].includes(r.source) ? r.source : 'request') as RequirementSource,
                 mustHave: r.mustHave !== false,
                 at: now,
-            }));
+            })).filter((r) => r.text);
     } catch {
         return [];
     }

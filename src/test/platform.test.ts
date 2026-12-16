@@ -1137,6 +1137,73 @@ it('stopped after a review opened: back to that review only if nothing changed s
     assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${b}/resume-gate`, { token: w.token, body: {} })).status, 409);
 });
 
+it('live updates: notices reach watching browsers — on the same server at once, on another server through the change log', async () => {
+    // Two servers sharing one database, like two pods.
+    const store = new InMemoryDataStore();
+    await harness();   // shared env (KEK, fake GitHub)
+    const mk = () => createApp({ store, engine: 'fake', rateLimit: false, sandbox: (hub, cb) => new ProcessSandboxProvider({ hub, callbackBaseUrl: cb }) });
+    const A = mk(), Bapp = mk();
+    const baseA = `http://127.0.0.1:${await listen(A.server)}`, baseB = `http://127.0.0.1:${await listen(Bapp.server)}`;
+    const hA = { app: A, base: baseA, store, idp: (await harness()).idp } as Harness;
+    const w = await newWorkspace(hA, 'Live'); const repo = await connectTokenRepo(hA, w, 'acme/live');
+    // Watch the stream (a browser would use EventSource with its cookie; a session bearer works the same).
+    const watch = (base: string) => new Promise<{ got: any[]; close: () => void }>((resolve, reject) => {
+        const got: any[] = [];
+        const req = http.get(`${base}/v1/tenants/${w.tid}/live`, { headers: { Authorization: `Bearer ${w.token}` } }, (res) => {
+            if (res.statusCode !== 200) return reject(new Error(`status ${res.statusCode}`));
+            let buf = '';
+            res.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n\n')) >= 0) { const chunk = buf.slice(0, i); buf = buf.slice(i + 2); const m = /^data: (.*)$/m.exec(chunk); if (m && !/^event:/m.test(chunk)) got.push(JSON.parse(m[1])); } });
+            resolve({ got, close: () => req.destroy() });
+        });
+        req.on('error', () => undefined);
+    });
+    const onA = await watch(baseA), onB = await watch(baseB);
+    const wid = await submit(hA, w, repo.id, 'Add a GET /api/health endpoint with a regression test');   // through server A
+    await until(async () => onA.got.some((c) => c.k === 'workitem' && c.id === wid), 5000, 'a notice on the same server');
+    assert.ok(!onB.got.some((c) => c.id === wid), 'server B has not read the log yet');
+    await until(async () => { await Bapp.pollLive(); return onB.got.some((c) => c.k === 'workitem' && c.id === wid); }, 5000, 'the notice reaches the other server');   // B reads the log on its tick
+    // A memory added on A: a memory notice on both (B after its poll). Notices carry ids, never content.
+    await call(baseA, 'POST', `/v1/tenants/${w.tid}/memory`, { token: w.token, body: { level: 'workspace', text: 'Money is stored in paise' } });
+    await until(async () => onA.got.some((c) => c.k === 'memory'), 5000, 'memory notice');
+    await until(async () => { await Bapp.pollLive(); return onB.got.some((c) => c.k === 'memory'); }, 5000, 'memory notice on B');
+    // Read again and again: nothing already passed on is sent twice (the overlap window re-reads recent keys).
+    const nB = onB.got.length; await Bapp.pollLive(); await Bapp.pollLive(); await new Promise((z) => setTimeout(z, 50));
+    const sig = (c: any) => `${c.k}|${c.id || ''}|${c.s || ''}|${c.at}`;
+    assert.strictEqual(new Set(onB.got.map(sig)).size, onB.got.length, 'no duplicates from re-reading the overlap window (a later change may still arrive — never the same one twice)');
+    assert.ok([...onA.got, ...onB.got].every((c) => !('text' in c) && !('title' in c)), 'notices carry no content');
+    // Bursts coalesce; a server does not echo its own notices back from the log.
+    const before = onA.got.length;
+    for (let i = 0; i < 10; i++) A.live.publish(w.tid, 'rules');
+    await A.pollLive(); await new Promise((z) => setTimeout(z, 100));
+    assert.strictEqual(onA.got.filter((c, i) => i >= before && c.k === 'rules').length, 1, 'ten in a burst → one notice, and no echo from the log');
+    // Another workspace hears nothing; an API key cannot open the stream.
+    const other = await newWorkspace(hA, 'Other'); const onOther = await new Promise<any[]>((resolve) => { const got: any[] = []; const r = http.get(`${baseA}/v1/tenants/${other.tid}/live`, { headers: { Authorization: `Bearer ${other.token}` } }, (res) => { res.on('data', (d) => { if (/data: \{"k"/.test(String(d))) got.push(String(d)); }); setTimeout(() => { r.destroy(); resolve(got); }, 600); }); r.on('error', () => undefined); A.live.publish(w.tid, 'members'); });
+    assert.strictEqual(onOther.length, 0, 'notices stay inside their workspace');
+    const key = (await call(baseA, 'POST', `/v1/tenants/${w.tid}/api-keys`, { token: w.token, body: { name: 'ci' } })).json.key;
+    if (key) assert.ok([401, 403].includes((await call(baseA, 'GET', `/v1/tenants/${w.tid}/live`, { token: key })).status), 'an API key cannot open the stream');
+    onA.close(); onB.close();
+    await settled(hA, w, wid);
+});
+
+it('the line: an item started again while the workspace is full waits, then really starts when a slot frees (its old failed run does not cancel it)', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Line'); const repo = await connectTokenRepo(h, w, 'acme/line');
+    const T = `/v1/tenants/${w.tid}`;
+    await call(h.base, 'POST', `${T}/config`, { token: w.token, body: { overrides: { maxConcurrentRuns: 1 } } });
+    // An item whose only step failed before saving anything (the "Start again" case).
+    const { TenantContext } = await import('../tenancy/context'); const tctx = new TenantContext(h.store, w.tid);
+    const failed = await tctx.createWorkItem({ repoId: repo.id, title: 'Add a request id', rawRequest: 'Add an X-Request-ID header to every response', createdBy: w.uid });
+    const old = await tctx.createRun({ workItemId: failed.id, state: 'running', costTokens: 0, action: 'start' }); await tctx.updateRun(old.id, { state: 'failed' });
+    // Another item is running: the workspace is full.
+    const busy = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
+    await until(async () => (await call(h.base, 'GET', `${T}/work-items/${busy}`, { token: w.token })).json.status === 'running', 10_000, 'the first to run');
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${failed.id}/restart`, { token: w.token, body: {} })).status, 202);
+    const v = (await call(h.base, 'GET', `${T}/work-items/${failed.id}`, { token: w.token })).json;
+    assert.strictEqual(v.status, 'queued'); assert.ok(v.queuedAt, 'shown as waiting in line, not as its old failure');
+    await settled(h, w, busy);   // the slot frees → the waiting item starts
+    await until(async () => (await h.store.listRuns(w.tid)).filter((r: any) => r.workItemId === failed.id).length === 2, 15_000, 'the waiting item to start (a second run)');
+    await settled(h, w, failed.id);
+});
+
 it('gates: the pipeline HOLDS at each human gate and resumes in a fresh sandbox when someone decides', async () => {
     const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
     const wid = await submit(h, w, repo.id, 'Add a GET /api/health endpoint with a regression test');
@@ -1731,7 +1798,10 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         const errs = (await call(base, 'GET', `/v1/tenants/${w.tid}/work-items/${broke.json.workItemId}/events`, { token: w.token })).json.events.filter((e: any) => e.type === 'run.error');
         assert.match(errs[0].payload.error, /out of credits — top up/);
         await post('/secrets', { name: 'MODEL_API_KEY', value: 'sk-their-own-key-12345' });
+        await store.docPut(w.tid, 'credits', 'wallet', { balance: 5000 });
         const own = await start(); assert.strictEqual((await settled(h2, w, own.json.workItemId)).status, 'awaiting_gate', 'their own key: not blocked by our wallet');
+        assert.strictEqual((await bal()).balance, 5000, 'a run on their own key is paid to their provider: no credits are charged');
+        assert.strictEqual((await store.listRuns(w.tid)).find((r: any) => r.workItemId === own.json.workItemId)?.ownModelKey, true);
     } finally { for (const k of ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_API_URL', 'AIDLC_TEAM_PLAN_INR', 'AIDLC_FREE_RUNS_PER_DAY', 'AIDLC_OPENAI_COMPAT_API_KEY']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } app.server.close(); rz.close(); }
 });
 
@@ -1913,6 +1983,11 @@ it('platform model key: a workspace without its own key never receives ours — 
         assert.strictEqual(ok.status, 200); assert.strictEqual(ok.json.choices[0].message.content, 'ok');
         assert.deepStrictEqual([seen[0].auth, seen[0].path, seen[0].body.model, seen[0].body.stream], ['Bearer sk-PLATFORM-SECRET-KEY-0001', '/v1/chat/completions', 'house-model', false], 'our key, our endpoint, our model');
         assert.strictEqual(app.hub.proxiedTokens('run_proxy_1'), 1234, 'counted by the control plane, not reported by the sandbox');
+        // A step on the workspace's OWN key cannot use the platform model (it would be free: own-key runs are not charged).
+        const ownRun = await store.createRun({ tenantId: w.tid, workItemId: wid, state: 'running', costTokens: 0 } as any); await store.updateRun(w.tid, ownRun.id, { ownModelKey: true } as any);
+        const regOwn = app.hub.register(ownRun.id, w.tid, async () => undefined, {});
+        assert.strictEqual((await call(base, 'POST', `/internal/runs/${ownRun.id}/model/chat/completions`, { token: regOwn.token, body: { model: 'house-model', messages: [] } })).status, 403, 'own-key step refused');
+        app.hub.release(ownRun.id);
         // An empty wallet stops it at the proxy too.
         await store.docPut(w.tid, 'credits', 'wallet', { balance: 0 });
         assert.strictEqual((await ask(reg.token, { model: 'house-model', messages: [] })).status, 402);

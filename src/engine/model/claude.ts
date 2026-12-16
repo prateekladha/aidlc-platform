@@ -92,12 +92,26 @@ export class ClaudeModel implements Model {
     private buildParams(input: GenerateInput): Anthropic.MessageCreateParamsNonStreaming {
         // The volatile per-turn block (time, memories) is kept out of the cache-friendly system prefix by the
         // engine; we append it as a trailing system segment so the stable prefix stays byte-identical.
-        const system = input.context ? `${input.system}\n\n${input.context}` : input.system;
+        // Anthropic caches only up to explicit breakpoints: one after the stable system prefix (tools + persona + brief),
+        // one on the newest message — so each turn reads the whole earlier conversation from the cache (the engine keeps
+        // the history append-only for exactly this).
+        const system: Anthropic.TextBlockParam[] = [{ type: 'text', text: input.system, cache_control: { type: 'ephemeral' } }];
+        if (input.context) system.push({ type: 'text', text: input.context });
+        const messages = toApiMessages(input.messages) as Anthropic.MessageParam[];
+        const last = messages[messages.length - 1];
+        if (last) {
+            const blocks = (typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : [...last.content]) as Anthropic.ContentBlockParam[];
+            const i = blocks.length - 1;
+            if (i >= 0 && (blocks[i] as { type: string }).type !== 'thinking' && (blocks[i] as { type: string }).type !== 'redacted_thinking' && !((blocks[i] as { type: string; text?: string }).type === 'text' && !(blocks[i] as { text?: string }).text)) {
+                blocks[i] = { ...(blocks[i] as object), cache_control: { type: 'ephemeral' } } as Anthropic.ContentBlockParam;
+                messages[messages.length - 1] = { ...last, content: blocks } as Anthropic.MessageParam;
+            }
+        }
         const params: Anthropic.MessageCreateParamsNonStreaming = {
             model: this.id,
             max_tokens: this.maxTokens,
             system,
-            messages: toApiMessages(input.messages) as Anthropic.MessageParam[],
+            messages,
         };
         if (input.tools.length) {
             params.tools = input.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters as Anthropic.Tool.InputSchema }));

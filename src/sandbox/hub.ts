@@ -25,7 +25,7 @@ const STATES = new Set(['queued', 'running', 'awaiting_gate', 'awaiting_input', 
 export interface HubPersistence {
     registered(runId: string, tenantId: string, secrets: Record<string, string>): void;
     bootstrapped(runId: string, codeHash: string, payload: unknown): void;
-    proxied(runId: string, tokens: number): void;
+    proxied(runId: string, tokens: number, raw?: number): void;
 }
 export class RunnerHub {
     private pending = new Map<string, Pending>();
@@ -150,8 +150,11 @@ export class RunnerHub {
 
     /** Tokens this run consumed through the model proxy (counted by the control plane, not reported by the sandbox). */
     private proxied = new Map<string, number>();
-    addProxied(runId: string, tokens: number): number { const n = (this.proxied.get(runId) || 0) + Math.max(0, tokens || 0); this.proxied.set(runId, n); if (tokens > 0) this.persist?.proxied(runId, tokens); return n; }
+    /** `tokens`: billable (cached input at its rate); `raw`: every token, for usage figures. */
+    addProxied(runId: string, tokens: number, raw = tokens): number { const n = (this.proxied.get(runId) || 0) + Math.max(0, tokens || 0); this.proxied.set(runId, n); this.proxiedRawMap.set(runId, (this.proxiedRawMap.get(runId) || 0) + Math.max(0, raw || 0)); if (tokens > 0 || raw > 0) this.persist?.proxied(runId, tokens, raw); return n; }
     proxiedTokens(runId: string): number { return this.proxied.get(runId) || 0; }
+    proxiedRaw(runId: string): number { return this.proxiedRawMap.get(runId) || 0; }
+    private proxiedRawMap = new Map<string, number>();
 
     /** The refreshed repository index from this run. Like state, it has its own channel. */
     async context(runId: string, spine: unknown): Promise<boolean> {
@@ -163,5 +166,5 @@ export class RunnerHub {
         return saved;
     }
 
-    release(runId: string): void { this.pending.delete(runId); this.inputs.delete(runId); this.boots.delete(runId); if (this.proxied.size > 5000) for (const k of this.proxied.keys()) { if (!this.pending.has(k)) { this.proxied.delete(k); if (this.proxied.size <= 2500) break; } } }   // counts are kept past release: dispatch reads them after, and a fallback re-registers the same id
+    release(runId: string): void { this.pending.delete(runId); this.inputs.delete(runId); this.boots.delete(runId); if (this.proxied.size > 5000) for (const k of this.proxied.keys()) { if (!this.pending.has(k)) { this.proxied.delete(k); this.proxiedRawMap.delete(k); if (this.proxied.size <= 2500) break; } } }   // counts are kept past release: dispatch reads them after, and a fallback re-registers the same id
 }

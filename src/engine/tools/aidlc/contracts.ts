@@ -34,10 +34,26 @@ export const codeSearch = tool('code.search', 'read', false,
     obj({ query: str, k: num }, ['query']),
     (a, p) => p.code.search(S(a, 'query'), Number(a.k) || 10));
 
+/** A file read returns only what is needed: a line range when given, and never more than READ_MAX_LINES lines at once
+ *  (with a pointer to the rest). A whole 2,000-line file read "just to look" is re-sent on every later turn. */
+const READ_MAX_LINES = Number(process.env.AIDLC_READ_MAX_LINES) || 400;
+function lineCount(t: string): number { const n = t.split('\n').length; return t.endsWith('\n') ? n - 1 : n; }
+function sliceLines(text: string, a: Record<string, unknown>): string {
+    text = String(text ?? '');
+    const nl = text.endsWith('\n'), lines = (nl ? text.slice(0, -1) : text).split('\n'), total = text ? lines.length : 0;
+    if (!total) return text;
+    const from = Math.min(total, Math.max(1, Math.floor(Number(a.startLine) || 1)));
+    const to = Math.max(from, Math.min(total, Math.floor(Number(a.endLine) || total), from + READ_MAX_LINES - 1));
+    if (from === 1 && to === total) return text;   // the whole file, exactly as it is
+    const body = lines.slice(from - 1, to).join('\n') + (to === total && nl ? '\n' : '');
+    const more = to < total ? `\n… lines ${to + 1}–${total} not shown (${total} lines in all). Read them with startLine/endLine if you need them.` : '';
+    return `[lines ${from}–${to} of ${total}]\n` + body + more;
+}
+const range = { startLine: num, endLine: num };
 export const codeRead = tool('code.read', 'read', false,
-    'Read one file by path from the indexed base repo.',
-    obj({ path: str }, ['path']),
-    (a, p) => p.code.read(S(a, 'path')));
+    'Read a file from the indexed base repo — pass startLine/endLine to read only the part you need (at most 400 lines per call).',
+    obj({ path: str, ...range }, ['path']),
+    async (a, p) => sliceLines(await p.code.read(S(a, 'path')), a));
 
 export const codeDesignSystemLookup = tool('code.designSystemLookup', 'read', false,
     'Find existing design-system components/tokens matching an intent, with usage — so work reuses the system.',
@@ -77,26 +93,55 @@ async function stepChange(p: AidlcServicePorts, sandboxId: string): Promise<Step
 
 // ── sandbox.* — ephemeral worktree ops (never prod) ──────────────────────────
 export const sandboxReadFile = tool('sandbox.readFile', 'read', false,
-    'Read a file from the sandbox worktree.',
-    obj({ sandboxId: str, path: str }, ['sandboxId', 'path']),
-    (a, p) => p.sandbox.readFile(S(a, 'sandboxId'), S(a, 'path')));
+    'Read a file from the sandbox worktree — pass startLine/endLine to read only the part you need (at most 400 lines per call).',
+    obj({ sandboxId: str, path: str, ...range }, ['sandboxId', 'path']),
+    async (a, p) => sliceLines(await p.sandbox.readFile(S(a, 'sandboxId'), S(a, 'path')), a));
 
+const SECRET_PATH = /(^|\/)(serviceAccountKey\.json|\.env(\.|$)|credentials\.json)|\.(pem|key|p12|pfx)$|(^|\/)id_rsa/i;
+/** Text a ranged read adds around a file's lines — it must never end up inside a file. */
+const READ_MARKERS = /^\[lines \d+–\d+ of \d+\]$|^… lines \d+–\d+ not shown \(\d+ lines in all\)/m;
+async function writeAndReport(p: AidlcServicePorts, ctx: ToolContext, sandboxId: string, path: string, content: string) {
+    const r = await p.sandbox.writeFile(sandboxId, path, content);
+    // Show what this write actually CHANGED (a full diff against the file's previous state).
+    const ch = await stepChange(p, sandboxId);
+    const mine = ch?.files.find((f) => f.path === path || f.path.endsWith(`=> ${path}`));
+    ctx.sink?.emit({ type: 'file.written', level: 'info', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId, payload: { path, bytes: content.length, lines: content.split('\n').length, diff: ch?.diff ?? null, files: ch?.files ?? [], added: mine?.added ?? 0, removed: mine?.removed ?? 0, unchanged: !ch, omitted: ch?.omitted } });
+    return r;
+}
 export const sandboxWriteFile = tool('sandbox.writeFile', 'write', true,
-    'Create or overwrite a file in the sandbox worktree with full content.',
+    'Create a file, or replace a SMALL file whole, in the sandbox worktree. To change part of an existing file use sandbox.editFile instead (you may only have read part of it).',
     obj({ sandboxId: str, path: str, content: str }, ['sandboxId', 'path', 'content']),
     async (a, p, ctx) => {
-        const path = S(a, 'path');
+        const path = S(a, 'path'), content = S(a, 'content'), sid = S(a, 'sandboxId');
         // Safety: the agent must NEVER create secret/credential files (it once hallucinated a serviceAccountKey.json).
-        if (/(^|\/)(serviceAccountKey\.json|\.env(\.|$)|credentials\.json)|\.(pem|key|p12|pfx)$|(^|\/)id_rsa/i.test(path)) {
-            return { ok: false, output: { error: `refused: "${path}" looks like a secret/credential file — never create those. Use existing config/env instead.` } };
+        if (SECRET_PATH.test(path)) return { ok: false, output: { error: `refused: "${path}" looks like a secret/credential file — never create those. Use existing config/env instead.` } };
+        if (READ_MARKERS.test(content)) return { ok: false, output: { error: `refused: the content contains the "[lines …]" / "not shown" notes that file reads add — those are not part of the file. Use sandbox.editFile to change only the lines you mean to change.` } };
+        // A big file replaced by much shorter content is almost always a partial read written back: refuse, point to editFile.
+        const before = await p.sandbox.readFile(sid, path).then((t) => String(t ?? ''), () => null);
+        if (before != null) {
+            const n0 = lineCount(before), n1 = lineCount(content);
+            if (n0 > 150 && n1 < n0 * 0.6) return { ok: false, output: { error: `refused: "${path}" has ${n0} lines and this would replace it with ${n1}. Change part of a file with sandbox.editFile (exact old text → new text). If you really mean to shrink it, delete code with editFile in steps; a generated file (a lockfile, a snapshot) is regenerated or removed with sandbox.run.` } };
         }
-        const r = await p.sandbox.writeFile(S(a, 'sandboxId'), path, S(a, 'content'));
-        // Show what this write actually CHANGED (a full diff against the file's previous state).
-        const content = S(a, 'content');
-        const ch = await stepChange(p, S(a, 'sandboxId'));
-        const mine = ch?.files.find((f) => f.path === path || f.path.endsWith(`=> ${path}`));
-        ctx.sink?.emit({ type: 'file.written', level: 'info', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId, payload: { path, bytes: content.length, lines: content.split('\n').length, diff: ch?.diff ?? null, files: ch?.files ?? [], added: mine?.added ?? 0, removed: mine?.removed ?? 0, unchanged: !ch, omitted: ch?.omitted } });
-        return r;
+        return writeAndReport(p, ctx, sid, path, content);
+    });
+
+export const sandboxEditFile = tool('sandbox.editFile', 'write', true,
+    'Change part of an existing file: replaces oldText (copied exactly from the file, including indentation, and found exactly once) with newText. Use this for every change to an existing file — it never needs the whole file.',
+    obj({ sandboxId: str, path: str, oldText: str, newText: str }, ['sandboxId', 'path', 'oldText', 'newText']),
+    async (a, p, ctx) => {
+        const path = S(a, 'path'), sid = S(a, 'sandboxId'); let oldText = S(a, 'oldText'), newText = S(a, 'newText');
+        if (SECRET_PATH.test(path)) return { ok: false, output: { error: `refused: "${path}" looks like a secret/credential file.` } };
+        if (!oldText) return { ok: false, output: { error: 'oldText is empty — copy the exact lines to replace (to create a file use sandbox.writeFile)' } };
+        if (READ_MARKERS.test(newText)) return { ok: false, output: { error: 'refused: newText contains the "[lines …]" / "not shown" notes that file reads add — those are not part of the file.' } };
+        const cur = await p.sandbox.readFile(sid, path).then((t) => String(t ?? ''), () => null);
+        if (cur == null) return { ok: false, output: { error: `"${path}" does not exist — create it with sandbox.writeFile` } };
+        // A file with Windows line endings: models rarely repeat the \r — match and write in the file's own endings.
+        if (cur.includes('\r\n') && !cur.includes(oldText)) { const crlf = (t: string) => t.replace(/\r?\n/g, '\r\n'); oldText = crlf(oldText); newText = crlf(newText); }
+        const n = cur.split(oldText).length - 1;
+        if (n === 0) return { ok: false, output: { error: `oldText was not found in "${path}" — read the exact lines again (startLine/endLine) and copy them with their indentation` } };
+        if (n > 1) return { ok: false, output: { error: `oldText appears ${n} times in "${path}" — include a few more surrounding lines so it is unique` } };
+        await writeAndReport(p, ctx, sid, path, cur.replace(oldText, () => newText));
+        return { ok: true, path, replacedLines: lineCount(oldText), withLines: newText ? lineCount(newText) : 0 };
     });
 
 export const sandboxListDir = tool('sandbox.listDir', 'read', false,
@@ -127,7 +172,14 @@ export const sandboxRun = tool('sandbox.run', 'write', false,
 export const testingVerify = tool('testing.verify', 'read', false,
     'Run the project build/typecheck gate in the sandbox and return a PASS/FAIL TestReport.',
     obj({ sandboxId: str, commands: arr(str) }, ['sandboxId']),
-    (a, p) => p.testing.verify(S(a, 'sandboxId'), (a.commands as string[]) || undefined));
+    async (a, p, ctx) => {
+        const cmds = (a.commands as string[]) || undefined;
+        const r = await p.testing.verify(S(a, 'sandboxId'), cmds);
+        // Recorded for the stage's reviewers like any command run (the platform, not the agent, reports it).
+        ctx.sink?.emit({ type: 'testing.verified', level: r?.verdict === 'green' ? 'info' : 'warn', actor: 'worker', stage: ctx.stage, stageRunId: ctx.stageRunId,
+            payload: { cmd: `testing.verify ${(cmds || ['(project default)']).join(' && ')}`, exitCode: r?.verdict === 'green' ? 0 : 1, chunk: `verdict ${r?.verdict}: ${r?.functional?.passed ?? 0} passed, ${r?.functional?.failed ?? 0} failed\n${String(r?.functional?.details || '').slice(-1500)}` } } as never);
+        return r;
+    });
 
 export const testingBrowserSession = tool('testing.browserSession', 'read', false,
     'Run the PRD journeys in a REAL browser across viewports — captures screenshots, video, console, network, accessibility (WCAG A/AA) and page-load performance to the run-page Tests session. There is no hosted preview: START THE APP IN THE SANDBOX by passing sandboxId + startCommand (the command that serves it, e.g. "npm run dev -- --port 4173" or "python -m http.server 4173") + port. The app is started, tested on localhost, and stopped.',
@@ -320,7 +372,7 @@ export const AIDLC_TOOLS: Tool[] = [
     logsQuery, dbQuery, cacheInspect, runtimeStatus,
     codeSearch, codeRead, codeDesignSystemLookup,
     featureSearch, featureHistory,
-    sandboxReadFile, sandboxWriteFile, sandboxListDir, sandboxRun,
+    sandboxReadFile, sandboxWriteFile, sandboxEditFile, sandboxListDir, sandboxRun,
     testingVerify, testingBrowserSession, testingLighthouse,
     designStitch,
     deployOpenPr, deployMerge, deployTrigger, deployWatch, deployPostDeployTest, deployRollback,

@@ -703,9 +703,13 @@ export class Supervisor implements Orchestrator {
             return { artifact: current, report: vReport, coverage: undefined };
         }
         // Builder/spec stages get the critic + bounded revise loop.
-        const maxRev = MAX_QUALITY_REVISIONS;
+        // A redo re-runs the whole stage (every tool call, every model turn): it must earn its cost. Classification gets at
+        // most one; and any stage stops as soon as a redo does not improve on the last one — a person decides instead.
+        const maxRev = stage === 'triage' ? Math.min(1, MAX_QUALITY_REVISIONS) : MAX_QUALITY_REVISIONS;
+        let prevScore = -1, prevUnmet = Number.POSITIVE_INFINITY;
+        let best: { artifact: unknown; report: QualityReport; coverage: typeof coverage; score: number; unmet: number } | null = null;
         for (let rev = 0; rev <= maxRev; rev++) {
-            report = await critique(this.deps.criticModel || this.deps.model, { stage, artifact: current, contextSummary: this.qualityContext(wi, stage), moneyTier, revision: rev });
+            report = await critique(this.deps.criticModel || this.deps.model, { stage, artifact: current, contextSummary: this.qualityContext(wi, stage) + this.evidenceBlock(srid), moneyTier, revision: rev });
             tracer.emit(ev.qualityScored(stage, srid, { score: report.score, bar: report.bar, pass: report.pass, revision: rev, weaknesses: report.weaknesses }));
             // Instruction adherence: did this output cover EVERY must-have requirement? Fail-closed.
             if (wantCoverage) {
@@ -717,7 +721,7 @@ export class Supervisor implements Orchestrator {
                 if (isBuild && wi.sandbox && (!diff || !diff.trim()) && filesTouched > 0) {
                     diff = await ctx.ports.sandbox.diff(wi.sandbox.sandboxId).catch(() => '');
                 }
-                const items = await verifyCoverage(this.deps.criticModel || this.deps.model, wi.requirements!, { stage, artifact: current, context: this.qualityContext(wi, stage), diff });
+                const items = await verifyCoverage(this.deps.criticModel || this.deps.model, wi.requirements!, { stage, artifact: current, context: this.qualityContext(wi, stage) + this.evidenceBlock(srid), diff });
                 coverage = buildCoverageReport(stage, wi.requirements!, items, rev);
                 // eslint-disable-next-line no-console
                 console.log(`[aidlc:coverage] ${stage} rev${rev}: diffChars=${diff?.length ?? 'n/a'} filesTouched=${filesTouched} pass=${coverage.pass} unmet=${coverage.unmet.length} | ${items.map((i) => `${i.reqId}:${i.status}`).join(' ')}`);
@@ -725,6 +729,16 @@ export class Supervisor implements Orchestrator {
             }
             const covOk = !wantCoverage || (coverage && coverage.pass);
             if ((report.pass && covOk) || rev === maxRev) break;
+            const unmetNow = coverage ? coverage.unmet.length : 0;
+            if (rev > 0 && report.score <= prevScore && unmetNow >= prevUnmet) {
+                // Stalled. A spec stage hands on its BEST attempt (a builder's files are the latest in the sandbox, so its
+                // latest report is the one that describes them).
+                tracer.emit({ type: 'quality.stalled', level: 'warn', actor: 'system', stage, stageRunId: srid, payload: { revision: rev, score: report.score, unmet: unmetNow, note: 'the last redo did not improve quality or coverage — stopping here for a person to decide' } });
+                if (best && !isBuild) { current = best.artifact as typeof current; report = best.report; coverage = best.coverage; }
+                break;
+            }
+            if (!best || report.score > best.score || (report.score === best.score && unmetNow < best.unmet)) best = { artifact: current, report, coverage, score: report.score, unmet: unmetNow };
+            prevScore = report.score; prevUnmet = unmetNow;
             tracer.emit(ev.qualityRevising(stage, srid, { revision: rev + 1, improvements: report.improvements }));
             // The revise brief carries BOTH the quality improvements AND the exact instructions that were dropped.
             // Each unmet instruction goes back WITH the reviewer's finding. Without it the agent only hears "you did not
@@ -811,7 +825,40 @@ export class Supervisor implements Orchestrator {
     }
     private ctx(ports: AidlcServicePorts, tracer?: Tracer, stageRunId?: string, stage?: Stage): StageCtx {
         const model = (stage && this.deps.modelFor?.(stage)) || this.deps.model;
-        return { model, ports, log: this.deps.log, tz: this.deps.config.tz, sink: tracer, stageRunId };
+        // Every command a stage runs in its sandbox is recorded HERE, by the platform (not by the agent), so the reviewers
+        // can see the real test runs and exit codes instead of asking for "evidence" the agent's summary never carries.
+        // Keyed by ATTEMPT (wi:stage:rN — a quality redo :qN belongs to its attempt): an earlier attempt's passing test run
+        // must never be shown as evidence for a later one.
+        const key = evidenceKey(stageRunId);
+        // A fresh start of the stage (not a quality redo :qN) begins with no evidence: a re-run after a gate, a message or a
+        // revise reuses the same attempt id, and its predecessor's passing test run must not stand in for its own.
+        if (key && String(stageRunId).split(':').length <= 3) this.evidence.delete(key);
+        const sink = tracer ? { emit: (e: Parameters<Tracer['emit']>[0]) => {
+            if ((e?.type === 'sandbox.output' || (e?.type as string) === 'testing.verified') && key) {
+                const pl = (e as { payload?: { cmd?: unknown; exitCode?: unknown; chunk?: unknown } }).payload || {};
+                if (!this.evidence.has(key)) { this.evidence.set(key, []); while (this.evidence.size > 200) this.evidence.delete(this.evidence.keys().next().value!); }   // bounded: oldest attempts go first
+                const list = this.evidence.get(key)!; list.push({ cmd: String(pl.cmd || '').slice(0, 300), exitCode: Number(pl.exitCode ?? 0), out: String(pl.chunk || '').slice(-1600) });   // only what the reviewers are shown
+                if (list.length > 40) list.splice(0, list.length - 40);
+            }
+            return tracer.emit(e);
+        } } as unknown as Tracer : tracer;
+        return { model, ports, log: this.deps.log, tz: this.deps.config.tz, sink, stageRunId };
+    }
+    private evidence = new Map<string, Array<{ cmd: string; exitCode: number; out: string }>>();
+    /** What the stage ran, for its reviewers: test/build runs with the end of their output, every other command one line. */
+    private evidenceBlock(srid: string): string {
+        const runs = this.evidence.get(evidenceKey(srid)) || [];
+        if (!runs.length) return '';
+        const testy = /\b(pytest|py\.test|unittest|jest|vitest|mocha|npm (run )?test|yarn test|pnpm test|go test|cargo test|mvn|gradle|tsc|mypy|ruff|eslint|rspec|phpunit|dotnet test|make test)\b/i;
+        const lines: string[] = []; let budget = 7000;
+        for (const r of runs.slice().reverse()) {   // newest first: the latest run of a test is what counts
+            const head = `$ ${r.cmd.replace(/\s+/g, ' ').slice(0, 220)}  → exit ${r.exitCode}`;
+            const tail = testy.test(r.cmd) ? `\n${r.out.trim().split('\n').slice(-25).join('\n').slice(-1500)}` : '';
+            const piece = head + tail;
+            if (piece.length > budget) { if (head.length <= budget) { lines.push(head); budget -= head.length; } continue; }
+            lines.push(piece); budget -= piece.length;
+        }
+        return `\n\nPLATFORM-RECORDED EVIDENCE — commands this stage actually ran in its sandbox, newest first, with exit codes and (for test/build runs) the end of the real output. Recorded by the platform, not claimed by the agent: treat it as verified evidence, and do not ask for test output that is already here.\n${lines.join('\n')}`;
     }
     private repoOf(wi: WorkItem): string {
         return wi.targetRepo || this.deps.targetRepo;
@@ -1092,3 +1139,6 @@ export class Supervisor implements Orchestrator {
 
     private emit(e: AidlcEvent): void { this.deps.onEvent?.(e); }
 }
+
+/** wi:stage:rN (a quality redo wi:stage:rN:qM folds into its attempt; wi:stage:worker stays its own). */
+function evidenceKey(stageRunId?: string): string { return String(stageRunId || '').split(':').slice(0, 3).join(':'); }

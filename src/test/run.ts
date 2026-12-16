@@ -347,3 +347,167 @@ it('getUserByEmail: global, case-insensitive, unique per tenant membership', asy
 import './platform.test';
 
 void runAll('aidlc-platform');
+
+// ── review loop economics: reviewers see platform-recorded evidence; a redo that does not improve stops the loop ──
+it('review loop: reviewers get the commands the stage really ran; a non-improving redo stops; triage redoes at most once', async () => {
+    const { Supervisor } = await import('../engine/orchestrator/orchestrator');
+    const seen: string[] = []; let critiques = 0, dispatches = 0;
+    // A reviewer that never gives a passing grade and never finds the requirement met (the worst case that used to burn every redo).
+    const model: any = { id: 'fake', async generate(g: any) {
+        const user = String(g.messages?.[0]?.text || ''); seen.push(user);
+        if (/"items"/.test(String(g.system))) return { text: JSON.stringify({ items: [{ reqId: 'R1', status: 'partial', evidence: 'not shown' }] }) };
+        critiques++; return { text: JSON.stringify({ criteria: [{ name: 'evidence', score: 70, feedback: 'No test output.' }], strengths: '', weaknesses: 'no test output', improvements: ['run the tests'] }) };
+    } };
+    const dispatcher: any = { isAsync: () => false, async run(_wi: any, stage: string, _brief: string, ctx: any) {
+        dispatches++;
+        ctx.sink?.emit({ type: 'sandbox.output', level: 'debug', actor: 'worker', stage, stageRunId: ctx.stageRunId, payload: { cmd: 'python -m pytest -q tests/test_place_auto_order.py', exitCode: 0, chunk: '....\n46 passed in 3.21s' } });
+        return { kind: 'done', artifact: { diffSummary: 'fixture fixed', rootCause: 'x' }, costTokens: 10 };
+    } };
+    const sup: any = new Supervisor({ store: {} as any, portsFactory: () => ({ sandbox: { diff: async () => 'diff --git a/x b/x' } }) as any, dispatcher, log: { record() {} } as any, model, criticModel: model, targetRepo: 'acme/x', config: { autoApproveStages: [], maxConcurrentWorkItems: 1 } } as any);
+    const tracer: any = { emit() {} };
+    const wi: any = { id: 'wi_t', origin: { rawRequest: 'Fix the failing tests' }, triage: {}, requirements: [{ id: 'R1', text: 'Tests pass', mustHave: true, source: 'request' }], sandbox: { sandboxId: 'sb' } };
+    // First pass of the stage, as the dispatcher would have run it (so its command is recorded), then the review loop.
+    const ctx = sup.ctx({ sandbox: { diff: async () => 'diff --git a/x b/x' } }, tracer, 'wi_t:fix', 'fix');
+    await dispatcher.run(wi, 'fix', '', ctx); dispatches = 0;
+    await sup.runQuality(wi, 'fix', { diffSummary: 'fixture fixed' }, ctx, tracer);
+    assert.ok(seen.some((t) => /PLATFORM-RECORDED EVIDENCE[\s\S]*pytest -q tests\/test_place_auto_order\.py  → exit 0[\s\S]*46 passed/.test(t)), 'the reviewers are shown the real test run and its result');
+    assert.strictEqual(dispatches, 1, 'one redo; the second would not have improved anything, so the loop stops (was 2)');
+    // Triage: at most one redo, whatever the grade.
+    dispatches = 0; critiques = 0;
+    await sup.runQuality({ ...wi, requirements: [] }, 'triage', { kind: 'bug' }, sup.ctx({}, tracer, 'wi_t:triage', 'triage'), tracer);
+    assert.ok(dispatches <= 1, 'triage is redone at most once');
+});
+
+it('agent context: sent append-only so the provider prefix cache hits; shrunk once past the limit, then stable again', async () => {
+    const { ContextView, windowForModel } = await import('../engine/runtime/loop');
+    const cv = new ContextView();
+    const msgs: any[] = [{ role: 'user', text: 'Fix the failing tests' }];
+    const big = 'x'.repeat(9000);   // a large tool output (a file read, a test log)
+    const sent: string[] = [];
+    let slidingMisses = 0, ourMisses = 0, prevWindow = '', prevOurs = '';
+    for (let t = 0; t < 40; t++) {
+        msgs.push({ role: 'assistant', text: '', toolCalls: [{ id: `c${t}`, name: 'sandbox.run', args: { cmd: `step ${t}` } }] });
+        msgs.push({ role: 'tool', toolResult: { callId: `c${t}`, name: 'sandbox.run', ok: true, output: big + t } });
+        const ours = JSON.stringify(cv.view(msgs)), win = JSON.stringify(windowForModel(msgs));
+        // A turn hits the cache only if the previous request is a prefix of this one (minus its closing bracket).
+        if (prevOurs && !ours.startsWith(prevOurs.slice(0, -1))) ourMisses++;
+        if (prevWindow && !win.startsWith(prevWindow.slice(0, -1))) slidingMisses++;
+        prevOurs = ours; prevWindow = win; sent.push(ours);
+    }
+    assert.ok(slidingMisses >= 15, `the old sliding window missed the cache on most later turns (${slidingMisses})`);
+    assert.ok(ourMisses <= 3, `append-only + checkpoints miss only at a checkpoint (${ourMisses})`);
+    assert.ok(Math.max(...sent.map((s) => s.length)) < 200_000, 'and the context stays bounded');
+    assert.match(sent[sent.length - 1], /shortened to keep the context small/, 'older outputs became stubs');
+    assert.ok(sent[sent.length - 1].includes('x'.repeat(8000) + '39'), 'the newest outputs are kept whole');
+});
+
+it('file reads: a line range, never more than 400 lines at once, with a pointer to the rest', async () => {
+    const { sandboxReadFile } = await import('../engine/tools/aidlc/contracts');
+    const file = Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`).join('\n');
+    const ports: any = { sandbox: { readFile: async () => file } };
+    const run = async (args: any) => (await (sandboxReadFile as any).run(args, { ports, mode: 'live' })).output;
+    const whole = String(await run({ sandboxId: 's', path: 'a.py' }));
+    assert.match(whole, /^\[lines 1–400 of 1000\]/); assert.match(whole, /lines 401–1000 not shown/); assert.ok(!whole.includes('line 401\n'));
+    const part = String(await run({ sandboxId: 's', path: 'a.py', startLine: 750, endLine: 760 }));
+    assert.match(part, /^\[lines 750–760 of 1000\]\nline 750\n/); assert.ok(part.trim().endsWith('not shown (1000 lines in all). Read them with startLine/endLine if you need them.'));
+    const small = String(await (async () => { ports.sandbox.readFile = async () => 'a\nb'; return run({ sandboxId: 's', path: 'b.py' }); })());
+    assert.strictEqual(small, 'a\nb', 'a small file comes back exactly as it is');
+});
+
+it('billing: input served from the provider cache is charged at a tenth — in credits and in stage budgets', async () => {
+    const { billableTokens, CACHED_TOKEN_RATE } = await import('../billing/meter');
+    assert.strictEqual(CACHED_TOKEN_RATE(), 0.1);
+    assert.strictEqual(billableTokens(100_000, 0), 100_000, 'nothing cached: every token');
+    assert.strictEqual(billableTokens(100_000, 80_000), 28_000, '80k cached → 80k × 0.1 + 20k');
+    assert.strictEqual(billableTokens(1000, 5000), 100, 'cached can never exceed the total');
+    process.env.AIDLC_CACHED_TOKEN_RATE = '0.25'; assert.strictEqual(billableTokens(100, 100), 25); delete process.env.AIDLC_CACHED_TOKEN_RATE;
+    // The credits meter debits the billable amount, while the usage keeps its true size.
+    const { StoreCreditsLedger, CreditsMeter } = await import('../billing/razorpay');
+    const store = new InMemoryDataStore(); const ledger = new StoreCreditsLedger(store, 100_000);
+    const base = new InMemoryMeter(); const meter = new CreditsMeter(base, ledger, 1);
+    await ledger.balance('t');
+    await meter.record({ tenantId: 't', runId: 'r1', kind: 'tokens', quantity: 100_000, billable: billableTokens(100_000, 80_000) });
+    assert.strictEqual(await ledger.balance('t'), 100_000 - 28_000, 'credits: 28k, not 100k');
+    assert.strictEqual((await base.summary('t')).tokens, 100_000, 'usage still shows every token used');
+});
+
+it('agent context: big outputs and big written files still stay bounded and mostly cached', async () => {
+    const { ContextView } = await import('../engine/runtime/loop');
+    for (const [out, arg, maxMiss] of [[30000, 0, 20], [2000, 6000, 8], [100, 8000, 8]] as const) {
+        const cv = new ContextView(); const msgs: any[] = [{ role: 'user', text: 'Fix' }]; let prev = '', miss = 0, peak = 0;
+        for (let t = 0; t < 60; t++) {
+            msgs.push({ role: 'assistant', text: '', toolCalls: [{ id: `c${t}`, name: 'sandbox.writeFile', args: { path: 'a.py', content: 'y'.repeat(arg) + t } }] });
+            msgs.push({ role: 'tool', toolResult: { callId: `c${t}`, name: 'sandbox.run', ok: true, output: 'x'.repeat(out) + t } });
+            const cur = JSON.stringify(cv.view(msgs)); peak = Math.max(peak, cur.length);
+            if (prev && !cur.startsWith(prev.slice(0, -1))) miss++; prev = cur;
+        }
+        assert.ok(miss <= maxMiss, `outputs ${out}, args ${arg}: ${miss} cache misses in 59 turns`);
+        assert.ok(peak < 200_000, `outputs ${out}, args ${arg}: peak ${peak} chars`);
+    }
+});
+
+it('file edits: exact replace for existing files; a partial read can never be written back over a big file', async () => {
+    const { sandboxEditFile, sandboxWriteFile, sandboxReadFile } = await import('../engine/tools/aidlc/contracts');
+    const files: Record<string, string> = { 'big.py': Array.from({ length: 900 }, (_, i) => `x${i} = ${i}`).join('\n') + '\n' };
+    const ports: any = { sandbox: { readFile: async (_: string, p: string) => { if (!(p in files)) throw new Error('no such file'); return files[p]; }, writeFile: async (_: string, p: string, c: string) => { files[p] = c; return { ok: true }; }, diff: async () => '' } };
+    const ctx: any = { ports, mode: 'live' };
+    const run = async (t: any, a: any) => (await t.run({ sandboxId: 's', ...a }, ctx)).output;
+    const part = await run(sandboxReadFile, { path: 'big.py', startLine: 300, endLine: 310 });
+    assert.match(part, /^\[lines 300–310 of 900\]\nx299 = 299\n/);
+    assert.match(JSON.stringify(await run(sandboxWriteFile, { path: 'big.py', content: part })), /not part of the file/, 'read notes refused');
+    assert.match(JSON.stringify(await run(sandboxWriteFile, { path: 'big.py', content: 'x299 = 299\n' })), /has 900 lines/, 'a big file is not replaced by a fragment');
+    assert.strictEqual(files['big.py'].split('\n').length, 901, 'untouched');
+    assert.match(JSON.stringify(await run(sandboxEditFile, { path: 'big.py', oldText: '0\n', newText: 'y\n' })), /appears \d+ times/, 'ambiguous → refused');
+    assert.deepStrictEqual(await run(sandboxEditFile, { path: 'big.py', oldText: 'x299 = 299\n', newText: 'x299 = 300\n' }), { ok: true, path: 'big.py', replacedLines: 1, withLines: 1 });
+    assert.ok(files['big.py'].includes('\nx299 = 300\nx300 = 300\n') && files['big.py'].split('\n').length === 901, 'only that line changed');
+    assert.match(JSON.stringify(await run(sandboxEditFile, { path: 'nope.py', oldText: 'a', newText: 'b' })), /does not exist/);
+    assert.strictEqual(String(await run(sandboxReadFile, { path: 'big.py' })).startsWith('[lines 1–400 of 900]'), true, 'line count ignores the final newline');
+    files['ten.py'] = Array.from({ length: 10 }, (_, i) => `l${i + 1}`).join('\n') + '\n';
+    assert.strictEqual(await run(sandboxReadFile, { path: 'ten.py' }), files['ten.py'], 'a small file comes back exactly');
+    assert.strictEqual(await run(sandboxReadFile, { path: 'ten.py', startLine: 9, endLine: 3 }), '[lines 9–9 of 10]\nl9\n… lines 10–10 not shown (10 lines in all). Read them with startLine/endLine if you need them.', 'a reversed range reads one line');
+});
+
+it('live hub: the last change of a burst is sent; idle workspaces are forgotten; pruning never strands old notices', async () => {
+    const { LiveHub } = await import('../http/live');
+    const { EventEmitter } = await import('node:events');
+    const store = new InMemoryDataStore();
+    const fakeRes = () => { const r: any = new EventEmitter(); r.out = [] as string[]; r.writeHead = () => r; r.write = (x: string) => { r.out.push(x); return true; }; r.end = () => r.emit('close'); return r; };
+    const hub = new LiveHub(store, 'podA'); const seen: string[] = []; hub.onNotice = (tid, ch) => seen.push(`${tid}:${ch.k}`);
+    const res = fakeRes(); hub.subscribe('t1', res);
+    hub.publish('t1', 'workitem', 'wi_1'); hub.publish('t1', 'workitem', 'wi_1');   // the second is inside the burst
+    const sent = () => res.out.filter((x: string) => x.startsWith('data:')).length;
+    assert.strictEqual(sent(), 1, 'first at once');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.strictEqual(sent(), 2, 'the held-back one follows when the burst ends');
+    assert.deepStrictEqual(seen, ['t1:workitem', 't1:workitem'], 'the app hears every notice (it drops cached lists)');
+    // Nobody left watching → the hub forgets the workspace (no stale burst on the next visit).
+    res.emit('close'); assert.strictEqual(hub.watching('t1'), 0);
+    assert.strictEqual((hub as any).lastSeen.has('t1') || (hub as any).seenKeys.has('t1') || (hub as any).started.has('t1'), false);
+    // Pruning: 1,200 old notices all go, and only then is the workspace dropped from the index.
+    const old = Date.now() - 11 * 60_000;
+    for (let i = 0; i < 1200; i++) await store.docPut('t2', 'changes', `${new Date(old).toISOString()}_x_${String(i).padStart(6, '0')}`, { k: 'workitem', at: new Date(old).toISOString() });
+    await store.docPut('_platform', 'changes_t', 't2', { at: new Date(old).toISOString() });
+    await hub.prune();
+    assert.strictEqual((await store.docList('t2', 'changes', { limit: 2000 })).length, 0, 'every old notice removed');
+    assert.strictEqual(await store.docGet('_platform', 'changes_t', 't2'), null, 'and then the index entry');
+});
+
+it('file edits: a file with Windows line endings is edited in its own endings', async () => {
+    const { sandboxEditFile } = await import('../engine/tools/aidlc/contracts');
+    const files: Record<string, string> = { 'w.py': 'a = 1\r\nb = 2\r\nc = 3\r\n' };
+    const ports: any = { sandbox: { readFile: async (_: string, p: string) => files[p], writeFile: async (_: string, p: string, c: string) => { files[p] = c; return { ok: true }; }, diff: async () => '' } };
+    const out = (await (sandboxEditFile as any).run({ sandboxId: 's', path: 'w.py', oldText: 'b = 2\nc = 3\n', newText: 'b = 20\nc = 3\n' }, { ports, mode: 'live' })).output;
+    assert.strictEqual(out.ok, true); assert.strictEqual(files['w.py'], 'a = 1\r\nb = 20\r\nc = 3\r\n');
+    const del = (await (sandboxEditFile as any).run({ sandboxId: 's', path: 'w.py', oldText: 'a = 1\n', newText: '' }, { ports, mode: 'live' })).output;
+    assert.strictEqual(del.withLines, 0); assert.strictEqual(files['w.py'], 'b = 20\r\nc = 3\r\n');
+});
+
+it('pages: every inline script in the app\'s pages parses (a syntax error would stop the whole page)', async () => {
+    const fs = await import('node:fs'); const path = await import('node:path');
+    const dir = path.join(__dirname, '..', 'http');
+    for (const f of fs.readdirSync(dir).filter((x: string) => x.endsWith('.html'))) {
+        const html = fs.readFileSync(path.join(dir, f), 'utf8');
+        const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)(?![^>]*type="application\/(?:ld\+)?json")[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+        scripts.forEach((code, i) => { try { new Function(code); } catch (e: any) { assert.fail(`${f} script #${i + 1}: ${e.message}`); } });
+    }
+});

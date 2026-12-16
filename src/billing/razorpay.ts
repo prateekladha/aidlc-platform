@@ -85,9 +85,9 @@ export class CreditsMeter implements Meter {
     async record(ev: Parameters<Meter['record']>[0]): Promise<void> {
         await this.base.record(ev);
         // The usage is recorded above; a failed debit must not make the caller record it a second time. Retry it here.
-        if (ev.kind === 'tokens' && ev.quantity > 0) {
+        if (ev.kind === 'tokens' && (ev.billable ?? ev.quantity) > 0) {
             for (let i = 0; ; i++) {
-                try { await this.ledger.debit(ev.tenantId, ev.quantity * this.creditsPerToken, ev.runId || 'run'); break; }
+                try { await this.ledger.debit(ev.tenantId, (ev.billable ?? ev.quantity) * this.creditsPerToken, ev.runId || 'run'); break; }   // cached input at its own rate
                 catch (e) { if (i >= 2) { console.error(`[credits] could not debit ${ev.tenantId} for ${ev.runId}:`, (e as Error)?.message || e); break; } await new Promise((r) => setTimeout(r, 200 * (i + 1))); }
             }
         }

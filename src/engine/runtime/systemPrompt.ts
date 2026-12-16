@@ -22,6 +22,16 @@ export function systemPrompt(agent: AgentConfig): string {
         `Tools available to you this session: ${agent.tools.join(', ')}.`,
         'Call them as functions. The system decides whether each call runs, pauses for the host to confirm,',
         'or is denied with a reason — trust that layer and respond to what it tells you.',
+        ...(agent.tools.some((t) => /^(sandbox|code)\./.test(t)) ? [
+            '',
+            'Work economically — every turn re-sends everything so far, so fewer turns and smaller outputs matter:',
+            '- Batch: when you need several independent things (files, searches, commands), call those tools TOGETHER in one turn.',
+            '- Read only what you need: search first, then read the relevant line range (startLine/endLine), not whole files.',
+            ...(agent.tools.includes('sandbox.editFile') ? ['- Change existing files with sandbox.editFile (exact old text → new text); sandbox.writeFile only creates files. Never write back a file you read only part of.'] : []),
+            '- Never re-read a file or re-run a command whose result is already in this conversation unless it has changed.',
+            '- Keep command output short: filter with grep/head/tail; run the narrowest test first (one file, -x/-q), the full suite once at the end.',
+            '- Stop exploring once you know enough to act; the platform records the sandbox.run commands you run (and their results) as evidence for the reviewers, so you need not paste their output into your answer.',
+        ] : []),
     ].join('\n');
 }
 

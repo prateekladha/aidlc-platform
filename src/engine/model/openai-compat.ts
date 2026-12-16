@@ -122,7 +122,7 @@ export class OpenAICompatModel implements Model {
             ? choice.tool_calls.map((tc: ChatToolCall) => ({ id: tc.id, name: nameMap.get(tc.function?.name) || tc.function?.name, args: safeParseArgs(tc.function?.arguments) }))
             : [];
         const u = data?.usage || {};
-        const cached = u.prompt_tokens_details?.cached_tokens || 0;
+        const cached = Math.max(Number(u.prompt_tokens_details?.cached_tokens) || 0, Number(u.prompt_cache_hit_tokens) || 0);   // OpenAI-style, or DeepSeek's own field
         const promptTokens = u.prompt_tokens || 0; // OpenAI prompt_tokens already INCLUDES cached
         const turn: ModelTurn = {
             usage: {

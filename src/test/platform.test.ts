@@ -1279,8 +1279,15 @@ it('coverage gate: unmet requirements hold the run until they are covered or a h
     assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: memberTok, body: { reqId: 'R2', reason: 'not needed for this release' } })).status, 403);
     assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: w.token, body: { reqId: 'R9', reason: 'not needed for this release' } })).status, 400);
     assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: w.token, body: { reqId: 'R2', reason: '' } })).status, 400, 'a deferral needs a reason');
-    v = await act(h, w, wid, 'defer', { reqId: 'R2', reason: 'route style is being reworked separately' });
-    assert.strictEqual(v.gate.kind, 'coverage_review', 'one deferral is not enough while R3 is still unmet'); assert.deepStrictEqual(v.engine.coverage.dev.unmet, ['R3']);
+    // A deferral that leaves gaps is recorded at once — no pipeline step (no sandbox) is started for it.
+    const runsBefore = (await h.store.listRuns(w.tid)).filter((r: any) => r.workItemId === wid).length;
+    const d1 = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/defer`, { token: w.token, body: { reqId: 'R2', reason: 'route style is being reworked separately' } });
+    assert.strictEqual(d1.status, 200); assert.deepStrictEqual([d1.json.deferred, d1.json.remaining], [['R2'], 1]);
+    assert.strictEqual((await h.store.listRuns(w.tid)).filter((r: any) => r.workItemId === wid).length, runsBefore, 'no step started');
+    v = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: w.token })).json;
+    assert.deepStrictEqual(v.engine.coverage.dev.unmet, ['R3'], 'off the not-covered list');
+    assert.strictEqual(v.gate.kind, 'coverage_review', 'one deferral is not enough while R3 is still unmet'); assert.strictEqual(v.engine.requirements.find((r: any) => r.id === 'R2').deferral.approvedBy, w.email);
+    assert.ok((await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: w.token })).text.includes('workitem.defer'), 'audited');
     v = await act(h, w, wid, 'defer', { reqId: 'R3', reason: 'test will follow in the next change' });
     assert.strictEqual(v.gate.kind, 'pr_approval', 'with every unmet must-have deferred, the pipeline moves on'); assert.strictEqual(v.engine.tests.verdict, 'green');
     assert.strictEqual(v.engine.requirements.find((r: any) => r.id === 'R3').deferral.approvedBy, w.email);

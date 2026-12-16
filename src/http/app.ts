@@ -2117,11 +2117,29 @@ export function createApp(opts: AppOptions): App {
                     await addAttachments(tid, wid, b.attachmentIds);
                     action = { type: 'revise', stage, text, by }; detail = { stage, text: text.slice(0, 300) };
                 } else {
-                    const reqId = str(b.reqId, 20), reason = str(b.reason, 2000);
-                    if (!(engine.requirements || []).some((r: any) => r.id === reqId)) throw new BadRequest('unknown requirement');
+                    // One requirement (reqId) or several at once (reqIds), with one reason.
+                    const ids = [...new Set((Array.isArray(b.reqIds) ? b.reqIds : [b.reqId]).map((x: unknown) => str(x, 20)).filter(Boolean))].slice(0, 100) as string[];
+                    const reqId = ids[ids.length - 1] || '', reason = str(b.reason, 2000);
+                    if (!ids.length || ids.some((id) => !(engine.requirements || []).some((r: any) => r.id === id))) throw new BadRequest('unknown requirement');
                     if (reason.length < 5) throw new BadRequest('say why this requirement is being deferred');
                     if (adminOnly()) return;   // dropping a must-have is an owner/admin decision
                     if (st === 'awaiting_gate' && engine.gate) { const rule = await gateRule(tid, { id: auth.user.id, role: claims.role }, String(engine.gate.kind), await governanceOf(tid), { wid, repoId: wi?.repoId }); if (rule.restricted && !rule.allowed) return send(res, 403, { error: `this gate is decided by ${rule.who}` }); }
+                    // A deferral is a note on the requirement — recorded HERE, at once. A pipeline step (a sandbox) is started only
+                    // when it clears the last uncovered must-have on an open coverage gate, i.e. when the work actually moves on.
+                    const stage = String(engine.status?.stage || '');
+                    const unmetAfter = (engine.gate?.kind === 'coverage_review' ? (engine.coverage?.[stage]?.unmet || []) : [])
+                        .filter((id: string) => { const r = (engine.requirements || []).find((x: any) => x.id === id); return r && r.mustHave && !r.deferral && !ids.includes(id); });
+                    const advances = engine.gate?.kind === 'coverage_review' && st === 'awaiting_gate' && unmetAfter.length === 0;
+                    const direct = advances ? ids.slice(0, -1) : ids;   // the last one goes through the step that advances
+                    if (direct.length) {
+                        const at = new Date().toISOString();
+                        await docMutate<any>(store, tid, ENGINE_DOC, wid, (cur) => cur ? { ...cur,
+                            requirements: (cur.requirements || []).map((r: any) => direct.includes(r.id) && !r.deferral ? { ...r, deferral: { approvedBy: by, reason, at } } : r),
+                            // and off the gate's "not covered" list, so the count on screen goes down as people defer
+                            ...(cur.coverage?.[stage] ? { coverage: { ...cur.coverage, [stage]: { ...cur.coverage[stage], unmet: (cur.coverage[stage].unmet || []).filter((id: string) => !direct.includes(id)) } } } : {}) } : undefined);
+                        await audit(tid, auth.user, 'workitem.defer', wid, { title: wi!.title, reqIds: direct, reason: reason.slice(0, 300) });
+                    }
+                    if (!advances) return send(res, 200, { ok: true, action: 'defer', deferred: direct, remaining: unmetAfter.length });
                     action = { type: 'defer', reqId, reason, by }; detail = { reqId, reason: reason.slice(0, 300) };
                 }
                 const cfgRow = (await store.getConfigRow(tid))?.overrides || {};

@@ -3751,12 +3751,16 @@ function coverageHtml(e,s){
   var cov=(e.coverage&&(e.coverage[s]||e.coverage[Object.keys(e.coverage).pop()]))||null, by={}; (cov?cov.items:[]).forEach(function(i){ by[i.reqId]=i; });
   var admin=S.role==='owner'||S.role==='admin';
   var h=cov?'<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="chip '+(cov.pass?'good':'warn')+'">'+(cov.pass?'all covered':cov.unmet.length+' not covered')+'</span><span class="dim" style="font-size:12px">checked at '+esc(sl(cov.stage))+' · '+esc(fmtWhen(cov.at))+'</span></div>':'<p class="lead" style="font-size:12.5px;margin-bottom:10px">Extracted from the request, the PRD and every message. Coverage is checked when a building stage finishes.</p>';
+  // Every remaining gap at once, with one reason (owners/admins, only while nothing runs).
+  var open=reqs.filter(function(r){ var i=by[r.id]; return !r.deferral&&r.mustHave&&i&&(i.status==='missing'||i.status==='partial'); }).map(function(r){ return r.id; });
+  if(admin&&open.length>1&&!isRunning()&&C&&C.view&&C.view.gate&&C.view.gate.kind==='coverage_review') h+='<div class="setrow deferrow" style="margin-bottom:12px"><input class="inp" id="c-deferallwhy" placeholder="Why are these being deferred? (one reason for all)"><button class="btn sm" id="c-deferall" data-ids="'+esc(JSON.stringify(open))+'">Defer all '+open.length+'</button></div>';
   return h+reqs.map(function(r){ var i=by[r.id], stt=r.deferral?'deferred':i?i.status:'unchecked', cls=stt==='met'?'good':stt==='deferred'?'mut':stt==='unchecked'?'mut':'warn';
     return '<div class="req"><div class="rh"><span class="mono rid">'+esc(r.id)+'</span><span class="rt">'+esc(r.text)+'</span><span class="chip '+cls+'">'+esc(stt)+'</span></div>'
       +'<div class="dim rs">'+esc(r.source)+(r.mustHave?' · must-have':' · nice-to-have')+(i&&i.evidence?' · '+esc(i.evidence):'')+(r.deferral?' · deferred by '+esc(r.deferral.approvedBy)+': '+esc(r.deferral.reason):'')+'</div>'
       +(!r.deferral&&i&&(i.status==='missing'||i.status==='partial')&&!isRunning()?(admin?'<div class="setrow deferrow"><input class="inp" placeholder="Why is this being deferred?" data-defer-reason="'+esc(r.id)+'"><button class="btn sm" data-defer="'+esc(r.id)+'">Defer</button></div>':'<div class="dim rs">Only an owner or admin can defer a must-have requirement.</div>'):'')+'</div>'; }).join('')+'<div class="setmsg" id="c-coverr"></div>';
 }
-function bindCoverage(){ document.querySelectorAll('#c-tabpane [data-defer]').forEach(function(b){ b.onclick=function(){ var id=b.getAttribute('data-defer'), inp=document.querySelector('[data-defer-reason="'+id+'"]'); act('defer',{reqId:id,reason:inp.value.trim()},b,'c-coverr'); }; }); }
+function bindCoverage(){ document.querySelectorAll('#c-tabpane [data-defer]').forEach(function(b){ b.onclick=function(){ var id=b.getAttribute('data-defer'), inp=document.querySelector('[data-defer-reason="'+id+'"]'); act('defer',{reqId:id,reason:inp.value.trim()},b,'c-coverr'); }; });
+  var all=$('c-deferall'); if(all) all.onclick=function(){ var ids=JSON.parse(all.getAttribute('data-ids')||'[]'), why=$('c-deferallwhy').value.trim(); if(!ids.length) return; act('defer',{reqIds:ids,reason:why},all,'c-coverr'); }; }
 function costHtml(e){
   var per=(e.trace&&e.trace.perStageCost)||{}, keys=C.view.path.filter(function(s){return per[s]!=null}), max=1, tot=0; keys.forEach(function(k){ max=Math.max(max,per[k]); tot+=per[k]; });
   var h=keys.length?keys.map(function(k){ return '<div class="crow"><span class="vn">'+esc(sl(k))+'</span><span class="vbar"><i class="w" style="width:'+(per[k]/max*100)+'%"></i></span><span class="vt mono">'+Number(per[k]).toLocaleString()+'</span></div>'; }).join('')+kv('Total across stages','<span class="mono">'+tot.toLocaleString()+' tokens</span>'):'<div class="empty">No token usage recorded yet.</div>';
@@ -3944,6 +3948,8 @@ async function act(verb,body,btn,errId){
   try{
     var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/'+verb,body);
     if(C!==mine) return false;
+    // Recorded at once, no step started (a deferral that leaves other gaps): just show it.
+    if(r&&r.action==='defer'&&r.deferred){ if(btn) btn.disabled=false; refetch(0); if(err) setMsg(err.id,r.remaining?'Deferred — '+r.remaining+' still not covered':'Deferred',true); return true; }
     if(r&&r.pending){ if(btn) btn.disabled=false; refetch(0); if(err) setMsg(err.id,'Approval recorded — '+r.pending+' more approver'+(r.pending>1?'s':'')+' needed',true); return true; }
     // What the person just sent stays on screen at once: the step records it in the conversation only when it picks it up
     // (seconds later), and until then the thread must not look as if it was lost.

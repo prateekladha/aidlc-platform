@@ -134,6 +134,11 @@ function stubOf(m: Msg): Msg {
     }
     return m;
 }
+/** What to tell the agent when its reply was cut off at the output limit (nothing in it is run: its arguments may be partial). */
+export const CUT_OFF_NOTE = 'Your last reply was CUT OFF at the output limit, so none of it was run (its tool arguments were incomplete). '
+    + 'Work in smaller pieces: change existing files with sandbox.editFile (a small exact old → new replacement), create a new file with sandbox.writeFile only if it is short (under ~300 lines; split larger ones), '
+    + 'never write file contents through a shell command, and keep your thinking brief. Make the next step now.';
+export const EMPTY_NOTE = 'Your last response was empty. Continue now: either call a tool, or output your final JSON artifact. Be concise and do not over-think.';
 export class ContextView {
     private before = 0;   // messages at an index below this are shown shortened (tool outputs, big tool arguments)
     view(messages: Msg[]): Msg[] {
@@ -235,12 +240,18 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
             return { status: 'error', error: `limit: token budget exceeded (${budgetSpent}/${maxTokens} billable)`, messages, spentTokens };
         }
 
-        // Empty turn (no text AND no tool calls) — usually a gemini-3.x thinking model whose thoughts consumed
-        // the whole output budget. Do NOT treat it as "done" (that yields an empty, unparseable artifact) —
-        // nudge and retry (bounded by maxTurns).
+        // A reply cut off at the output limit: run NOTHING from it (its tool arguments may be half-written — a truncated
+        // file write arrives as {} or worse) and do not keep it in the history. Tell the agent to work in smaller pieces.
+        if (mt.truncated) {
+            deps.sink?.emit({ type: 'model.truncated', level: 'warn', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { turn, outputTokens: mt.usage?.outputTokens || 0, toolCalls: (mt.toolCalls || []).map((c) => c.name) } } as never);
+            messages.push({ role: 'user', text: CUT_OFF_NOTE, ts: new Date().toISOString() });
+            continue;
+        }
+        // Empty turn (no text AND no tool calls) — a thinking model whose thoughts consumed the whole output budget. Not
+        // "done" (that yields an empty artifact): nudge and retry. The empty reply is NOT kept — an assistant message with
+        // no content and no tool calls makes some providers refuse the whole next request.
         if ((!mt.text || !mt.text.trim()) && (!mt.toolCalls || !mt.toolCalls.length)) {
-            messages.push({ role: 'assistant', text: '' });
-            messages.push({ role: 'user', text: 'Your last response was empty. Continue now: either call a tool, or output your final JSON artifact. Be concise and do not over-think.', ts: new Date().toISOString() });
+            messages.push({ role: 'user', text: EMPTY_NOTE, ts: new Date().toISOString() });
             continue;
         }
 
@@ -350,6 +361,8 @@ async function stepStreamImpl(deps: LoopDeps, messages: Msg[], runId: string, em
             emit({ type: 'error', error });
             return { status: 'error', error, messages };
         }
+        if (mt.truncated) { messages.push({ role: 'user', text: CUT_OFF_NOTE, ts: new Date().toISOString() }); continue; }   // see stepImpl
+        if ((!mt.text || !mt.text.trim()) && (!mt.toolCalls || !mt.toolCalls.length)) { messages.push({ role: 'user', text: EMPTY_NOTE, ts: new Date().toISOString() }); continue; }
 
         if (mt.toolCalls && mt.toolCalls.length) {
             messages.push({ role: 'assistant', text: mt.text, toolCalls: mt.toolCalls });

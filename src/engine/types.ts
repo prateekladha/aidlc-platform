@@ -41,6 +41,8 @@ export interface ModelTurn {
     // to enforce the per-run token budget. Absent = treated as 0 (fail-open on accounting only).
     // The full split (cached / thinking) powers the ops cost console; promptTokens INCLUDES cached.
     usage?: { promptTokens?: number; cachedTokens?: number; thinkingTokens?: number; outputTokens?: number; totalTokens?: number };
+    /** The reply was cut off at the output limit: its tool-call arguments may be incomplete. */
+    truncated?: boolean;
 }
 
 export type JSONSchema = Record<string, unknown>;

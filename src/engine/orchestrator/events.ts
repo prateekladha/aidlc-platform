@@ -12,7 +12,7 @@ export type ObsEventType =
     | 'stage.queued' | 'stage.started' | 'stage.passed' | 'stage.failed' | 'stage.skipped' | 'stage.dispatched'
     | 'worker.started' | 'worker.finished'
     // agent reasoning
-    | 'model.turn' | 'tool.called' | 'tool.result' | 'agent.message'
+    | 'model.turn' | 'model.truncated' | 'tool.called' | 'tool.result' | 'agent.message'
     // dev work
     | 'sandbox.command' | 'sandbox.output' | 'file.written' | 'branch.pushed'
     // testing (first-class)

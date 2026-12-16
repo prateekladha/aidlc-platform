@@ -511,3 +511,27 @@ it('pages: every inline script in the app\'s pages parses (a syntax error would 
         scripts.forEach((code, i) => { try { new Function(code); } catch (e: any) { assert.fail(`${f} script #${i + 1}: ${e.message}`); } });
     }
 });
+
+it('agent loop: a reply cut off at the output limit runs nothing; empty replies are never kept (DeepSeek 400)', async () => {
+    const { step, CUT_OFF_NOTE, EMPTY_NOTE } = await import('../engine/runtime/loop');
+    const { ScriptedModel } = await import('../engine/model/scripted');
+    const { InMemoryDecisionLog } = await import('../engine/stores');
+    const { sanitizeConversation } = await import('../engine/model/openai-compat');
+    const ran: string[] = [];
+    const model = new ScriptedModel([
+        { toolCalls: [{ id: 'c1', name: 'sandbox.writeFile', args: {} }], truncated: true, usage: { totalTokens: 30000, outputTokens: 16000 } },   // a big write, cut off
+        {},                                                                                                                                         // thinking ate the whole budget
+        { text: '{"done":true}' },
+    ]);
+    const agent: any = { name: 't', persona: 'p', journeys: [], tools: [], grants: {}, limits: { maxTurns: 6, maxToolCalls: 10, maxProposals: 1 } };
+    const r: any = await step({ agent, userId: 'u', model, ports: { onTool: (n: string) => ran.push(n) } as any, log: new InMemoryDecisionLog() } as any, [{ role: 'user', text: 'fix it', ts: new Date().toISOString() }], 'run_t');
+    assert.strictEqual(r.status, 'done', JSON.stringify(r).slice(0, 300));
+    const msgs = r.messages as any[];
+    assert.ok(msgs.some((m) => m.role === 'user' && m.text === CUT_OFF_NOTE), 'told it was cut off');
+    assert.ok(msgs.some((m) => m.role === 'user' && m.text === EMPTY_NOTE), 'told it was empty');
+    assert.ok(!msgs.some((m) => m.role === 'assistant' && m.toolCalls?.some((c: any) => c.id === 'c1')), 'the cut-off call is not kept or run');
+    assert.ok(!msgs.some((m) => m.role === 'assistant' && !(m.text || '').trim() && !m.toolCalls?.length), 'no empty assistant message');
+    // And a stored history that already has one (from an older run) is cleaned before it is sent.
+    const wire = sanitizeConversation([{ role: 'user', content: 'a' }, { role: 'assistant', content: null }, { role: 'user', content: 'b' }] as any);
+    assert.deepStrictEqual(wire.map((m: any) => m.role), ['user', 'user']);
+});

@@ -16,7 +16,7 @@ const LOG_DOC = 'changes';
 const KEEP_MS = 10 * 60_000;     // a server that was away longer than this refreshes whole screens instead (see "resync")
 const COALESCE_MS = 400;          // many writes to the same thing in a burst → one notice
 
-interface Client { res: http.ServerResponse; tid: string }
+interface Client { res: http.ServerResponse; tid: string; at: number; sent: number }
 const OVERLAP_MS = 10_000;        // re-read this far behind the newest notice seen: a late write or a slow clock is still caught
 const POLL_ROWS = 60;
 
@@ -43,7 +43,9 @@ export class LiveHub {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         res.write('retry: 3000\n\n');
         res.write(`event: ready\ndata: {}\n\n`);
-        const c: Client = { res, tid };
+        const c: Client = { res, tid, at: Date.now(), sent: 0 };
+        // eslint-disable-next-line no-console
+        console.log(`[live] open tenant=${tid} watchers=${this.watching(tid) + 1} total=${this.clients.size + 1}`);
         this.clients.add(c);
         if (!this.started.has(tid)) { const k = this.key(Date.now()); this.lastSeen.set(tid, k); this.started.set(tid, k); }   // only notices from now on
         // Every heartbeat re-checks the person may still see this workspace (signed out, removed, session revoked → closed).
@@ -57,6 +59,8 @@ export class LiveHub {
         const drop = () => {
             clearInterval(beat);
             if (!this.clients.delete(c)) return;
+            // eslint-disable-next-line no-console
+            console.log(`[live] close tenant=${tid} after=${Math.round((Date.now() - c.at) / 1000)}s notices=${c.sent} total=${this.clients.size}`);
             if (!this.watching(tid)) { this.lastSeen.delete(tid); this.started.delete(tid); this.seenKeys.delete(tid); }   // nobody left here: forget it
         };
         res.on('close', drop); res.on('error', drop);
@@ -146,7 +150,7 @@ export class LiveHub {
 
     private send(tid: string, ch: Change): void {
         const line = `data: ${JSON.stringify(ch)}\n\n`;
-        for (const c of this.clients) if (c.tid === tid) { try { c.res.write(line); } catch { this.clients.delete(c); } }
+        for (const c of this.clients) if (c.tid === tid) { try { c.res.write(line); c.sent++; } catch { this.clients.delete(c); } }
     }
     /** Time-ordered, unique across servers: ISO time + server + sequence. */
     private key(ms: number): string { return `${new Date(ms).toISOString()}_${this.me.slice(-18)}_${String(++this.seq % 1e6).padStart(6, '0')}`; }

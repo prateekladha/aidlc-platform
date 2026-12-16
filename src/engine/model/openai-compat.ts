@@ -76,6 +76,8 @@ export function sanitizeConversation(msgs: ChatMessage[]): ChatMessage[] {
             continue;
         }
         if (pending.length) flush();                 // satisfy a prior assistant's tool_calls before the next turn
+        // An assistant message with neither text nor tool calls is refused by some providers (DeepSeek: 400): drop it.
+        if (m.role === 'assistant' && !m.tool_calls?.length && !(typeof m.content === 'string' && m.content.trim())) continue;
         out.push(m);
         pending = (m.role === 'assistant' && m.tool_calls?.length) ? m.tool_calls.map((t) => t.id) : [];
     }
@@ -118,6 +120,7 @@ export class OpenAICompatModel implements Model {
 
     private parse(data: any, nameMap: Map<string, string>): ModelTurn {
         const choice = data?.choices?.[0]?.message || {};
+        const finish = String(data?.choices?.[0]?.finish_reason || '');
         const toolCalls: ToolCall[] = Array.isArray(choice.tool_calls)
             ? choice.tool_calls.map((tc: ChatToolCall) => ({ id: tc.id, name: nameMap.get(tc.function?.name) || tc.function?.name, args: safeParseArgs(tc.function?.arguments) }))
             : [];
@@ -128,12 +131,14 @@ export class OpenAICompatModel implements Model {
             usage: {
                 promptTokens, cachedTokens: cached,
                 outputTokens: u.completion_tokens || 0,
+                thinkingTokens: Number(u.completion_tokens_details?.reasoning_tokens) || 0,   // a reasoning model's thinking (part of the output)
                 totalTokens: u.total_tokens || (promptTokens + (u.completion_tokens || 0)),
             },
         };
         const text = typeof choice.content === 'string' ? choice.content : '';
         if (text) turn.text = text;
         if (toolCalls.length) turn.toolCalls = toolCalls;
+        if (finish === 'length') turn.truncated = true;
         return turn;
     }
 

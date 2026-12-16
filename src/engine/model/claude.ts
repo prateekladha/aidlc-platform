@@ -141,7 +141,7 @@ export class ClaudeModel implements Model {
             if (block.type === 'text') text += block.text;
             else if (block.type === 'tool_use') toolCalls.push({ id: block.id, name: block.name, args: (block.input ?? {}) as Record<string, unknown> });
         }
-        const turn: ModelTurn = { usage: this.usageOf(res.usage) };
+        const turn: ModelTurn = { usage: this.usageOf(res.usage), ...(res.stop_reason === 'max_tokens' ? { truncated: true } : {}) };
         if (text) turn.text = text;
         if (toolCalls.length) turn.toolCalls = toolCalls;
         return turn;
@@ -157,7 +157,7 @@ export class ClaudeModel implements Model {
             if (block.type === 'text') text += block.text;
             else if (block.type === 'tool_use') toolCalls.push({ id: block.id, name: block.name, args: (block.input ?? {}) as Record<string, unknown> });
         }
-        const turn: ModelTurn = { usage: this.usageOf(res.usage) };
+        const turn: ModelTurn = { usage: this.usageOf(res.usage), ...(res.stop_reason === 'max_tokens' ? { truncated: true } : {}) };
         if (text) turn.text = text;
         if (toolCalls.length) turn.toolCalls = toolCalls;
         return turn;

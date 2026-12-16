@@ -295,6 +295,8 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
     if (job.engineItem) {
         const wi = JSON.parse(JSON.stringify(job.engineItem)) as WorkItem;
         wi.targetRepo = repoRoot;   // LOCAL mode: the target is the clone path in THIS sandbox
+        // The spend ceiling follows the workspace setting: raising it lets an item that reached the old ceiling continue.
+        if (config.tokenBudgetPerRun && wi.budget && (wi.budget.ceilingTokens || 0) < config.tokenBudgetPerRun) wi.budget = { ...wi.budget, ceilingTokens: config.tokenBudgetPerRun };
         if (job.startBranch) await prepareStartBranch(repoRoot, job.startBranch, ghToken);
         // Once a building stage has produced a branch, that branch MUST come back — never a fresh one off the base.
         // The work branch must come back — never a fresh one off the base — while it is the ONLY copy of the work:

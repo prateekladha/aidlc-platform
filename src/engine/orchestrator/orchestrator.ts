@@ -136,9 +136,10 @@ export class Supervisor implements Orchestrator {
             // COST CEILING (fail-safe): a runaway item must not burn unbounded tokens. When spend reaches the
             // ceiling, stop BEFORE starting another stage and hold as failed with a clear reason (the human can
             // raise the ceiling + re-submit). A gate at every risky stage already bounds spend; this is the backstop.
-            if (wi.budget?.ceilingTokens && (wi.budget.spentTokens || 0) >= wi.budget.ceilingTokens) {
-                tracer.emit(ev.budgetExceeded(stage, { spentTokens: wi.budget.spentTokens || 0, ceilingTokens: wi.budget.ceilingTokens }));
-                this.emit({ type: 'error', stage, workItemId, error: `token budget ceiling reached (${wi.budget.spentTokens}/${wi.budget.ceilingTokens})` });
+            const counted = wi.budget?.billableTokens ?? wi.budget?.spentTokens ?? 0;   // cached input at its rate, like billing (older items: every token)
+            if (wi.budget?.ceilingTokens && counted >= wi.budget.ceilingTokens) {
+                tracer.emit(ev.budgetExceeded(stage, { spentTokens: counted, ceilingTokens: wi.budget.ceilingTokens }));
+                this.emit({ type: 'error', stage, workItemId, error: `this work item reached its spend ceiling (${counted.toLocaleString('en')} of ${wi.budget.ceilingTokens.toLocaleString('en')} tokens) — raise "Token budget per work item" in Settings → Models to continue it` });
                 return this.deps.store.update(workItemId, { status: { stage, state: 'failed' } });
             }
 
@@ -222,7 +223,8 @@ export class Supervisor implements Orchestrator {
             if (outcome.costTokens) {
                 const spent = (wi.budget?.spentTokens || 0) + outcome.costTokens;
                 const perStage = { ...(wi.trace?.perStageCost || {}), [stage]: (wi.trace?.perStageCost?.[stage] || 0) + outcome.costTokens };
-                wi = await this.deps.store.update(workItemId, { trace: { ...wi.trace, perStageCost: perStage }, budget: { ...(wi.budget || {}), spentTokens: spent } });
+                const billable = (wi.budget?.billableTokens ?? wi.budget?.spentTokens ?? 0) + (outcome.billableTokens ?? outcome.costTokens);
+                wi = await this.deps.store.update(workItemId, { trace: { ...wi.trace, perStageCost: perStage }, budget: { ...(wi.budget || {}), spentTokens: spent, billableTokens: billable } });
                 tracer.emit(ev.cost(stage, stageRunId, { tokens: outcome.costTokens }));
             }
 
@@ -276,7 +278,7 @@ export class Supervisor implements Orchestrator {
                 const extra = Math.max(0, (this.deps.tokensSoFar!() - tokensAtStart) - (outcome.costTokens || 0));
                 if (extra > 0) {
                     const fresh = await this.must(workItemId);
-                    wi = await this.deps.store.update(workItemId, { trace: { ...fresh.trace, perStageCost: { ...(fresh.trace?.perStageCost || {}), [stage]: (fresh.trace?.perStageCost?.[stage] || 0) + extra } }, budget: { ...(fresh.budget || {}), spentTokens: (fresh.budget?.spentTokens || 0) + extra } });
+                    wi = await this.deps.store.update(workItemId, { trace: { ...fresh.trace, perStageCost: { ...(fresh.trace?.perStageCost || {}), [stage]: (fresh.trace?.perStageCost?.[stage] || 0) + extra } }, budget: { ...(fresh.budget || {}), spentTokens: (fresh.budget?.spentTokens || 0) + extra, billableTokens: (fresh.budget?.billableTokens ?? fresh.budget?.spentTokens ?? 0) + extra } });   // review calls: counted in full
                     tracer.emit(ev.cost(stage, stageRunId, { tokens: extra }));
                 }
             }

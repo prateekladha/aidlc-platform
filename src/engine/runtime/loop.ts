@@ -42,9 +42,9 @@ export interface Proposal {
 }
 
 export type StepResult =
-    | { status: 'done'; text: string; messages: Msg[]; spentTokens?: number }
-    | { status: 'paused'; proposal: Proposal; pending: PendingProposal; messages: Msg[]; spentTokens?: number }
-    | { status: 'error'; error: string; messages: Msg[]; spentTokens?: number };
+    | { status: 'done'; text: string; messages: Msg[]; spentTokens?: number; billableTokens?: number }
+    | { status: 'paused'; proposal: Proposal; pending: PendingProposal; messages: Msg[]; spentTokens?: number; billableTokens?: number }
+    | { status: 'error'; error: string; messages: Msg[]; spentTokens?: number; billableTokens?: number };
 
 function reqFor(deps: LoopDeps, runId: string, tool: string, args: Record<string, unknown>): BrokerRequest {
     return {
@@ -237,7 +237,7 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
         budgetSpent += billableTokens(mt.usage?.totalTokens || 0, mt.usage?.cachedTokens || 0);   // budgets weigh cached input like billing does
         deps.sink?.emit({ type: 'model.turn', level: 'debug', actor: 'agent', stage: deps.traceStage, stageRunId: deps.stageRunId, payload: { turn, tokens: mt.usage?.totalTokens || 0, cachedTokens: mt.usage?.cachedTokens || 0, thinkingTokens: mt.usage?.thinkingTokens || 0, latencyMs: Date.now() - t0, text: mt.text ? brief(mt.text, TRACE_TEXT) : undefined, toolCalls: (mt.toolCalls || []).map((c) => c.name) } });
         if (maxTokens && budgetSpent > maxTokens) {
-            return { status: 'error', error: `limit: token budget exceeded (${budgetSpent}/${maxTokens} billable)`, messages, spentTokens };
+            return { status: 'error', error: `limit: token budget exceeded (${budgetSpent}/${maxTokens} billable)`, messages, spentTokens, billableTokens: budgetSpent };
         }
 
         // A reply cut off at the output limit: run NOTHING from it (its tool arguments may be half-written — a truncated
@@ -267,13 +267,13 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
                 if (outcome.decision === 'PROPOSE') {
                     proposals += 1;
                     if (proposals > deps.agent.limits.maxProposals) {
-                        return { status: 'error', error: `limit: exceeded maxProposals (${deps.agent.limits.maxProposals})`, messages, spentTokens };
+                        return { status: 'error', error: `limit: exceeded maxProposals (${deps.agent.limits.maxProposals})`, messages, spentTokens, billableTokens: budgetSpent };
                     }
                     const pending: PendingProposal = {
                         runId, callId: call.id, tool: call.name, args: call.args,
                         note: outcome.preview?.note ?? `confirm ${call.name}?`,
                     };
-                    return { status: 'paused', proposal: { tool: call.name, note: pending.note, args: call.args }, pending, messages, spentTokens };
+                    return { status: 'paused', proposal: { tool: call.name, note: pending.note, args: call.args }, pending, messages, spentTokens, billableTokens: budgetSpent };
                 }
 
                 // EXECUTE or DENY → append the tool result (or the denial reason) and round again.
@@ -285,7 +285,7 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
                     toolCalls += 1;
                     if ((call.name === 'sandbox.writeFile' || call.name === 'sandbox.editFile') && outcome.result?.ok && (outcome.result.output as any)?.ok !== false) wroteFile = true;   // a refused write is not a write
                     if (toolCalls > deps.agent.limits.maxToolCalls) {
-                        return { status: 'error', error: `limit: exceeded maxToolCalls (${deps.agent.limits.maxToolCalls})`, messages, spentTokens };
+                        return { status: 'error', error: `limit: exceeded maxToolCalls (${deps.agent.limits.maxToolCalls})`, messages, spentTokens, billableTokens: budgetSpent };
                     }
                 }
             }
@@ -295,10 +295,10 @@ async function stepImpl(deps: LoopDeps, messages: Msg[], runId: string): Promise
         // Words, not a tool call → the loop ends.
         const text = mt.text ?? '';
         messages.push({ role: 'assistant', text });
-        return { status: 'done', text, messages, spentTokens };
+        return { status: 'done', text, messages, spentTokens, billableTokens: budgetSpent };
     }
 
-    return { status: 'error', error: `turn cap (${deps.agent.limits.maxTurns}) reached`, messages, spentTokens };
+    return { status: 'error', error: `turn cap (${deps.agent.limits.maxTurns}) reached`, messages, spentTokens, billableTokens: budgetSpent };
 }
 
 export async function resume(deps: LoopDeps, messages: Msg[], pending: PendingProposal, approved: boolean): Promise<StepResult> {

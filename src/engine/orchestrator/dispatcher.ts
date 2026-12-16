@@ -15,7 +15,7 @@ import type { AidlcServicePorts, WorkItem, Stage } from './types';
 import { STAGE_CONFIGS, thinkingFor, HEAVY } from '../agents/aidlc/stages';
 
 export type StageOutcome =
-    | { kind: 'done'; artifact: any; costTokens?: number }
+    | { kind: 'done'; artifact: any; costTokens?: number; billableTokens?: number }   // billable: cached input at its rate (budgets)
     | { kind: 'needs_input'; questions: string[] }
     | { kind: 'dispatched'; jobName?: string; execution?: string; taskName?: string }
     | { kind: 'error'; error: string };
@@ -158,7 +158,7 @@ export class LocalDispatcher implements StageDispatcher {
             let result = await step(loop, messages, runId);
             if (result.status === 'done') {
                 let artifact = parseJsonLoose(result.text);
-                let salvageTokens = 0;
+                let salvageTokens = 0, salvageBillable = 0;
                 // A PR description with broken JSON around it is recovered directly — re-asking the model
                 // just reproduces the same malformed reply (and spends more tokens).
                 if (!artifact && stage === 'deploy') artifact = salvagePrArtifact(result.text);
@@ -169,7 +169,7 @@ export class LocalDispatcher implements StageDispatcher {
                         ? 'Reply now with ONLY the required JSON object for this stage — no prose, no markdown fences, nothing else.'
                         : 'Output ONLY the JSON object now: start your reply with { and end with }, nothing before or after.', ts: new Date().toISOString() }];
                     result = await step(loop, nudged, runId);
-                    salvageTokens += result.spentTokens || 0;
+                    salvageTokens += result.spentTokens || 0; salvageBillable += (result as { billableTokens?: number }).billableTokens ?? (result.spentTokens || 0);
                     if (result.status === 'done') artifact = parseJsonLoose(result.text);
                 }
                 // SALVAGE: a BUILDER that actually WROTE code but won't emit JSON should not lose the work —
@@ -183,7 +183,7 @@ export class LocalDispatcher implements StageDispatcher {
                 if (!artifact) return { kind: 'error', error: `stage ${stage} produced no parseable JSON output` };
                 const qs = clarifyQuestions(artifact);
                 if (qs) return { kind: 'needs_input', questions: qs };
-                return { kind: 'done', artifact, costTokens: (result.spentTokens || 0) + salvageTokens };
+                return { kind: 'done', artifact, costTokens: (result.spentTokens || 0) + salvageTokens, billableTokens: ((result as { billableTokens?: number }).billableTokens ?? (result.spentTokens || 0)) + salvageBillable };
             }
             if (result.status === 'paused') {
                 return { kind: 'error', error: `stage ${stage} paused on an unexpected mid-stage proposal (${result.proposal.tool})` };
@@ -204,7 +204,7 @@ export class LocalDispatcher implements StageDispatcher {
                 if (art) {
                     const qs = clarifyQuestions(art);
                     if (qs) return { kind: 'needs_input', questions: qs };
-                    return { kind: 'done', artifact: art, costTokens: (result.spentTokens || 0) + (r2.spentTokens || 0) };
+                    return { kind: 'done', artifact: art, costTokens: (result.spentTokens || 0) + (r2.spentTokens || 0), billableTokens: ((result as { billableTokens?: number }).billableTokens ?? (result.spentTokens || 0)) + ((r2 as { billableTokens?: number }).billableTokens ?? (r2.spentTokens || 0)) };
                 }
             }
             return { kind: 'error', error: result.error };

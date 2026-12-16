@@ -180,7 +180,8 @@ export interface WorkItem {
     // Cost/telemetry + large-artifact refs.
     trace: { perStageCost: Partial<Record<Stage, number>>; decisionsRef?: string };
     artifacts: { gcsRefs: string[] };
-    budget?: { ceilingTokens?: number; spentTokens?: number };
+    /** spentTokens: every token (shown); billableTokens: cached input at its rate — what the ceiling is checked against. */
+    budget?: { ceilingTokens?: number; spentTokens?: number; billableTokens?: number };
     // ── Durable orchestration state (was in-memory Maps in the v1 Supervisor; moved onto the doc so the
     // pipeline is resumable and works across the worker/orchestrator process boundary). ──
     gate?: Gate | null;             // the open human gate, if the item is awaiting_gate

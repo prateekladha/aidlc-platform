@@ -78,6 +78,8 @@ const TOPUP_INR = [500, 2000, 10000];
 const PLATFORM_MODEL = (): string => process.env.AIDLC_PLATFORM_MODEL || process.env.AIDLC_OPENAI_COMPAT_MODEL || 'deepseek-flash';
 const PLATFORM_MODEL_BASE = (): string => (process.env.AIDLC_PLATFORM_MODEL_BASE_URL || process.env.AIDLC_OPENAI_COMPAT_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
 const RUN_OWNER_DOC = 'run_owner', PODS_DOC = 'pods', RUN_REC_DOC = 'run_rec', STOP_REQ_DOC = 'stop_req';
+/** pull request (owner/name#n) → its work item; events from GitHub waiting for a running step to finish. */
+const PR_INDEX_DOC = 'pr_index', GH_PENDING_DOC = 'gh_pending', PR_APPROVED_DOC = 'pr_approved';
 const POD = process.env.HOSTNAME || os.hostname();
 const ARTIFACT_IDX_DOC = 'artifact_idx', GH_ACCESS_DOC = 'gh_access', QUEUED_DOC = 'queued';
 const ARTIFACTS_DOC = 'artifacts', CHATUSERS_DOC = 'chatusers', CHATLINKS_DOC = 'chatlinks', TICKETS_DOC = 'tickets', SOURCES_DOC = 'metric_sources';
@@ -145,6 +147,7 @@ export function createApp(opts: AppOptions): App {
         proxiedTokens: async (rid) => { const docs = await store.docList<{ n: number }>(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => []);
             const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + (Number(d.data?.n) || 0), 0), mine = Number(docs.find((d) => d.key === POD)?.data?.n) || 0;
             return others + Math.max(mine, hub.proxiedTokens(rid)); },   // this instance's own count may be ahead of its last write
+        prOpened: async (tid, wid, url) => { await indexPr(tid, wid, url); },   // the address the step reported, verified with GitHub before it is trusted
         proxiedRawTokens: async (rid) => { const docs = await store.docList<{ n: number; raw?: number }>(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => []);
             const r = (d: { data: { n: number; raw?: number } }) => Number(d.data?.raw ?? d.data?.n) || 0;
             const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + r(d), 0), mine = r(docs.find((d) => d.key === POD) || { data: { n: 0 } });
@@ -818,6 +821,23 @@ export function createApp(opts: AppOptions): App {
             if (event === 'workflow_run' && String(ev.workflow_run?.head_branch || '').startsWith('aidlc/')) ciCache.clear();
             if (event === 'workflow_run' && ev.action === 'completed' && ev.workflow_run?.conclusion === 'failure' && ev.installation?.id && ev.repository?.full_name) {
                 await openCiFix(Number(ev.installation.id), String(ev.repository.full_name), ev.workflow_run).catch((e) => console.error('[ci-fix] failed:', e?.message || e));
+            }
+            // Pull requests: merges, closes, reviews and comments on GitHub keep the work item in step (see onGithubPr).
+            if (['pull_request', 'pull_request_review', 'pull_request_review_comment', 'issue_comment'].includes(event)) {
+                // GitHub redelivers: act on each delivery once.
+                const delivery = String(req.headers['x-github-delivery'] || '').slice(0, 80);
+                const ok = /^[A-Za-z0-9-]{8,80}$/.test(delivery);
+                if (!ok || !(await store.docGet(PLATFORM, 'gh_delivery', delivery).catch(() => null))) {
+                    try {
+                        await onGithubPr(event, ev);
+                        if (ok) await store.docPut(PLATFORM, 'gh_delivery', delivery, { at: new Date().toISOString() });   // only once handled: a failure is retried on redelivery
+                    } catch (e: any) {
+                        // GitHub does not redeliver by itself: keep the event and try it again from the minute sweep.
+                        console.error('[github-pr] failed (will retry):', e?.message || e);
+                        await store.docPut(PLATFORM, 'gh_retry', ok ? delivery : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, { event, ev, tries: 1, at: new Date().toISOString() }).catch(() => undefined);
+                    }
+                    if (Math.random() < 0.02) void pruneDeliveries();
+                }
             }
             if (event === 'issues' && ev.action === 'labeled' && ['sliploop', 'aidlc'].includes(String(ev.label?.name).toLowerCase()) && ev.installation?.id && ev.repository?.full_name && ev.issue) {
                 for (const inst of await store.listInstallationsByGh(Number(ev.installation.id))) { if (!(await ctxFor(inst.tenantId).listRepos()).some((r) => r.fullName.toLowerCase() === String(ev.repository.full_name).toLowerCase())) continue; publicBase(req); await ticketRun(inst.tenantId, { tracker: 'GitHub', id: String(ev.issue.id), key: `#${ev.issue.number}`, title: str(ev.issue.title, 200), body: str(ev.issue.body, 20_000), url: str(ev.issue.html_url, 500), repo: String(ev.repository.full_name) }).catch((e) => console.error('[ticket] failed:', e?.message || e)); }
@@ -2022,6 +2042,7 @@ export function createApp(opts: AppOptions): App {
                     if (!meta.closed) return send(res, 400, { error: 'this work item is not closed' });
                     await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => { const now = cur || meta; return { ...now, closed: null }; });
                     await audit(tid, auth.user, 'workitem.reopened', wid, { title: wi.title });
+                    { const e0 = await store.docGet<any>(tid, ENGINE_DOC, wid); if (e0?.deploy?.prUrl && !e0.deploy.mergedAt) tellPr(tid, wid, 'reopen', `Reopened from Sliploop by ${auth.user.name || auth.user.email}.`); }
                     return send(res, 200, { ok: true });
                 }
                 const reason = str(b.reason, 500).trim() || undefined;
@@ -2033,8 +2054,34 @@ export function createApp(opts: AppOptions): App {
                 if (verb === 'close') {
                     await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => { const now = cur || { source: 'web' }; return { ...now, closed: { by: auth.user.email, at: new Date().toISOString(), reason } }; });
                     await audit(tid, auth.user, 'workitem.closed', wid, { title: wi.title, ...(reason ? { text: reason } : {}), stopped: running.length });
+                    { const e0 = await store.docGet<any>(tid, ENGINE_DOC, wid); if (e0?.deploy?.prUrl && !e0.deploy.mergedAt) tellPr(tid, wid, 'close', `Closed from Sliploop by ${auth.user.name || auth.user.email}${reason ? `: ${reason}` : '.'}`); }
                 } else await audit(tid, auth.user, 'workitem.stopped', wid, { title: wi.title, stage: (await store.docGet<any>(tid, ENGINE_DOC, wid))?.status?.stage, ...(reason ? { text: reason } : {}) });
                 return send(res, 200, { ok: true, stopped: outcomes.filter((o) => o !== 'finished').length, pending: outcomes.filter((o) => o === 'requested').length });
+            }
+            // Merge the approved pull request on GitHub from here. Only at the merge-confirmation gate — i.e. after the approval
+            // rules were satisfied here — and only by whoever decides that gate. GitHub's own rules (required checks, reviews,
+            // conflicts) still apply: if it refuses, its reason is shown and nothing changes.
+            if (m === 'POST' && sub === 'work-items' && seg[4] && seg[5] === 'merge-pr') {
+                const wid = seg[4], wi = await ctx.getWorkItem(wid);
+                if (!wi) return send(res, 404, { error: 'work item not found' });
+                if ((await store.docGet<WiMeta>(tid, META_DOC, wid))?.closed) return send(res, 409, { error: 'this work item is closed — reopen it to continue' });
+                const engine = await store.docGet<any>(tid, ENGINE_DOC, wid);
+                if (!(engine?.status?.state === 'awaiting_gate' && engine.gate?.kind === 'merge_confirmation')) return send(res, 409, { error: 'approve the pull request first — it can be merged from here once it is approved' });
+                if (!prOf(engine.deploy?.prUrl)) return send(res, 400, { error: 'this work item has no pull request on GitHub' });
+                if ((await ctx.listRuns()).some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'))) return send(res, 409, { error: 'a step is running for this work item — wait for it to finish' });
+                // The same rules as confirming the merge here — who decides it, no self-approval, how many approvers — applied
+                // to one click: if this person could not confirm it alone, they cannot merge it alone either.
+                const why = await mayApproveAlone(tid, auth.user, wid, 'merge_confirmation');
+                if (why) return send(res, 403, { error: `you cannot merge this from here: ${why} — merge it on GitHub, where the repository's own rules apply, or ask someone who can` });
+                if (!(await slotFree(tid))) return send(res, 409, { error: 'this workspace is running as many steps as it allows — merge once one finishes' });
+                let r: { merged?: boolean } | null;
+                try { r = await prOnGithub(tid, wid, 'merge'); }
+                catch (e: any) { return send(res, 409, { error: `GitHub did not merge it: ${String(e?.message || e).slice(0, 300)}` }); }
+                if (!r?.merged) return send(res, 409, { error: 'GitHub did not merge it — open the pull request to see why' });
+                await audit(tid, auth.user, 'workitem.merged', wid, { title: wi.title, text: `pull request #${prOf(engine.deploy.prUrl)!.number} merged from Sliploop` });
+                // It IS merged now. If the step cannot start this moment (the workspace filled up), the merge waits to be recorded.
+                if (!(await runStep(tid, wid, { type: 'merged', by: auth.user.email, note: 'merged from Sliploop' }))) await holdGithubPr(tid, wid, { kind: 'merged', login: auth.user.githubLogin || '', ghId: auth.user.githubId || 0, at: new Date().toISOString(), asUser: auth.user.email });
+                return send(res, 202, { ok: true, merged: true });
             }
             // POST /work-items/:wid/{gate|answer|message|revise|defer} → a human acts on the pipeline. Each
             // starts ONE more step in a fresh sandbox, which runs until the next gate / question / end.
@@ -2168,6 +2215,8 @@ export function createApp(opts: AppOptions): App {
                 if (action.type === 'revise' && !fromCi && st === 'awaiting_gate') await learnFromFeedback(tid, auth.user, wi!, action.stage, action.text, 'revise');
                 if (action.type === 'message' && st === 'awaiting_gate') await learnFromFeedback(tid, auth.user, wi!, String(engine.status?.stage || ''), action.text, 'message');
                 publicBase(req); const startedNow = await runStep(tid, wid, action);
+                // Request changes at the pull request → said on the pull request too.
+                if (action.type === 'message' && st === 'awaiting_gate' && ['pr_approval', 'merge_confirmation'].includes(String(engine.gate?.kind))) tellPr(tid, wid, 'comment', `Changes requested in Sliploop by ${auth.user.name || auth.user.email}:\n\n${action.text.slice(0, 4000)}`);
                 if (ciProposal && startedNow) await (ciProposal as () => Promise<void>)().catch(() => undefined);   // only when the fix really started; a nicety, never fails it
                 return send(res, 202, { ok: true, action: action.type });
             }
@@ -2282,7 +2331,7 @@ export function createApp(opts: AppOptions): App {
         const qKey = `${tid}_${wid}`;
         const onRun = (made: boolean) => { if (!made) return;   // not started: the failure path below answers, after it has recorded why
             started = true; settle(); void store.docDelete(PLATFORM, QUEUED_DOC, qKey).catch(() => undefined); };   // it is running: it has left the line
-        dispatchRun(deps, ctxFor(tid), wid, action, onRun).then(async () => { await notifyStopped(tid, wid); await startQueued(tid); }).catch(async (e) => {
+        dispatchRun(deps, ctxFor(tid), wid, action, onRun).then(async () => { await notifyStopped(tid, wid).catch(() => undefined); await afterStepGithub(tid, wid); await startQueued(tid); }).catch(async (e) => {
             const msg = String(e?.message || e), ctx = ctxFor(tid);
             try {
                 if ((!action || action.type === 'start') && /concurrency cap reached/.test(msg)) {
@@ -2315,6 +2364,7 @@ export function createApp(opts: AppOptions): App {
         if (draining.has(tid)) return;
         draining.add(tid);
         try {
+            await drainHeldGithub(tid).catch((e) => console.error('[github-pr] held events:', e?.message || e));   // a merge or review from GitHub waiting for room
             const waiting = (await store.docList<{ tenantId: string; workItemId: string; at: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).filter((x) => x.data.tenantId === tid).sort((a, b) => (a.data.at < b.data.at ? -1 : 1));
             if (!waiting.length) return;
             const ctx = ctxFor(tid);
@@ -2331,9 +2381,23 @@ export function createApp(opts: AppOptions): App {
         } catch (e: any) { console.error('[run] could not start queued work:', e?.message || e); }
         finally { draining.delete(tid); }
     }
+    /** GitHub events whose handling failed (a database hiccup): tried again, a few times. */
+    async function retryGithubEvents(): Promise<void> {
+        for (const d of await store.docList<{ event: string; ev: any; tries: number }>(PLATFORM, 'gh_retry', { limit: 50 }).catch(() => [])) {
+            try {
+                await onGithubPr(d.data.event, d.data.ev);
+                if (!d.key.startsWith('r')) await store.docPut(PLATFORM, 'gh_delivery', d.key, { at: new Date().toISOString() });
+                await store.docDelete(PLATFORM, 'gh_retry', d.key);
+            } catch (e: any) {
+                if ((d.data.tries || 0) >= 5) { console.error(`[github-pr] giving up on ${d.data.event} ${d.key}:`, e?.message || e); await store.docDelete(PLATFORM, 'gh_retry', d.key).catch(() => undefined); }
+                else await store.docPut(PLATFORM, 'gh_retry', d.key, { ...d.data, tries: (d.data.tries || 0) + 1 }).catch(() => undefined);
+            }
+        }
+    }
     async function sweepQueued(): Promise<void> {
         if (shuttingDown) return;
-        const tids = new Set((await store.docList<{ tenantId: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).map((x) => x.data.tenantId));
+        await retryGithubEvents().catch(() => undefined);
+        const tids = new Set([...(await store.docList<{ tenantId: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).map((x) => x.data.tenantId), ...(await store.docList(PLATFORM, 'gh_pending_t', { limit: 1000 }).catch(() => [])).map((x) => x.key)]);
         for (const tid of tids) await startQueued(tid);
     }
     /** A repository was just connected: build its context index shortly (onboarding saves the access token in the
@@ -2371,7 +2435,7 @@ export function createApp(opts: AppOptions): App {
 
     /** Decide an open gate as `actor`. Every surface (console, Slack, Teams) goes through this, so the role
      *  check, self-approval block, multi-approver count and audit entry are identical everywhere. */
-    async function gateDecision(tid: string, actor: User, wid: string, decisionRaw: unknown, noteRaw: unknown): Promise<{ status: number; body: any }> {
+    async function gateDecision(tid: string, actor: User, wid: string, decisionRaw: unknown, noteRaw: unknown, o: { fromGithub?: boolean; sha?: string } = {}): Promise<{ status: number; body: any }> {
         const ctx = ctxFor(tid), wi = await ctx.getWorkItem(wid);
         if (!wi) return { status: 404, body: { error: 'work item not found' } };
         const engine = await store.docGet<any>(tid, ENGINE_DOC, wid);
@@ -2406,13 +2470,32 @@ export function createApp(opts: AppOptions): App {
                 await store.docPut(tid, APPROVALS_DOC, key, { approvers });
                 if (approvers.length < gov.approvalsRequired) {
                     await audit(tid, actor, 'workitem.gate', wid, { title: wi.title, gate: kind, stage: engine.gate.stage, decision: 'approve', approvals: `${approvers.length} of ${gov.approvalsRequired}` });
+                    if (kind === 'pr_approval' && !o.fromGithub) tellPr(tid, wid, 'comment', `Approved in Sliploop by ${actor.name || actor.email} (${approvers.length} of ${gov.approvalsRequired} approvals this workspace requires).`);
                     return { status: 200, body: { ok: true, pending: gov.approvalsRequired - approvers.length, approvers } };
                 }
             }
         }
         if (busy) return { status: 409, body: { error: `this workspace is already running ${cap} pipeline step(s) — wait for one to finish` } };
         await audit(tid, actor, 'workitem.gate', wid, { title: wi.title, gate: kind, stage: engine.gate.stage, decision, note: note?.slice(0, 500) });
-        await runStep(tid, wid, { type: 'gate', decision, note, by });
+        // Approving a pull request that was already merged on GitHub (by someone whose merge could not count as approval)
+        // finishes it in one step: approved here, merged there.
+        // The commit that was approved — the reviewed one for a GitHub review, the pull request's head now for an approval here —
+        // so a later merge from Sliploop merges exactly it (and refuses if more was pushed).
+        if (decision === 'approve' && kind === 'pr_approval' && engine.deploy?.prUrl) {
+            const sha = o.sha || (await prOnGithub(tid, wid, 'head').catch(() => null))?.sha;
+            if (sha) await store.docPut(tid, PR_APPROVED_DOC, wid, { sha, prUrl: engine.deploy.prUrl, at: new Date().toISOString() });
+            else await store.docDelete(tid, PR_APPROVED_DOC, wid).catch(() => undefined);
+        }
+        const mergedThere = engine.deploy?.mergedOnGithub && engine.deploy.mergedOnGithub.prUrl === engine.deploy.prUrl ? engine.deploy.mergedOnGithub : null;   // a marker for an earlier pull request does not count
+        if (decision === 'approve' && kind === 'pr_approval' && mergedThere) await runStep(tid, wid, { type: 'merged', by, note: `approved here; merged on GitHub by ${mergedThere.by}`, mergedBy: `${mergedThere.by} on GitHub` });
+        else await runStep(tid, wid, { type: 'gate', decision, note, by });
+        // The pull request hears about it. A rejected change closes it (at the merge gate a "reject" only means "not merged
+        // yet", so the pull request stays). An approval from GitHub is already said there: it is only marked ready.
+        if (kind === 'pr_approval' && !mergedThere) {
+            const name = actor.name || actor.email;
+            if (decision === 'reject') { if (!o.fromGithub) tellPr(tid, wid, 'close', `Closed from Sliploop — ${name} rejected this change${note ? `: ${note}` : '.'}`); }
+            else tellPr(tid, wid, 'ready', o.fromGithub ? undefined : `Approved in Sliploop by ${name}. It can be merged on GitHub or from Sliploop — either way Sliploop follows.`);
+        }
         return { status: 202, body: { ok: true, action: 'gate' } };
     }
 
@@ -3132,6 +3215,359 @@ export function createApp(opts: AppOptions): App {
         await openWork(tid, { id: 'ci', email: 'github-ci', role: 'automation' }, { repo, title, rawRequest, source: 'ci', detail: { run: run.html_url },
             signal: { kind: 'ci_failure', title: `${run.name} failed on ${run.head_branch}`, detail: `Commit ${String(run.head_sha || '').slice(0, 12)} · run #${run.run_number ?? run.id}`, source: 'GitHub Actions', link: String(run.html_url || '') || undefined } });
     }
+    // ── pull requests ↔ GitHub ──────────────────────────────────────────────────────────────────────────────────────
+    // The work item and its pull request stay in step whichever side a person acts on. On GitHub: a merge confirms the
+    // merge (and counts as the approval, if it was still waiting); closing without merging closes the work item (reopening
+    // reopens it); an approving review counts as that person's approval — under the SAME rules as approving here (who may
+    // decide, no self-approval, several approvers) — when the reviewer is a member who signed in with GitHub; "request
+    // changes" sends the work back like Request changes here; comments join the conversation. In Sliploop: approving marks
+    // the draft pull request ready and says so on it; merging from here merges it on GitHub; rejecting or closing the work
+    // item closes the pull request with the reason. Events about an item whose step is running wait until it finishes.
+    type GhPrEvent = { kind: 'merged' | 'closed' | 'reopened' | 'review' | 'comment'; login: string; ghId: number; state?: string; body?: string; url?: string; at: string;
+        /** set for an action taken in Sliploop: that member */ asUser?: string;
+        /** the pull request it is about; the commit a review looked at; the review a comment belongs to; retries so far */ pr?: number; sha?: string; reviewId?: number; tries?: number };
+    /** GitHub's GraphQL endpoint: api.github.com/graphql, or <host>/api/graphql on GitHub Enterprise (whose REST is /api/v3). */
+    const graphqlUrl = (api: string): string => (/\/api\/v3$/.test(api) ? '__ABS__' + api.replace(/\/api\/v3$/, '/api/graphql') : '/graphql');
+    /** The branch this work item's changes live on (the only branch its pull request may come from). */
+    const workBranch = (engine: any): string => String(engine?.dev?.branch || engine?.sandbox?.branch || '');
+    const prOf = (url: unknown): { fullName: string; number: number } | null => { const m = /^https?:\/\/[^/\s]+\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/.exec(String(url || '')); /* github.com or a GitHub Enterprise host */ return m ? { fullName: m[1], number: Number(m[2]) } : null; };
+    const prKey = (fullName: string, n: number) => `${fullName.toLowerCase()}#${n}`;
+    /** Is this work item really the one for this pull request — its own repository, in a workspace that installed THIS App
+     *  installation? (A run writes its own state, so a pull-request address alone proves nothing.) */
+    async function ownsPr(tid: string, wid: string, installGhId: number, fullName: string, headRef?: string, n?: number): Promise<boolean> {
+        const c = ctxFor(tid), wi = await c.getWorkItem(wid), repo = wi ? await c.getRepo(wi.repoId) : null;
+        if (!repo || repo.fullName.toLowerCase() !== fullName.toLowerCase()) return false;
+        const eng = await store.docGet<any>(tid, ENGINE_DOC, wid);
+        if (n !== undefined) { const p = prOf(eng?.deploy?.prUrl); if (!p || p.number !== n || p.fullName.toLowerCase() !== fullName.toLowerCase()) return false; }   // it must itself name this pull request
+        if (headRef !== undefined) { const b = workBranch(eng); if (b && b !== headRef) return false; }   // its own branch, not just its repository
+        const inst = (await c.listInstallations()).find((i) => i.id === repo.installationId);
+        return !!inst && inst.kind === 'app' && inst.installationId === installGhId;
+    }
+    /** Every work item — in every workspace this App installation serves — whose saved state names this pull request. More
+     *  than one = a conflict (a step's state is written by the step, so it can name someone else's pull request): then
+     *  NONE of them is trusted with it, rather than whoever happened to claim it first. Bounded to that repository's items;
+     *  cached for ten minutes per pull request. */
+    const claimCache = new Map<string, { until: number; list: Array<{ tid: string; wid: string }> }>();
+    async function claimantsOf(installGhId: number, fullName: string, n: number, fresh = false): Promise<Array<{ tid: string; wid: string }>> {
+        const key = prKey(fullName, n), c = claimCache.get(key);
+        if (!fresh && c && c.until > Date.now()) return c.list;
+        const list: Array<{ tid: string; wid: string }> = [];
+        for (const inst of await store.listInstallationsByGh(installGhId)) {
+            const tid = inst.tenantId, repo = (await ctxFor(tid).listRepos()).find((r) => r.fullName.toLowerCase() === fullName.toLowerCase());
+            if (!repo) continue;
+            for (const wi of (await store.listWorkItems(tid, { limit: 5000 })).items.filter((x) => x.repoId === repo.id)) {
+                const p = prOf((await store.docGet<any>(tid, ENGINE_DOC, wi.id))?.deploy?.prUrl);
+                if (p && p.number === n && p.fullName.toLowerCase() === fullName.toLowerCase()) list.push({ tid, wid: wi.id });
+            }
+        }
+        claimCache.set(key, { until: Date.now() + 60_000, list }); if (claimCache.size > 5000) claimCache.clear();   // short-lived: an item that starts naming it is seen within a minute
+        return list;
+    }
+    const prMiss = new Map<string, number>();   // pull requests that are not Sliploop's: not searched again for a while
+    async function itemForPr(installGhId: number, fullName: string, n: number, mayScan: boolean, headRef?: string): Promise<{ tid: string; wid: string } | null> {
+        const key = prKey(fullName, n);
+        const hit = await store.docGet<{ tid: string; wid: string }>(PLATFORM, PR_INDEX_DOC, key);
+        if (hit && (await ownsPr(hit.tid, hit.wid, installGhId, fullName, headRef, n))) {
+            const claim = await claimantsOf(installGhId, fullName, n);
+            if (claim.length > 1) { console.error(`[github-pr] ${key} is claimed by ${claim.length} work items — not synced`); return null; }
+            return hit;
+        }
+        if (!mayScan || (prMiss.get(key) || 0) > Date.now()) return null;
+        // Not indexed yet (opened before this existed): find it once among the workspaces that installed the App on this repository.
+        const found: Array<{ tid: string; wid: string }> = [];
+        for (const inst of await store.listInstallationsByGh(installGhId)) {
+            const tid = inst.tenantId;
+            if (!(await ctxFor(tid).listRepos()).some((r) => r.fullName.toLowerCase() === fullName.toLowerCase())) continue;
+            for (const d of await docListAll<any>(store, tid, ENGINE_DOC)) {
+                const p = prOf(d.data?.deploy?.prUrl);
+                if (p && p.fullName.toLowerCase() === fullName.toLowerCase() && p.number === n && (await ownsPr(tid, d.key, installGhId, fullName, headRef, n))) found.push({ tid, wid: d.key });
+            }
+        }
+        if (found.length === 1) { await store.docPut(PLATFORM, PR_INDEX_DOC, key, found[0]); return found[0]; }
+        if (found.length > 1) { console.error(`[github-pr] ${key} is claimed by ${found.length} work items — not synced`); return null; }
+        prMiss.set(key, Date.now() + 10 * 60_000); if (prMiss.size > 5000) prMiss.clear();
+        return null;
+    }
+    /** A webhook about a pull request. The signature was checked by the caller; nothing else in the payload is trusted to
+     *  say WHICH workspace it is for — that comes from our own record of the installation and the work item's own PR. */
+    async function onGithubPr(event: string, ev: any): Promise<void> {
+        const fullName = String(ev.repository?.full_name || ''), instId = Number(ev.installation?.id || 0);
+        const pr = ev.pull_request || (ev.issue?.pull_request ? ev.issue : null);
+        const n = Number(pr?.number || 0);
+        if (!fullName || !instId || !n) return;
+        const at = new Date().toISOString();
+        let e: GhPrEvent | null = null;
+        const person = (u: any) => ({ login: String(u?.login || '').slice(0, 39), ghId: Number(u?.id) || 0, bot: String(u?.type) === 'Bot' });
+        if (event === 'pull_request' && (ev.action === 'closed' || ev.action === 'reopened')) {
+            if (ourBot(ev.sender)) return;   // our own merge / close / reopen coming back
+            const by = person(ev.sender);
+            e = { kind: ev.action === 'reopened' ? 'reopened' : pr.merged ? 'merged' : 'closed', ...by, at, url: pr.html_url, pr: n };
+        } else if (event === 'pull_request_review' && ev.action === 'submitted') {
+            const by = person(ev.review?.user); if (by.bot) return;
+            const state = String(ev.review?.state || '').toLowerCase(), body = String(ev.review?.body || '').trim();
+            if (state === 'commented' && !body) return;   // its inline comments arrive as their own events
+            e = { kind: 'review', ...by, state, body, url: ev.review?.html_url, at: String(ev.review?.submitted_at || at), pr: n, sha: String(ev.review?.commit_id || '') || undefined, reviewId: Number(ev.review?.id) || undefined };
+        } else if ((event === 'issue_comment' || event === 'pull_request_review_comment') && ev.action === 'created') {
+            const by = person(ev.comment?.user); if (by.bot) return;   // our own notes (and other bots) are not conversation
+            const where = event === 'pull_request_review_comment' && ev.comment?.path ? ` (on ${String(ev.comment.path).slice(0, 200)}${ev.comment.line ? ` line ${ev.comment.line}` : ''})` : '';
+            e = { kind: 'comment', ...by, body: `${String(ev.comment?.body || '').trim()}${where}`, url: ev.comment?.html_url, at, pr: n, reviewId: Number(ev.comment?.pull_request_review_id) || undefined };
+        }
+        if (!e) return;
+        // Only Sliploop's own pull requests (aidlc/* branches) are worth searching for. An issue comment carries no branch:
+        // it may search too (a pull request opened before the index existed), and a miss is remembered for ten minutes.
+        const head = ev.pull_request?.head?.ref;
+        const hit = await itemForPr(instId, fullName, n, head === undefined || String(head).startsWith('aidlc/'), head === undefined ? undefined : String(head));
+        if (hit) await applyGithubPr(hit.tid, hit.wid, e);
+    }
+    async function userForGithub(tid: string, ghId: number): Promise<User | null> {
+        if (!ghId) return null;
+        return (await ctxFor(tid).listUsers()).find((u) => !u.disabled && u.githubId === ghId) || null;
+    }
+    /** Something said on GitHub becomes part of the work item's conversation (the next step reads it). */
+    /** A member's words on GitHub direct the work like a message here; anyone else's (a public repository lets anyone
+     *  comment) are kept for people to read — 'external' — and never handed to the agent as an instruction. */
+    async function noteFromGithub(tid: string, wid: string, e: GhPrEvent, text: string, member: User | null): Promise<void> {
+        await docMutate<any>(store, tid, ENGINE_DOC, wid, (cur) => cur ? { ...cur, conversation: [...(cur.conversation || []), { role: member ? 'user' : 'external', stage: cur.status?.stage, text: text.slice(0, 8000), at: e.at, by: member ? member.email : `@${e.login} on GitHub`, source: 'github', url: e.url, ...(e.reviewId ? { reviewId: e.reviewId } : {}) }] } : undefined);
+    }
+    /** A review's line comments (GitHub sends them as separate events, in any order): fetched with the review and marked as
+     *  taken, so the ones that arrive on their own afterwards are not added twice. Only a fetch that worked marks them. */
+    async function reviewLines(tid: string, wid: string, e: GhPrEvent): Promise<string> {
+        if (!e.reviewId) return '';
+        const r = await prOnGithub(tid, wid, 'reviewComments', String(e.reviewId)).catch(() => null);
+        if (!r) return '';
+        await docMutate<{ ids: number[] }>(store, tid, 'gh_taken', wid, (cur) => ({ ids: [...(cur?.ids || []), e.reviewId!].slice(-200) }));
+        const lines = (r.comments || []).map((c) => `- ${c.path}${c.line ? `:${c.line}` : ''} — ${c.body}`).join('\n').slice(0, 6000);
+        return lines ? `\n\nOn the code:\n${lines}` : '';
+    }
+    /** The workspace has room for one more step now (the same limit every action here respects). */
+    async function slotFree(tid: string): Promise<boolean> {
+        const cap = Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2;
+        return (await ctxFor(tid).listRuns()).filter((r) => r.state === 'running' || r.state === 'queued').length < cap;
+    }
+    /** May this person, alone, approve this gate under the workspace's rules — the deciders, no self-approval, and the
+     *  number of approvers? (gateDecision collects several approvals over time; a merge or a one-click merge cannot.) */
+    async function mayApproveAlone(tid: string, actor: User, wid: string, kind: string): Promise<string | null> {
+        const wi = await ctxFor(tid).getWorkItem(wid); if (!wi) return 'work item not found';
+        const gov = await governanceOf(tid), rule = await gateRule(tid, actor, kind, gov, { wid, repoId: wi.repoId });
+        if (!rule.allowed) return `this gate is decided by ${rule.who}`;
+        if (!rule.restricted) return null;
+        let submitter = wi.createdBy;
+        if (submitter.startsWith('key:')) submitter = (await store.docGet<ApiKey>(tid, KEYS_DOC, submitter.slice(4)))?.createdBy || submitter;
+        else submitter = (await store.docGet<WiMeta>(tid, META_DOC, wid))?.submittedBy || submitter;
+        if (gov.blockSelfApproval && (submitter === actor.id || submitter === actor.email) && (await ctxFor(tid).listUsers()).filter((x) => !x.disabled).length > 1) return 'they submitted this work item, and someone else must approve it';
+        if (gov.approvalsRequired > 1) return `this workspace needs ${gov.approvalsRequired} approvals`;
+        return null;
+    }
+    /** Our own App's actions come back as events (a close after a reject here, a merge from here): never act on them twice. */
+    const ourBot = (u: any): boolean => String(u?.type) === 'Bot' && (() => { const slug = ghApp()?.slug; return !slug || String(u?.login || '').toLowerCase() === `${slug.toLowerCase()}[bot]`; })();
+    /** Hold an event until the item is idle and the workspace has room (applied by drainGithubPr). Merges, closes and
+     *  reopens are never dropped; only conversation is capped. */
+    async function holdGithubPr(tid: string, wid: string, e: GhPrEvent): Promise<void> {
+        await store.docPut(PLATFORM, 'gh_pending_t', tid, { at: new Date().toISOString() });   // the minute sweep looks here
+        await docMutate<{ events: GhPrEvent[] }>(store, tid, GH_PENDING_DOC, wid, (cur) => {
+            const all = [...(cur?.events || []), e];
+            const talk = all.filter((x) => x.kind === 'comment' || (x.kind === 'review' && x.state === 'commented'));
+            const keep = new Set(talk.slice(-50));
+            return { events: all.filter((x) => !(x.kind === 'comment' || (x.kind === 'review' && x.state === 'commented')) || keep.has(x)) };
+        });
+    }
+    async function applyGithubPr(tid: string, wid: string, e: GhPrEvent): Promise<void> {
+        const ctx = ctxFor(tid), wi = await ctx.getWorkItem(wid);
+        if (!wi) return;
+        // While a step runs, the work item's saved state is about to be replaced by the step's: wait for it.
+        if ((await ctx.listRuns()).some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'))) { await holdGithubPr(tid, wid, e); return; }
+        const meta = await store.docGet<WiMeta>(tid, META_DOC, wid), engine = await store.docGet<any>(tid, ENGINE_DOC, wid);
+        if (!engine) return;
+        // Only the item's CURRENT pull request speaks for it: after a reject + re-run a new one is opened, and the old one's
+        // reviews, merges and closes are about work that is no longer what is waiting here.
+        if (e.pr && prOf(engine.deploy?.prUrl)?.number !== e.pr) return;
+        const who = e.asUser ? (await ctx.listUsers()).find((u) => u.email === e.asUser && !u.disabled) || null : await userForGithub(tid, e.ghId);
+        const actor: User = who || ({ id: `github:${e.login}`, email: `@${e.login} on GitHub`, role: 'member', tenantId: tid, createdAt: '' } as User);
+        const gate = engine.status?.state === 'awaiting_gate' ? String(engine.gate?.kind || '') : '';
+        const prGate = gate === 'pr_approval' || gate === 'merge_confirmation';
+        const n = prOf(engine.deploy?.prUrl)?.number;
+        const quote = (e.body ? `\n\n${e.body}` : '') + (e.kind === 'review' ? await reviewLines(tid, wid, e) : '');
+        // A review decides only the version it looked at: one submitted before this gate opened (e.g. held while the agent
+        // reworked the change) or on an older commit than the pull request's head is about earlier work.
+        if (e.kind === 'review' && (e.state === 'approved' || e.state === 'changes_requested')) {
+            const gateAt = String(engine.gate?.createdAt || '');
+            let stale = !!gateAt && e.at < gateAt;
+            if (!stale && e.sha) { const head = await prOnGithub(tid, wid, 'head').catch(() => null); if (head?.sha && head.sha !== e.sha) stale = true; }
+            if (stale) { await noteFromGithub(tid, wid, e, `@${e.login} ${e.state === 'approved' ? 'approved' : 'requested changes on'} an earlier version of the pull request on GitHub — not counted for the current one.${quote}`, null); return; }
+        }
+        if (e.kind === 'merged') {
+            if (engine.deploy?.mergedAt) return;   // already recorded (merged from here, or a redelivered event)
+            if (meta?.closed) await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => ({ ...(cur || { source: 'web' }), closed: null }));
+            if (!prGate) { await audit(tid, actor, 'workitem.merged', wid, { title: wi.title, text: `pull request #${n} merged on GitHub by @${e.login}` }); await noteFromGithub(tid, wid, e, `Pull request #${n} was merged on GitHub by @${e.login}.`, who); return; }
+            // At the PR-approval gate the merge also stands for the approval — but only when the person who merged could have
+            // approved it alone here. Otherwise the merge is recorded as a fact, and the gate stays for someone who may decide it.
+            const why = gate === 'pr_approval' ? (who ? await mayApproveAlone(tid, who, wid, 'pr_approval') : 'they have not signed in to this workspace with GitHub') : null;
+            if (why) {
+                await docMutate<any>(store, tid, ENGINE_DOC, wid, (cur) => cur ? { ...cur, deploy: { ...(cur.deploy || {}), mergedOnGithub: { by: `@${e.login}`, at: e.at, prUrl: cur.deploy?.prUrl } } } : undefined);
+                await audit(tid, actor, 'workitem.merged_unapproved', wid, { title: wi.title, text: `pull request #${n} merged on GitHub by @${e.login} without approval here (${why})` });
+                await noteFromGithub(tid, wid, e, `Pull request #${n} was merged on GitHub by @${e.login}, but that does not count as approval here: ${why}. Someone who decides this gate should approve it to finish the work item.`, null);
+                return;
+            }
+            if (!(await slotFree(tid))) { await holdGithubPr(tid, wid, e); return; }   // applied when a step finishes
+            if (!e.asUser && !e.tries) await audit(tid, actor, 'workitem.merged', wid, { title: wi.title, text: `pull request #${n} merged on GitHub by @${e.login}` });   // a merge from Sliploop was audited when it happened
+            if (await runStep(tid, wid, { type: 'merged', by: who?.email || `@${e.login} on GitHub`, note: e.asUser ? 'merged from Sliploop' : `merged on GitHub by @${e.login}` })) return;
+            // It did not start (out of credits, the repository was removed, a race): a merge is never dropped — try again later,
+            // a few times, then say so where people will see it.
+            const tries = (e.tries || 0) + 1;
+            if (tries < 6) await holdGithubPr(tid, wid, { ...e, tries });
+            else await noteFromGithub(tid, wid, e, `Pull request #${n} was merged on GitHub, but Sliploop could not record it (the step would not start) — confirm the merge here.`, null);
+            return;
+        }
+        if (e.kind === 'closed') {
+            if (meta?.closed || engine.deploy?.mergedAt) return;
+            await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => ({ ...(cur || { source: 'web' }), closed: { by: `@${e.login} on GitHub`, at: e.at, reason: `pull request #${n} was closed on GitHub without merging`, source: 'github' } as any }));
+            await store.docDelete(PLATFORM, QUEUED_DOC, `${tid}_${wid}`).catch(() => undefined);
+            await audit(tid, actor, 'workitem.closed', wid, { title: wi.title, text: `pull request #${n} closed on GitHub by @${e.login}` });
+            return;
+        }
+        if (e.kind === 'reopened') {
+            if ((meta?.closed as any)?.source !== 'github') return;   // closed by a person here: it stays closed
+            await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => ({ ...(cur || { source: 'web' }), closed: null }));
+            await audit(tid, actor, 'workitem.reopened', wid, { title: wi.title, text: `pull request #${n} reopened on GitHub by @${e.login}` });
+            return;
+        }
+        if (meta?.closed) return;
+        if (e.kind === 'review' && e.state === 'approved') {
+            if (gate === 'pr_approval' && who) {
+                if (!(await slotFree(tid))) { await holdGithubPr(tid, wid, e); return; }
+                // The reviewer's words go into the conversation BEFORE the approval starts a step: the step saves its own copy of
+                // the item when it finishes, so a note written after it started would be lost.
+                if (quote) await noteFromGithub(tid, wid, e, `Approved on GitHub by @${e.login}:${quote}`, who);
+                const r = await gateDecision(tid, who, wid, 'approve', `approved on GitHub (@${e.login})`, { fromGithub: true, sha: e.sha });
+                if (r.status === 409 && /running/.test(String(r.body?.error))) { await holdGithubPr(tid, wid, { ...e, body: '', reviewId: undefined }); return; }   // its words and line comments are already kept
+                if (r.status < 300) return;
+                await noteFromGithub(tid, wid, e, `@${e.login}'s approval on GitHub was not counted here: ${String(r.body?.error || 'not allowed')}.`, null);
+                return;
+            }
+            await noteFromGithub(tid, wid, e, `@${e.login} approved the pull request on GitHub${gate === 'pr_approval' ? ' — not counted here: they have not signed in to this workspace with GitHub, so Sliploop cannot tell who they are' : ''}.${quote}`, null);
+            return;
+        }
+        if (e.kind === 'review' && e.state === 'changes_requested') {
+            // The review's line comments are part of it (GitHub sends them as separate events, in any order): fetch them now.
+            const text = `Changes requested on GitHub by @${e.login}:${quote || '\n\n(no comment given — read the review on GitHub)'}`;
+            // Like Request changes here, and under the same rule: it re-runs the stage and reopens its gate (approvals given
+            // are wiped), so only someone who may decide this gate can send it back. Anyone else's review is kept to read.
+            if (prGate && who) {
+                const rule = await gateRule(tid, who, gate, await governanceOf(tid), { wid, repoId: wi.repoId });
+                if (!rule.allowed) { await noteFromGithub(tid, wid, e, `${text}\n\n(Not sent back: this gate is decided by ${rule.who}.)`, null); return; }
+                if (!(await slotFree(tid))) { await holdGithubPr(tid, wid, e); return; }
+                await audit(tid, who, 'workitem.message', wid, { title: wi.title, stage: engine.status?.stage, text: text.slice(0, 300) });
+                await runStep(tid, wid, { type: 'message', text, by: who.email });
+                return;
+            }
+            await noteFromGithub(tid, wid, e, text, null);
+            return;
+        }
+        // A line comment of a review that was already taken in whole (a change request) is not news.
+        if (e.kind === 'comment' && e.reviewId && (await store.docGet<{ ids: number[] }>(tid, 'gh_taken', wid))?.ids?.includes(e.reviewId)) return;   // already included with its review
+        await noteFromGithub(tid, wid, e, e.kind === 'review' ? `Review on GitHub by @${e.login}:${quote}` : `Comment on GitHub by @${e.login}:${quote}`, who);
+    }
+    /** GitHub events that arrived while a step was running: applied now, in order (one that starts a step re-queues the rest). */
+    async function drainGithubPr(tid: string, wid: string): Promise<void> {
+        // Taken atomically: another server holding a new event, or draining too, can neither lose one nor apply one twice.
+        let taken: GhPrEvent[] = [];
+        await docMutate<{ events: GhPrEvent[] }>(store, tid, GH_PENDING_DOC, wid, (cur) => { taken = cur?.events || []; return taken.length ? { events: [] } : undefined; });
+        for (const e of taken) await applyGithubPr(tid, wid, e).catch((err) => console.error('[github-pr] apply failed:', err?.message || err));
+    }
+    /** Act on the work item's pull request on GitHub, as the App (or the workspace's own token). Throws with GitHub's reason.
+     *  Only ever the item's OWN pull request: in its own repository, from its own work branch (the address is written by the
+     *  step, so on its own it proves nothing). */
+    type PrResult = { ok: true; merged?: boolean; sha?: string; comments?: Array<{ path: string; line?: number; body: string }> };
+    async function prOnGithub(tid: string, wid: string, what: 'comment' | 'ready' | 'merge' | 'close' | 'reopen' | 'head' | 'reviewComments' | 'check', text?: string, prUrl?: string): Promise<PrResult | null> {
+        const engine = await store.docGet<any>(tid, ENGINE_DOC, wid), p = prOf(prUrl || engine?.deploy?.prUrl);
+        if (!p) return null;
+        const c = ctxFor(tid), wi = await c.getWorkItem(wid), repo = wi ? await c.getRepo(wi.repoId) : null;
+        const inst = repo ? (await c.listInstallations()).find((i) => i.id === repo.installationId) : null;
+        if (!repo || !inst) return null;
+        if (repo.fullName.toLowerCase() !== p.fullName.toLowerCase()) throw new Error(`the pull request on record is not in ${repo.fullName}`);
+        const token = inst.kind === 'app' ? await deps.github.mintRepoToken(inst.installationId, repo.fullName) : (await deps.secrets.bundleForRun(c)).GITHUB_TOKEN;
+        if (!token) return null;
+        const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+        const call = async (method: string, pth: string, body?: unknown) => {
+            const r = await fetch(pth.startsWith('__ABS__') ? pth.slice(7) : `${api}${pth}`, { method, headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json', 'User-Agent': 'sliploop' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) });
+            const j: any = await r.json().catch(() => ({}));
+            if (!r.ok) throw Object.assign(new Error(String(j?.message || `GitHub answered ${r.status}`)), { status: r.status });
+            if (Array.isArray(j?.errors) && j.errors.length) throw new Error(String(j.errors[0]?.message || 'GitHub refused the request'));   // GraphQL fails with a 200
+            return j;
+        };
+        const base = `/repos/${repo.fullName}`;
+        const cur = await call('GET', `${base}/pulls/${p.number}`);
+        // Whose pull request is it? The address and the branch name both come from the step's own state, so neither proves it:
+        // an App installation's pull request must have been OPENED BY OUR APP, and from the item's own (non-empty) work branch.
+        const branch = workBranch(engine);
+        if (!branch || cur.head?.ref !== branch) throw new Error(`pull request #${p.number} is not from this work item's branch`);
+        if (inst.kind === 'app') { const slug = ghApp()?.slug; if (!slug || String(cur.user?.type) !== 'Bot' || String(cur.user?.login || '').toLowerCase() !== `${slug.toLowerCase()}[bot]`) throw new Error(`pull request #${p.number} was not opened by Sliploop`); }
+        if (what === 'check' || what === 'head') return { ok: true, sha: cur.head?.sha };
+        if (what === 'reviewComments') {
+            const list = await call('GET', `${base}/pulls/${p.number}/reviews/${Number(text)}/comments?per_page=100`);
+            return { ok: true, comments: (Array.isArray(list) ? list : []).map((x: any) => ({ path: String(x.path || ''), line: Number(x.line || x.original_line) || undefined, body: String(x.body || '').slice(0, 1000) })) };
+        }
+        if (what === 'comment') { await call('POST', `${base}/issues/${p.number}/comments`, { body: String(text || '').slice(0, 60_000) }); return { ok: true }; }
+        if (what === 'close' || what === 'reopen') { await call('PATCH', `${base}/pulls/${p.number}`, { state: what === 'close' ? 'closed' : 'open' }); return { ok: true }; }
+        if (cur.draft) await call('POST', graphqlUrl(api), { query: 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}', variables: { id: cur.node_id } });   // GitHub will not merge a draft
+        if (what === 'ready') return { ok: true };
+        if (cur.merged) return { ok: true, merged: true };
+        // Exactly the commit that was approved — recorded when it was approved, for THIS pull request. No record (approved
+        // automatically, or before this was kept) → not merged from here: GitHub, with its own review rules, is the place.
+        const approved = await store.docGet<{ sha: string; prUrl?: string }>(tid, PR_APPROVED_DOC, wid);
+        if (!approved?.sha || (approved.prUrl && approved.prUrl !== engine.deploy.prUrl)) throw new Error('Sliploop does not know which commit was approved — review and merge it on GitHub');
+        if (cur.head?.sha !== approved.sha) throw new Error('new commits were pushed after it was approved — review them, then merge on GitHub');
+        const r = await call('GET', `/repos/${repo.fullName}`).catch(() => ({}));
+        const method = r.allow_squash_merge !== false ? 'squash' : r.allow_merge_commit !== false ? 'merge' : 'rebase';
+        const m = await call('PUT', `${base}/pulls/${p.number}/merge`, { merge_method: method, sha: approved.sha });
+        return { ok: true, merged: !!m.merged };
+    }
+    /** Held GitHub events of every item in this workspace that is idle now — when the workspace has room. */
+    async function drainHeldGithub(tid: string): Promise<void> {
+        const held = (await store.docList<{ events: unknown[] }>(tid, GH_PENDING_DOC, { limit: 200 }).catch(() => [])).filter((h) => h.data?.events?.length);
+        if (!held.length) { await store.docDelete(PLATFORM, 'gh_pending_t', tid).catch(() => undefined); return; }
+        const active = new Set((await ctxFor(tid).listRuns()).filter((r) => r.state === 'running' || r.state === 'queued').map((r) => r.workItemId));
+        for (const h of held) { if (active.has(h.key)) continue; if (!(await slotFree(tid))) return; await drainGithubPr(tid, h.key); }
+    }
+    /** Delivery ids are only needed while GitHub might redeliver (it retries for a few days at most). */
+    async function pruneDeliveries(): Promise<void> {
+        const cutoff = new Date(Date.now() - 4 * 86400e3).toISOString();
+        for (const d of await docListAll<{ at: string }>(store, PLATFORM, 'gh_delivery', 20_000).catch(() => [])) if (d.data?.at < cutoff) await store.docDelete(PLATFORM, 'gh_delivery', d.key).catch(() => undefined);
+    }
+    /** Index a work item's pull request — only once GitHub confirms it is in the item's repository AND from its own branch. */
+    async function indexPr(tid: string, wid: string, prUrl?: string): Promise<void> {
+        const url = prUrl || (await store.docGet<any>(tid, ENGINE_DOC, wid))?.deploy?.prUrl, p = prOf(url);
+        if (!p) return;
+        const key = prKey(p.fullName, p.number);
+        const c = ctxFor(tid), wi = await c.getWorkItem(wid), repo = wi ? await c.getRepo(wi.repoId) : null;
+        const inst = repo ? (await c.listInstallations()).find((i) => i.id === repo.installationId) : null;
+        // Claimed by another work item too (in any workspace this installation serves)? Then by neither: drop the entry.
+        if (inst?.kind === 'app') {
+            const claim = await claimantsOf(inst.installationId, p.fullName, p.number, true);
+            if (claim.some((x) => x.tid !== tid || x.wid !== wid)) { await store.docDelete(PLATFORM, PR_INDEX_DOC, key).catch(() => undefined); console.error(`[github-pr] ${key} is claimed by ${claim.length} work items — not synced`); return; }
+        }
+        const had = await store.docGet<{ tid: string; wid: string }>(PLATFORM, PR_INDEX_DOC, key);
+        // An entry for another item that still NAMES this pull request is not re-pointed; one whose item does not (a step
+        // that announced someone else's pull request) is not an owner at all.
+        if (had && (had.tid !== tid || had.wid !== wid)) {
+            const hp = prOf((await store.docGet<any>(had.tid, ENGINE_DOC, had.wid))?.deploy?.prUrl);
+            if (hp && hp.number === p.number && hp.fullName.toLowerCase() === p.fullName.toLowerCase()) { console.error(`[github-pr] ${key} already belongs to another work item — not re-pointed`); return; }
+        }
+        const ok = await prOnGithub(tid, wid, 'check', undefined, url).catch((e) => { console.error(`[github-pr] not indexing ${wid}: ${e?.message || e}`); return null; });
+        if (ok) { await store.docPut(PLATFORM, PR_INDEX_DOC, key, { tid, wid }); prMiss.delete(key); }
+    }
+    /** After a step: remember which pull request is this item's (GitHub events find it by that), and apply the GitHub
+     *  events that arrived while it ran. */
+    async function afterStepGithub(tid: string, wid: string): Promise<void> {
+        try { await indexPr(tid, wid); await drainGithubPr(tid, wid); }
+        catch (e: any) { console.error('[github-pr] after step:', e?.message || e); }
+    }
+    /** Fire-and-forget: a note on the pull request about what happened here (never blocks or fails the action itself). */
+    const tellPr = (tid: string, wid: string, what: 'comment' | 'ready' | 'close' | 'reopen', text?: string) => {
+        void (async () => { try { if (what !== 'comment' && text) await prOnGithub(tid, wid, 'comment', text); await prOnGithub(tid, wid, what, text); }
+            catch (err: any) { console.error(`[github-pr] ${what} failed for ${wid}:`, err?.message || err); } })();
+    };
+
     /** Apply a paid order — the one place money becomes credits or a plan. Called by the checkout callback, the webhook and
      *  the reconciliation sweep; all three only name an order. What was paid is read from Razorpay's API every time, and
      *  must be a CAPTURED payment of exactly the order's amount in INR on exactly this order. Idempotent across instances:
@@ -3322,7 +3758,7 @@ export function createApp(opts: AppOptions): App {
         takeSeq.delete(t.rid);
         const ownerStillHere = await ownerAlive(t.rid).catch(() => false);   // then IT tells the channel and starts queued work, when it notices
         await deps.forgetRun!(t.rid).catch(() => undefined);
-        if (!ownerStillHere) { await notifyStopped(t.tid, t.rec.workItemId).catch(() => undefined); await startQueued(t.tid).catch(() => undefined); }
+        if (!ownerStillHere) { await notifyStopped(t.tid, t.rec.workItemId).catch(() => undefined); await afterStepGithub(t.tid, t.rec.workItemId); await startQueued(t.tid).catch(() => undefined); }
     }
     async function claimDurable(rid: string, code: unknown): Promise<unknown | null> {
         if (typeof code !== 'string') return null;

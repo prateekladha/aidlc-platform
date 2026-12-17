@@ -94,14 +94,21 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
         if (a.decision === 'reject') { wi.gate = null; wi.status = { stage: g.stage, state: 'failed' }; await save(); return out(); }
         if (g.kind === 'coverage_review') { wi.gate = null; wi.status = { stage: g.stage, state: 'pending' }; wi._coverageRetried = true; }
         else if (g.kind === 'pr_approval') {
-            wi.deploy = { ...wi.deploy, prUrl: `https://github.com/${job.repo.fullName}/pull/1`, approvedBy: a.by };
+            wi.deploy = { ...wi.deploy, prUrl: wi.deploy?.prUrl || `https://github.com/${job.repo.fullName}/pull/1`, approvedBy: a.by };
             await emit('local.deploy_gate_approve', { note: 'opening the pull request' });
+            await emit('obs.pr.opened', { type: 'pr.opened', stage: 'deploy', payload: { prUrl: wi.deploy.prUrl } });   // as the real engine's tracer reports it
             await openGate('deploy', 'merge_confirmation', `PR opened for "${wi.title.slice(0, 60)}" — merge it on GitHub, then confirm here.`);
             return out();
         } else {
             if (g.stage === 'prd') wi.prd = { ...wi.prd, approvedBy: a.by };
             wi.gate = null; wi.status = { stage: nextOf(g.stage)!, state: 'pending' };
         }
+    } else if (a.type === 'merged') {
+        const g = wi.gate;
+        if (!g || wi.status.state !== 'awaiting_gate' || (g.kind !== 'pr_approval' && g.kind !== 'merge_confirmation')) return out();
+        await obs(g.stage, 'gate.decided', { decision: 'approve', by: a.by, note: a.note });
+        wi.deploy = { ...wi.deploy, ...(g.kind === 'pr_approval' ? { approvedBy: a.by } : {}), mergedBy: a.mergedBy || a.by, mergedAt: now() }; wi.gate = null; wi.status = { stage: 'deploy', state: 'passed' };
+        await obs('deploy', 'stage.passed'); await save(); return out();
     } else if (a.type === 'answer') {
         if (wi.status.state !== 'awaiting_input') return out();
         const open = [...wi.questions].reverse().find((r: any) => !r.answeredAt);
@@ -221,7 +228,8 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
             }
         }
         if (stage === 'deploy') {
-            wi.deploy = { ...wi.deploy, prUrl: `https://github.com/${job.repo.fullName}/pull/1` };   // like the real engine: a DRAFT PR is opened, then the gate reviews it
+            wi.deploy = { ...wi.deploy, prUrl: wi.deploy?.prUrl || `https://github.com/${job.repo.fullName}/pull/1` };   // like the real engine: a DRAFT PR is opened (or the open one on the branch reused), then the gate reviews it
+            await emit('obs.pr.opened', { type: 'pr.opened', stage: 'deploy', payload: { prUrl: wi.deploy.prUrl } });
         }
 
         const q = { score: stage === 'testing' ? 92 : 88, bar: stage === 'testing' ? 50 : 82, pass: true, revision: 0, criteria: [{ name: 'Correctness', score: 90, feedback: 'Matches the request.' }, { name: 'Evidence', score: 86, feedback: 'Test output attached.' }], strengths: 'Small, focused, verified.', weaknesses: '' };
@@ -238,8 +246,9 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
             return out();
         }
         if (stage === 'deploy') {   // auto-approved deploy: open the PR, then hold for the human merge
-            wi.deploy = { ...wi.deploy, prUrl: `https://github.com/${job.repo.fullName}/pull/1`, approvedBy: 'auto' };
+            wi.deploy = { ...wi.deploy, prUrl: wi.deploy?.prUrl || `https://github.com/${job.repo.fullName}/pull/1`, approvedBy: 'auto' };   // like the real engine: the open pull request on the branch is reused
             await emit('local.deploy_gate_approve', { note: 'opening the pull request' });
+            await emit('obs.pr.opened', { type: 'pr.opened', stage: 'deploy', payload: { prUrl: wi.deploy.prUrl } });   // as the real engine's tracer reports it
             await openGate('deploy', 'merge_confirmation', `PR opened for "${wi.title.slice(0, 60)}" — merge it on GitHub, then confirm here.`);
             return out();
         }

@@ -33,6 +33,10 @@ export interface User {
     createdAt: string;
     emailVerified?: boolean; // the address was proven (an identity provider vouched for it)
     disabled?: boolean;      // removed from the workspace: cannot sign in; the record stays for the audit trail
+    /** The person's GitHub account (from signing in with GitHub): ties a review or merge on GitHub to this person. The id
+     *  is GitHub's numeric user id — stable across renames; the login is for display. */
+    githubId?: number;
+    githubLogin?: string;
 }
 
 /** A GitHub App installation a tenant granted us (per-tenant, multi-install). */

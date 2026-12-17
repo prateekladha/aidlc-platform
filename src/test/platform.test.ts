@@ -10,7 +10,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from './harness';
-import { InMemoryDataStore } from '../db/store';
+import { InMemoryDataStore, docMutate } from '../db/store';
 import { createApp, type App } from '../http/app';
 import { signToken } from '../auth/auth';
 import { newState } from '../auth/oauth';
@@ -618,7 +618,13 @@ it('sso(github): signs in with the verified primary email; refuses when none is 
     };
     h.idp.github.emails = [{ email: 'old@example.test', primary: false, verified: true }, { email: 'Linus@Example.test', primary: true, verified: true }];
     const ok = await go();
-    assert.strictEqual((await call(h.base, 'GET', '/v1/auth/me', { cookie: sessionOf(ok) })).json.user.email, 'linus@example.test');
+    const me = (await call(h.base, 'GET', '/v1/auth/me', { cookie: sessionOf(ok) })).json.user;
+    assert.strictEqual(me.email, 'linus@example.test');
+    assert.deepStrictEqual([me.githubId, me.githubLogin], [1, 'ada'], 'the GitHub account is remembered: its reviews and merges count as this person');
+    (h.idp.github as any).id = 77; h.idp.github.login = 'linus-renamed';
+    await go();   // signing in again keeps it current (e.g. after a rename)
+    assert.deepStrictEqual((await h.store.listUsersByEmail('linus@example.test')).map((u: any) => [u.githubId, u.githubLogin]), [[77, 'linus-renamed']]);
+    delete (h.idp.github as any).id; h.idp.github.login = 'ada';
     h.idp.github.emails = [{ email: 'unverified@example.test', primary: true, verified: false }];
     assert.match(decodeURIComponent((await go()).headers.get('location') || ''), /no verified email/);
     h.idp.github.emails = [{ email: 'ada@example.test', primary: true, verified: true }];
@@ -3138,4 +3144,201 @@ it('spend ceiling: counts every step the item ran (failed ones too), cached inpu
     await call(h.base, 'POST', `${T}/config`, { token: w.token, body: { overrides: { tokenBudgetPerRun: 5_000_000 } } });
     assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/message`, { token: w.token, body: { text: 'One more thing.' } })).status, 202);
     v = await settled(h, w, wid); assert.notStrictEqual(v.status, 'failed');
+});
+
+// ── pull requests ↔ GitHub, both ways ───────────────────────────────────────────────────────────────────
+it('pull requests: merges, closes, reviews and comments on GitHub keep the work item in step — and Sliploop acts on the pull request too', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'PRs');
+    h.idp.app.installations[7171] = { account: 'acme', repos: [{ full_name: 'acme/app', default_branch: 'main' }] }; h.idp.github.installations.push(7171);
+    const { cookie } = await startInstall(h, w);
+    await call(h.base, 'GET', '/auth/github/callback?code=ok&installation_id=7171&setup_action=install', { cookie });
+    const inst = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/github`, { token: w.token })).json.installations.find((i: any) => i.kind === 'app');
+    const repo = (await call(h.base, 'POST', `/v1/tenants/${w.tid}/repos`, { token: w.token, body: { installationId: inst.id, fullName: 'acme/app' } })).json;
+    const T = `/v1/tenants/${w.tid}`;
+    // A second admin who signed in with GitHub (GitHub user 555): their reviews count as theirs.
+    const rev = await h.store.createUser({ tenantId: w.tid, email: `rev${Date.now()}@ws.test`, role: 'admin', githubId: 555, githubLogin: 'rev' } as any);
+    const revW = { ...w, token: signToken({ sub: rev.id, tid: w.tid, role: 'admin', ver: 0 }) };   // approves what the owner submitted
+    let n = 0;
+    const hook = async (event: string, body: any, delivery = `d-${Date.now()}-${++n}`) => {
+        const raw = JSON.stringify({ installation: { id: 7171 }, repository: { full_name: 'acme/app' }, ...body });
+        return call(h.base, 'POST', '/webhooks/github', { raw, headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': event, 'X-GitHub-Delivery': delivery, 'X-Hub-Signature-256': 'sha256=' + crypto.createHmac('sha256', 'whsec-test').update(raw).digest('hex') } });
+    };
+    const view = async (wid: string) => (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json;
+    /** An item waiting at the pull-request gate with pull request #num open as a draft on GitHub. */
+    const atPrGate = async (num: number) => {
+        const wid = await submit(h, w, repo.id, `Add a GET /api/health endpoint with a regression test (${num})`);
+        await settled(h, w, wid); await act(h, w, wid, 'gate', { decision: 'approve' });   // PRD
+        assert.strictEqual((await view(wid)).gate.kind, 'pr_approval');
+        await docMutate<any>(h.store, w.tid, 'engine', wid, (cur) => ({ ...cur, deploy: { ...(cur.deploy || {}), prUrl: `https://github.com/acme/app/pull/${num}` } }));
+        h.idp.pulls[`acme/app#${num}`] = { draft: true, merged: false, state: 'open', node_id: `PR_${num}`, headRef: ((await h.store.docGet(w.tid, 'engine', wid)) as any).dev.branch, author: { login: 'aidlc-test[bot]', type: 'Bot' } };
+        return wid;
+    };
+    const runsOf = async (wid: string) => (await h.store.listRuns(w.tid)).filter((r: any) => r.workItemId === wid).length;
+
+    // 1) GitHub → Sliploop: a comment joins the conversation (no step), a stranger's approval is noted but not counted,
+    //    a member's approval counts (same rules), and the merge finishes the item.
+    const a = await atPrGate(7);
+    const pr7 = { number: 7, html_url: 'https://github.com/acme/app/pull/7' };
+    const before = await runsOf(a);
+    await hook('issue_comment', { action: 'created', issue: { ...pr7, pull_request: {} }, comment: { body: 'Nice — one nit on naming.', user: { login: 'stranger', id: 999, type: 'User' }, html_url: 'https://github.com/acme/app/pull/7#c1' } });
+    await hook('issue_comment', { action: 'created', issue: { ...pr7, pull_request: {} }, comment: { body: 'bot noise', user: { login: 'sliploop[bot]', id: 1, type: 'Bot' } } });
+    await hook('pull_request_review', { action: 'submitted', pull_request: pr7, review: { state: 'approved', body: '', user: { login: 'stranger', id: 999, type: 'User' } } });
+    let v = await view(a);
+    assert.strictEqual(await runsOf(a), before, 'comments and a stranger\'s review start no step');
+    const convo = v.engine.conversation.filter((c: any) => c.source === 'github');
+    assert.deepStrictEqual(convo.map((c: any) => c.by), ['@stranger on GitHub', '@stranger on GitHub'], 'the comment and the noted approval — not the bot');
+    assert.deepStrictEqual(convo.map((c: any) => c.role), ['external', 'external'], 'a non-member is never an instruction to the agent (anyone can comment on a public repository)');
+    assert.match(convo[1].text, /not counted here: they have not signed in to this workspace with GitHub/);
+    assert.strictEqual(v.gate.kind, 'pr_approval', 'still waiting');
+    await hook('pull_request_review', { action: 'submitted', pull_request: pr7, review: { state: 'approved', body: 'LGTM', user: { login: 'rev', id: 555, type: 'User' } } });
+    v = await settled(h, w, a);
+    assert.strictEqual(v.gate.kind, 'merge_confirmation', 'a member\'s approval on GitHub counts');
+    assert.ok((await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.some((e: any) => e.action === 'workitem.gate' && e.target === a && e.actor === rev.email), 'as theirs');
+    const merged = { action: 'closed', pull_request: { ...pr7, merged: true }, sender: { login: 'rev', id: 555, type: 'User' } };
+    await hook('pull_request', merged, 'same-delivery'); v = await settled(h, w, a);
+    assert.strictEqual(v.engine.deploy.mergedBy, rev.email, 'merged on GitHub → recorded, by whom'); assert.strictEqual(v.gate, null);
+    const r1 = await runsOf(a); await hook('pull_request', merged, 'same-delivery'); await hook('pull_request', merged); await sleep(300);
+    assert.strictEqual(await runsOf(a), r1, 'a redelivered or repeated merge does nothing');
+
+    // 2) A merge on GitHub while the item still waits for approval here, by someone who could not approve it here: the merge
+    //    is recorded, but it is not an approval — the gate stays until someone who decides it approves (then: done, one step).
+    const b = await atPrGate(8);
+    const rb = await runsOf(b);
+    await hook('pull_request', { action: 'closed', pull_request: { number: 8, merged: true }, sender: { login: 'someone', id: 4242, type: 'User' } });
+    v = await view(b);
+    assert.strictEqual(await runsOf(b), rb, 'no step'); assert.strictEqual(v.gate.kind, 'pr_approval'); assert.strictEqual(v.engine.deploy.mergedOnGithub.by, '@someone');
+    assert.ok((await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.some((e: any) => e.action === 'workitem.merged_unapproved' && e.target === b));
+    v = await act(h, revW, b, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate, null, 'approved here + merged there → done in one step');
+    assert.deepStrictEqual([v.engine.deploy.approvedBy, v.engine.deploy.mergedBy], [rev.email, '@someone on GitHub'], 'approved by the approver, merged by whoever merged it');
+    // A marker from an EARLIER pull request (the work was sent back and a new one opened) does not finish the new one.
+    const bb = await atPrGate(16);
+    await docMutate<any>(h.store, w.tid, 'engine', bb, (cur) => ({ ...cur, deploy: { ...cur.deploy, mergedOnGithub: { by: '@someone', at: 'x', prUrl: 'https://github.com/acme/app/pull/1' } } }));
+    v = await act(h, revW, bb, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'merge_confirmation', 'an ordinary approval: the new pull request is not merged');
+    // The submitter merging their own pull request on GitHub is not an approval either (self-approval is blocked here).
+    const b2 = await atPrGate(14);
+    await h.store.updateUser(w.tid, w.uid, { githubId: 600, githubLogin: 'owner' } as any);
+    await hook('pull_request', { action: 'closed', pull_request: { number: 14, merged: true }, sender: { login: 'owner', id: 600, type: 'User' } });
+    v = await view(b2); assert.strictEqual(v.gate.kind, 'pr_approval'); assert.match(v.engine.conversation.at(-1).text, /someone else must approve it/);
+    // Our own App closing / merging comes back as an event: ignored.
+    const b3 = await atPrGate(15);
+    await hook('pull_request', { action: 'closed', pull_request: { number: 15, merged: false }, sender: { login: 'aidlc-test[bot]', id: 1, type: 'Bot' } });
+    assert.ok(!(await view(b3)).meta.closed, 'our own close is not news');
+
+    // 3) Sliploop → GitHub: approving here marks the draft ready and says so; merging from here merges it (GitHub's
+    //    refusal is shown and changes nothing).
+    const c = await atPrGate(9);
+    h.idp.prCalls.length = 0;
+    await h.store.docDelete('_platform', 'pr_index', 'acme/app#9').catch(() => undefined);
+    v = await act(h, revW, c, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'merge_confirmation');
+    await until(async () => !!(await h.store.docGet('_platform', 'pr_index', 'acme/app#9')), 5000, 'indexed the moment the step reported it opened (verified with GitHub)');
+    assert.strictEqual(((await h.store.docGet(w.tid, 'pr_approved', c)) as any).sha, 'h3ad', 'the approved commit, recorded at the decision');
+    await until(async () => h.idp.pulls['acme/app#9'].draft === false, 5000, 'the draft marked ready');
+    assert.ok(h.idp.prCalls.some((x) => x.path === '/repos/acme/app/issues/9/comments' && /Approved in Sliploop by/.test(x.body.body)), 'approval said on the pull request');
+    const own = await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: w.token, body: {} });
+    assert.strictEqual(own.status, 403, 'the submitter cannot merge their own change from here'); assert.match(own.json.error, /someone else must approve it/);
+    h.idp.pulls['acme/app#9'].mergeBlocked = 'Required status check "build" is failing.';
+    const blocked = await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} });
+    assert.strictEqual(blocked.status, 409); assert.match(blocked.json.error, /GitHub did not merge it: Required status check "build" is failing/);
+    assert.strictEqual((await view(c)).gate.kind, 'merge_confirmation', 'nothing changed');
+    delete h.idp.pulls['acme/app#9'].mergeBlocked;
+    await h.store.docPut(w.tid, 'pr_approved', c, { sha: 'older-commit' });   // something was pushed after the approval
+    assert.match((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).json.error, /new commits were pushed after it was approved/);
+    await h.store.docPut(w.tid, 'pr_approved', c, { sha: 'h3ad' });
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).status, 202);
+    v = await settled(h, w, c);
+    assert.strictEqual(h.idp.pulls['acme/app#9'].merged, true); assert.strictEqual(v.engine.deploy.mergedBy, rev.email); assert.strictEqual(v.gate, null);
+    const d0 = await atPrGate(13);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${d0}/merge-pr`, { token: w.token, body: {} })).status, 409, 'not before it is approved here');
+
+    // 4) Closed on GitHub without merging → the item closes; reopened → it reopens. Closed here → the pull request closes.
+    const d = await atPrGate(10);
+    await hook('pull_request', { action: 'closed', pull_request: { number: 10, merged: false }, sender: { login: 'rev', id: 555, type: 'User' } });
+    v = await view(d); assert.ok(v.meta.closed, 'closed'); assert.match(v.meta.closed.reason, /closed on GitHub without merging/);
+    await hook('pull_request', { action: 'reopened', pull_request: { number: 10 }, sender: { login: 'rev', id: 555, type: 'User' } });
+    assert.ok(!(await view(d)).meta.closed, 'reopened with it');
+    h.idp.prCalls.length = 0;
+    await call(h.base, 'POST', `${T}/work-items/${d}/close`, { token: w.token, body: { reason: 'not needed any more' } });
+    await until(async () => h.idp.pulls['acme/app#10'].state === 'closed', 5000, 'the pull request closed from here');
+    assert.ok(h.idp.prCalls.some((x) => /Closed from Sliploop by .*: not needed any more/.test(x.body?.body || '')));
+    await hook('pull_request', { action: 'reopened', pull_request: { number: 10 }, sender: { login: 'rev', id: 555, type: 'User' } });
+    assert.ok((await view(d)).meta.closed, 'closed by a person here: reopening on GitHub does not reopen it');
+
+    // 5) "Request changes" on GitHub by a member sends the work back with the review (like Request changes here).
+    const e = await atPrGate(11);
+    const r0 = await runsOf(e);
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 11 }, review: { state: 'changes_requested', body: 'Return 503 when the database is down.', user: { login: 'rev', id: 555, type: 'User' }, html_url: 'https://github.com/acme/app/pull/11#r1' } });
+    v = await settled(h, w, e);
+    assert.strictEqual(await runsOf(e), r0 + 1, 'one step ran with the feedback');
+    assert.ok(v.engine.conversation.some((m: any) => /Changes requested on GitHub by @rev:\n\nReturn 503 when the database is down\./.test(m.text) && m.by === rev.email));
+
+    // A plain member's "Request changes" on GitHub cannot send back a gate only admins decide: kept to read.
+    await h.store.createUser({ tenantId: w.tid, email: `mem${Date.now()}@ws.test`, role: 'member', githubId: 556, githubLogin: 'mem' } as any);
+    const r5 = await runsOf(e);
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 11 }, review: { state: 'changes_requested', body: 'Rename it.', user: { login: 'mem', id: 556, type: 'User' } } });
+    v = await view(e);
+    if (v.gate?.kind === 'pr_approval') { assert.strictEqual(await runsOf(e), r5, 'not sent back'); assert.match(v.engine.conversation.at(-1).text, /Not sent back: this gate is decided by/); }
+
+    // Only the CURRENT pull request speaks for the item: after a new one opens, the old one's events are ignored.
+    const g = await atPrGate(17);
+    await docMutate<any>(h.store, w.tid, 'engine', g, (cur) => ({ ...cur, deploy: { ...cur.deploy, prUrl: 'https://github.com/acme/app/pull/18' } }));
+    h.idp.pulls['acme/app#18'] = { ...h.idp.pulls['acme/app#17'], node_id: 'PR_18' };
+    await h.store.docPut('_platform', 'pr_index', 'acme/app#17', { tid: w.tid, wid: g });   // the old one is still indexed
+    const rg = await runsOf(g);
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 17 }, review: { state: 'approved', body: '', user: { login: 'rev', id: 555, type: 'User' } } });
+    await hook('pull_request', { action: 'closed', pull_request: { number: 17, merged: true }, sender: { login: 'rev', id: 555, type: 'User' } });
+    v = await view(g); assert.strictEqual(v.gate.kind, 'pr_approval'); assert.strictEqual(await runsOf(g), rg, 'the old pull request decides nothing'); assert.ok(!v.meta.closed);
+    // A review from before this gate opened (e.g. held while the agent reworked the change) is about earlier work.
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 18 }, review: { state: 'approved', body: '', submitted_at: '2000-01-01T00:00:00Z', user: { login: 'rev', id: 555, type: 'User' } } });
+    v = await view(g); assert.strictEqual(v.gate.kind, 'pr_approval'); assert.match(v.engine.conversation.at(-1).text, /an earlier version of the pull request/);
+    // A review of an older commit than the pull request's head is about earlier work too.
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 18 }, review: { state: 'approved', body: '', commit_id: 'old-commit', user: { login: 'rev', id: 555, type: 'User' } } });
+    v = await view(g); assert.strictEqual(v.gate.kind, 'pr_approval', 'not counted');
+    // The line comments of a plain "Comment" review come with it, and are not added again on their own.
+    h.idp.reviewComments[72] = [{ path: 'src/db.ts', line: 12, body: 'This leaks the DB password in logs.' }];
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 18 }, review: { id: 72, state: 'commented', body: 'A few notes below.', user: { login: 'stranger', id: 999, type: 'User' } } });
+    v = await view(g); assert.match(v.engine.conversation.at(-1).text, /A few notes below\.\n\nOn the code:\n- src\/db\.ts:12 — This leaks the DB password in logs\./);
+    const n72 = v.engine.conversation.length;
+    await hook('pull_request_review_comment', { action: 'created', pull_request: { number: 18 }, comment: { body: 'This leaks the DB password in logs.', path: 'src/db.ts', line: 12, pull_request_review_id: 72, user: { login: 'stranger', id: 999, type: 'User' } } });
+    assert.strictEqual((await view(g)).engine.conversation.length, n72, 'not added twice');
+    // A change request brings its line comments with it.
+    h.idp.reviewComments[71] = [{ path: 'server/app.py', line: 12, body: 'Use 503 here.' }];
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 18 }, review: { id: 71, state: 'changes_requested', body: 'See inline.', user: { login: 'rev', id: 555, type: 'User' } } });
+    v = await settled(h, w, g);
+    assert.ok(v.engine.conversation.some((m: any) => /See inline\.\n\nOn the code:\n- server\/app\.py:12 — Use 503 here\./.test(m.text)), 'line comments included');
+    // Whose pull request? One that Sliploop did not open is never acted on, and an index entry of another item is never re-pointed.
+    const x = await atPrGate(19);
+    h.idp.pulls['acme/app#19'].author = { login: 'mallory', type: 'User' };
+    await call(h.base, 'POST', `${T}/work-items/${x}/close`, { token: w.token, body: {} });   // would close the PR if it trusted it
+    await sleep(300);
+    assert.strictEqual(h.idp.pulls['acme/app#19'].state, 'open', 'not opened by Sliploop: left alone');
+    await call(h.base, 'POST', `${T}/work-items/${x}/reopen`, { token: w.token, body: {} });
+    await h.store.docPut('_platform', 'pr_index', 'acme/app#18', { tid: w.tid, wid: g });
+    await docMutate<any>(h.store, w.tid, 'engine', x, (cur) => ({ ...cur, deploy: { ...cur.deploy, prUrl: 'https://github.com/acme/app/pull/18' }, dev: { ...cur.dev, branch: h.idp.pulls['acme/app#18'].headRef } }));
+    await call(h.base, 'POST', `${T}/work-items/${x}/message`, { token: w.token, body: { text: 'Carry on.' } }); await settled(h, w, x);
+    // Two items now name #18: it is trusted to NEITHER (not "whoever claimed it first") — its events reach no one.
+    assert.strictEqual(await h.store.docGet('_platform', 'pr_index', 'acme/app#18'), null, 'a contested pull request is indexed to no one');
+    const ng = (await view(g)).engine.conversation.length, nx = (await view(x)).engine.conversation.length;
+    await hook('issue_comment', { action: 'created', issue: { number: 18, pull_request: {} }, comment: { body: 'Who gets this?', user: { login: 'stranger', id: 999, type: 'User' } } });
+    assert.deepStrictEqual([(await view(g)).engine.conversation.length, (await view(x)).engine.conversation.length], [ng, nx], 'neither');
+
+    // A member's "Approve" with no message but line comments: the comments are not lost.
+    const y = await atPrGate(20);
+    h.idp.reviewComments[73] = [{ path: 'server/app.py', line: 30, body: 'please also handle the timeout case' }];
+    await hook('pull_request_review', { action: 'submitted', pull_request: { number: 20 }, review: { id: 73, state: 'approved', body: '', user: { login: 'rev', id: 555, type: 'User' } } });
+    v = await settled(h, w, y);
+    assert.strictEqual(v.gate.kind, 'merge_confirmation');
+    assert.ok(v.engine.conversation.some((m: any) => /please also handle the timeout case/.test(m.text)), 'its line comments are kept');
+
+    // 6) While a step runs, what GitHub says waits — and is applied when it finishes.
+    const f = await atPrGate(12);
+    const { TenantContext } = await import('../tenancy/context'); const tc = new TenantContext(h.store, w.tid);
+    const busy = await tc.createRun({ workItemId: f, state: 'running', costTokens: 0, action: 'message' } as any);
+    await hook('issue_comment', { action: 'created', issue: { number: 12, pull_request: {} }, comment: { body: 'Late thought.', user: { login: 'stranger', id: 999, type: 'User' } } });
+    assert.strictEqual(((await h.store.docGet(w.tid, 'gh_pending', f)) as any).events.length, 1, 'held while the step runs');
+    await tc.updateRun(busy.id, { state: 'failed' });
+    await call(h.base, 'POST', `${T}/work-items/${f}/message`, { token: w.token, body: { text: 'Carry on.' } });
+    await until(async () => (await view(f)).engine.conversation.some((m: any) => m.text?.includes('Late thought.')), 8000, 'applied after the next step');
 });

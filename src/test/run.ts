@@ -535,3 +535,4 @@ it('agent loop: a reply cut off at the output limit runs nothing; empty replies 
     const wire = sanitizeConversation([{ role: 'user', content: 'a' }, { role: 'assistant', content: null }, { role: 'user', content: 'b' }] as any);
     assert.deepStrictEqual(wire.map((m: any) => m.role), ['user', 'user']);
 });
+

@@ -11,7 +11,7 @@ import { signToken, verifyToken } from './auth';
 import { setting } from '../config/secrets';
 
 export type SsoProvider = 'google' | 'github';
-export interface SsoProfile { provider: SsoProvider; email: string; name?: string; login?: string;
+export interface SsoProfile { provider: SsoProvider; email: string; name?: string; login?: string; githubId?: number;
     /** As the provider gave them (Google), or the best split of a single display name (GitHub). The person can correct both. */
     firstName?: string; lastName?: string; avatarUrl?: string }
 /** A provider's photo URL, only if it is a plain https address on that provider's image hosts. */
@@ -122,7 +122,7 @@ export async function githubProfile(userToken: string): Promise<SsoProfile> {
     if (!best?.email) throw new Error('Your GitHub account has no verified email address we can read — sign in with email instead');
     // GitHub has one free-text name (often empty): split it, and let the person correct it.
     const split = splitName(u.name);
-    return { provider: 'github', email: String(best.email).toLowerCase(), name: clean(u.name) || undefined, login: String(u.login), firstName: split.firstName || undefined, lastName: split.lastName || undefined, avatarUrl: photo(u.avatar_url, /(^|\.)githubusercontent\.com$/) };
+    return { provider: 'github', email: String(best.email).toLowerCase(), name: clean(u.name) || undefined, login: String(u.login), githubId: Number.isSafeInteger(u.id) ? Number(u.id) : undefined, firstName: split.firstName || undefined, lastName: split.lastName || undefined, avatarUrl: photo(u.avatar_url, /(^|\.)githubusercontent\.com$/) };
 }
 
 /** Which of the installation's repositories can THIS GitHub user write to? Seeing an installation is not the

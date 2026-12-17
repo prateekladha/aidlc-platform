@@ -391,6 +391,7 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
         else if (a.type === 'answer') done = await sup.answerClarify(itemId, a.answers, a.by);
         else if (a.type === 'message') { done = await sup.message(itemId, a.text, undefined, a.by); if (['pending', 'running', 'dispatched'].includes(String(done.status?.state))) done = await sup.advance(itemId); }
         else if (a.type === 'revise') done = await sup.reviseStage(itemId, a.stage as Stage, a.text, undefined, a.by);
+        else if (a.type === 'merged') done = await sup.markMerged(itemId, a.by, a.note, a.mergedBy, a.recordOnly);
         else done = await sup.deferRequirement(itemId, a.reqId, a.reason, a.by);
     };
     try {

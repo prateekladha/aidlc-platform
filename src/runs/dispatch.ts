@@ -60,6 +60,8 @@ export interface DispatchDeps {
     /** Tokens a run spent through the control plane's model proxy. */
     proxiedTokens?(runId: string): number | Promise<number>;   // billable (cached input at its rate)
     proxiedRawTokens?(runId: string): number | Promise<number>; // every token, for usage figures
+    /** A step opened a pull request (so GitHub events about it find the work item at once, not when the step ends). */
+    prOpened?(tenantId: string, workItemId: string, prUrl: string): Promise<void>;
     /** Prepaid wallet check for runs that use the platform's model key. */
     credits?: { balance(tenantId: string): Promise<number>; platformKey(): boolean };
     /** Which embeddings endpoint this workspace's index uses: the platform's, its own, or none (null). Absent = the platform's. */
@@ -156,7 +158,12 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
     // The work item's spend ceiling, over EVERY step it has run — failed and stopped ones too (the engine's own count
     // only sees stages that finished, so an item that keeps failing could otherwise spend without limit). Cached input at
     // its rate, as billed.
-    if (action.type !== 'start' && config.tokenBudgetPerRun) {
+    // Recording a merge (a fact) is never refused — but an item over its ceiling only RECORDS it: the stages after it are not run.
+    if (action.type === 'merged' && config.tokenBudgetPerRun) {
+        const t = await deps.store.docGet<{ cached: number; total: number }>(ctx.tenantId, TOKENS_DOC, workItemId);
+        if (t && billableTokens(t.total || 0, t.cached || 0) >= config.tokenBudgetPerRun) action = { ...action, recordOnly: true };
+    }
+    if (action.type !== 'start' && action.type !== 'merged' && config.tokenBudgetPerRun) {
         const t = await deps.store.docGet<{ cached: number; total: number }>(ctx.tenantId, TOKENS_DOC, workItemId);
         const used = t ? billableTokens(t.total || 0, t.cached || 0) : 0;
         if (used >= config.tokenBudgetPerRun) throw new Error(`this work item reached its spend ceiling (${used.toLocaleString('en')} of ${config.tokenBudgetPerRun.toLocaleString('en')} tokens, cached input at a tenth) — raise "Token budget per work item" in Settings → Models to continue it`);
@@ -204,6 +211,7 @@ async function dispatchStarted(deps: DispatchDeps, ctx: TenantContext, wi: any, 
         // The engine's checkpoints are STATE, not history: persist the latest document, don't log it.
         if (type === 'engine.checkpoint') { if (payload?.item) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, payload.item); return; }
         if (type === 'context.spine') { if (payload?.spine) { await deps.store.docPut(ctx.tenantId, CONTEXT_DOC, repo.id, payload.spine); void embedFor(deps, ctx.tenantId).then((cfg) => syncVectors(deps.store, ctx.tenantId, repo.id, payload.spine as any, cfg)).catch(() => undefined); } return; }
+        if (type === 'obs.pr.opened') { const u = String((payload as any)?.payload?.prUrl || (payload as any)?.prUrl || ''); if (u) void deps.prOpened?.(ctx.tenantId, workItemId, u).catch(() => undefined); }
         if (type === 'memory_used' && Array.isArray(payload?.ids) && payload?.stage) {
             const ids = (payload.ids as unknown[]).map(String).slice(0, 100);
             void noteUses(deps.store, ctx.tenantId, ids).catch(() => undefined);

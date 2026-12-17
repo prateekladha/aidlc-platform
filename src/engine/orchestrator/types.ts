@@ -252,7 +252,8 @@ export interface Attachment {
 // A free-form conversation turn (human ↔ agent) at a stage — "conversation at each stage". The human can
 // redirect/add context any time the item is paused; the message is injected into the stage and it re-plans.
 export interface ConvMsg {
-    role: 'user' | 'agent';
+    /** 'external': said on GitHub by someone who is not a member — shown to people, never given to the agent as an instruction. */
+    role: 'user' | 'agent' | 'external';
     stage?: Stage;
     text: string;
     attachments?: Attachment[];

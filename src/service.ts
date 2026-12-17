@@ -54,7 +54,7 @@ export async function login(store: DataStore, input: { email: string; password: 
 // is kept identical on all their rows; "sign out everywhere" and a password change reach every workspace.
 export const ACCOUNT_PREFS_DOC = 'account_prefs';
 const PLATFORM_TID = '_platform';
-type IdentityPatch = Partial<Pick<User, 'passwordHash' | 'name' | 'avatarUrl' | 'emailVerified' | 'authProvider'>>;
+type IdentityPatch = Partial<Pick<User, 'passwordHash' | 'name' | 'avatarUrl' | 'emailVerified' | 'authProvider' | 'githubId' | 'githubLogin'>>;
 /** Write what belongs to the person onto every one of their workspace rows. `signOutAll` ends every session everywhere. */
 export async function syncIdentity(store: DataStore, email: string, patch: IdentityPatch, o: { signOutAll?: boolean } = {}): Promise<User[]> {
     const out: User[] = [];
@@ -79,7 +79,7 @@ export async function addMembership(store: DataStore, tenantId: string, email: s
     const here = rows.find((u) => u.tenantId === tenantId);
     const me = rows.find((u) => !u.disabled);   // never copy credentials or proof from a removed membership (it may hold an old password)
     const newest = [...rows].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
-    const identity: IdentityPatch = me ? { passwordHash: me.passwordHash, name: me.name, avatarUrl: me.avatarUrl, emailVerified: me.emailVerified, authProvider: me.authProvider }
+    const identity: IdentityPatch = me ? { passwordHash: me.passwordHash, name: me.name, avatarUrl: me.avatarUrl, emailVerified: me.emailVerified, authProvider: me.authProvider, ...(me.githubId ? { githubId: me.githubId, githubLogin: me.githubLogin } : {}) }
         : newest ? { name: newest.name, avatarUrl: newest.avatarUrl } : {};   // name and photo are not credentials
     if (here) {
         if (!here.disabled) throw new UserError('you are already a member of that workspace');
@@ -99,13 +99,16 @@ export async function createWorkspaceFor(store: DataStore, email: string, worksp
  *  time — create their workspace + owner (no password; they can only come back through the provider). */
 export async function ssoSignIn(
     store: DataStore,
-    profile: { email: string; name?: string; provider: 'google' | 'github' },
+    profile: { email: string; name?: string; provider: 'google' | 'github'; login?: string; githubId?: number },
     /** A pending invitation for this (verified) email: join that workspace instead of creating one. */
     invite?: { tenantId: string; role: User['role'] } | null,
 ): Promise<AuthResult & { created: boolean; firstProof?: boolean }> {
     const email = (profile.email || '').trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw new UserError('the identity provider did not return a valid email address');
     const rows = await store.listUsersByEmail(email);
+    // Signing in with GitHub proves which GitHub account is this person's: remember it on every workspace row.
+    const gh = profile.provider === 'github' && Number.isSafeInteger(profile.githubId) && profile.login ? { githubId: profile.githubId!, githubLogin: String(profile.login).slice(0, 39) } : null;
+    if (rows.length && gh && rows.some((u) => u.githubId !== gh.githubId || u.githubLogin !== gh.githubLogin)) await syncIdentity(store, email, gh);
     if (rows.length) {
         // The provider has just PROVED this person owns the email. If the account was created with a password and the
         // address was never proven, whoever registered it may not be them: drop that password and every session, everywhere.
@@ -127,14 +130,14 @@ export async function ssoSignIn(
     if (invite) {
         const tenant = await store.getTenant(invite.tenantId);
         if (!tenant) throw new UserError('that invitation is no longer valid');
-        const user = await new TenantContext(store, tenant.id).createUser({ email, role: invite.role, name: profile.name, authProvider: profile.provider, emailVerified: true });
+        const user = await new TenantContext(store, tenant.id).createUser({ email, role: invite.role, name: profile.name, authProvider: profile.provider, emailVerified: true, ...(gh || {}) });
         return { tenant, user, token: issueSession(user).token, created: true };
     }
     const who = (profile.name || email.split('@')[0]).trim().slice(0, 40) || 'My';
     const wsName = `${who}'s workspace`;
     const tenant = await store.createTenant({ slug: slugify(who), name: wsName, plan: 'free', modelBilling: 'byo_key' });
     const ctx = new TenantContext(store, tenant.id);
-    const user = await ctx.createUser({ email, role: 'owner', name: profile.name, authProvider: profile.provider, emailVerified: true });
+    const user = await ctx.createUser({ email, role: 'owner', name: profile.name, authProvider: profile.provider, emailVerified: true, ...(gh || {}) });
     return { tenant, user, token: issueSession(user).token, created: true };
 }
 

@@ -16,7 +16,9 @@ export type RunAction =
     | { type: 'answer'; answers: string[]; by: string }
     | { type: 'message'; text: string; by: string }
     | { type: 'revise'; stage: string; text: string; by: string }
-    | { type: 'defer'; reqId: string; reason: string; by: string };
+    | { type: 'defer'; reqId: string; reason: string; by: string }
+    /** The pull request was merged (on GitHub, or from Sliploop): record the approval + the merge and go on. */
+    | { type: 'merged'; by: string; note?: string; mergedBy?: string; /** over the spend ceiling: record the merge, run nothing after it */ recordOnly?: boolean };
 
 export interface JobAttachment { name: string; mimeType: string; dataBase64: string }
 

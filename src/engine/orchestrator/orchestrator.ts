@@ -297,6 +297,28 @@ export class Supervisor implements Orchestrator {
         }
     }
 
+    /** The pull request was merged — on GitHub or from Sliploop. At the PR-approval gate the merge is also the approval
+     *  (whoever merged it approved it); at the merge-confirmation gate it is the confirmation. Either way the item moves
+     *  on exactly as if the person had approved and confirmed here. Any other state: nothing to decide. */
+    async markMerged(workItemId: string, by: string, note = 'merged', mergedBy?: string, recordOnly = false): Promise<WorkItem> {
+        const wi = await this.must(workItemId);
+        const g = wi.gate;
+        if (!g || (g.kind !== 'pr_approval' && g.kind !== 'merge_confirmation') || wi.status.state !== 'awaiting_gate') return wi;
+        if (g.kind === 'pr_approval') await this.deps.store.update(workItemId, { ...this.recordApproval(g.stage, wi, by), gate: this.makeMergeGate(wi, g.stage) });
+        if (recordOnly) {   // over its spend ceiling: the merge is recorded, and nothing after it runs
+            const cur = await this.must(workItemId);
+            await this.deps.store.update(workItemId, { deploy: { ...(cur.deploy || ({} as DeployRecord)), mergedBy: mergedBy || by, mergedAt: new Date().toISOString() }, gate: null, status: { stage: g.stage, state: 'passed' } });
+            const nx = await this.toNextStage(await this.must(workItemId), g.stage);
+            if (this.isDone(nx)) { await this.cleanup(nx); return nx; }   // nothing came after the merge anyway: finished normally
+            // Stages follow (e.g. GTM): stop there, failed with the reason — like advance() at the ceiling — not stuck unexplained.
+            const next = nx.status.stage;
+            this.emit({ type: 'error', stage: next, workItemId, error: `the pull request is merged; the work item reached its spend ceiling, so "${next}" did not run — raise "Token budget per work item" in Settings → Models and re-run it to continue` });
+            return this.deps.store.update(workItemId, { status: { stage: next, state: 'failed' } });
+        }
+        // The merge is recorded as WHO merged it (approved by `by`, merged by someone else on GitHub, when they differ).
+        return this.decideGate(workItemId, 'approve', note, mergedBy || by);
+    }
+
     async decideGate(workItemId: string, decision: GateDecision, note?: string, by?: string): Promise<WorkItem> {
         const wi = await this.must(workItemId);
         const gate = wi.gate;

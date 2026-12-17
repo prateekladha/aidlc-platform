@@ -2122,6 +2122,22 @@ export function createApp(opts: AppOptions): App {
                 if (!(await runStep(tid, wid, { type: 'merged', by: auth.user.email, note: 'merged from Sliploop' }))) await holdGithubPr(tid, wid, { kind: 'merged', login: auth.user.githubLogin || '', ghId: auth.user.githubId || 0, at: new Date().toISOString(), asUser: auth.user.email });
                 return send(res, 202, { ok: true, merged: true });
             }
+            // Update the pull request's branch from its base (GitHub's "Update branch") — by whoever decides the merge.
+            if (m === 'POST' && sub === 'work-items' && seg[4] && seg[5] === 'update-pr') {
+                const wid = seg[4], wi = await ctx.getWorkItem(wid);
+                if (!wi) return send(res, 404, { error: 'work item not found' });
+                const engine = await store.docGet<any>(tid, ENGINE_DOC, wid);
+                const kind = String(engine?.gate?.kind || '');
+                if (!(engine?.status?.state === 'awaiting_gate' && (kind === 'pr_approval' || kind === 'merge_confirmation'))) return send(res, 409, { error: 'the pull request can be updated while it waits for review or merge' });
+                if ((await store.docGet<WiMeta>(tid, META_DOC, wid))?.closed) return send(res, 409, { error: 'this work item is closed — reopen it to continue' });
+                if ((await ctx.listRuns()).some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'))) return send(res, 409, { error: 'a step is running for this work item — wait for it to finish' });
+                const rule = await gateRule(tid, { id: auth.user.id, role: claims.role }, 'merge_confirmation', await governanceOf(tid), { wid, repoId: wi.repoId });
+                if (!rule.allowed) return send(res, 403, { error: `updating it is for ${rule.who}` });
+                try { await prOnGithub(tid, wid, 'updateBranch'); }
+                catch (e: any) { const msg = String(e?.message || e); return send(res, 409, { error: /no new commits|up to date/i.test(msg) ? 'it is already up to date with its base' : `GitHub did not update it: ${msg.slice(0, 300)}` }); }
+                await audit(tid, auth.user, 'workitem.pr_updated', wid, { title: wi.title, text: `pull request #${prOf(engine.deploy?.prUrl)?.number} updated from its base` });
+                return send(res, 200, { ok: true, note: 'Updated from its base. Its checks run again — merge once they pass.' });
+            }
             // POST /work-items/:wid/{gate|answer|message|revise|defer} → a human acts on the pipeline. Each
             // starts ONE more step in a fresh sandbox, which runs until the next gate / question / end.
             if (m === 'POST' && sub === 'work-items' && seg[4] && ['gate', 'answer', 'message', 'revise', 'defer', 'ci-fix', 'ci-followup'].includes(seg[5] || '')) {
@@ -2521,8 +2537,10 @@ export function createApp(opts: AppOptions): App {
         // The commit that was approved — the reviewed one for a GitHub review, the pull request's head now for an approval here —
         // so a later merge from Sliploop merges exactly it (and refuses if more was pushed).
         if (decision === 'approve' && kind === 'pr_approval' && engine.deploy?.prUrl) {
-            const sha = o.sha || (await prOnGithub(tid, wid, 'head').catch(() => null))?.sha;
-            if (sha) await store.docPut(tid, PR_APPROVED_DOC, wid, { sha, prUrl: engine.deploy.prUrl, at: new Date().toISOString() });
+            const head = await prOnGithub(tid, wid, 'head').catch(() => null);
+            const sha = o.sha || head?.sha;
+            // …and the base it was approved against: where it may be merged, and what "only the base moved" is measured from.
+            if (sha && head?.baseRef) await store.docPut(tid, PR_APPROVED_DOC, wid, { sha, prUrl: engine.deploy.prUrl, baseRef: head.baseRef, baseSha: head.baseSha, at: new Date().toISOString() });
             else await store.docDelete(tid, PR_APPROVED_DOC, wid).catch(() => undefined);
         }
         const mergedThere = engine.deploy?.mergedOnGithub && engine.deploy.mergedOnGithub.prUrl === engine.deploy.prUrl ? engine.deploy.mergedOnGithub : null;   // a marker for an earlier pull request does not count
@@ -3519,8 +3537,8 @@ export function createApp(opts: AppOptions): App {
     /** Act on the work item's pull request on GitHub, as the App (or the workspace's own token). Throws with GitHub's reason.
      *  Only ever the item's OWN pull request: in its own repository, from its own work branch (the address is written by the
      *  step, so on its own it proves nothing). */
-    type PrResult = { ok: true; merged?: boolean; sha?: string; comments?: Array<{ path: string; line?: number; body: string }> };
-    async function prOnGithub(tid: string, wid: string, what: 'comment' | 'ready' | 'merge' | 'close' | 'reopen' | 'head' | 'reviewComments' | 'check', text?: string, prUrl?: string): Promise<PrResult | null> {
+    type PrResult = { ok: true; merged?: boolean; sha?: string; baseSha?: string; baseRef?: string; comments?: Array<{ path: string; line?: number; body: string }> };
+    async function prOnGithub(tid: string, wid: string, what: 'comment' | 'ready' | 'merge' | 'close' | 'reopen' | 'head' | 'reviewComments' | 'check' | 'updateBranch', text?: string, prUrl?: string): Promise<PrResult | null> {
         const engine = await store.docGet<any>(tid, ENGINE_DOC, wid), p = prOf(prUrl || engine?.deploy?.prUrl);
         if (!p) return null;
         const c = ctxFor(tid), wi = await c.getWorkItem(wid), repo = wi ? await c.getRepo(wi.repoId) : null;
@@ -3544,7 +3562,13 @@ export function createApp(opts: AppOptions): App {
         const branch = workBranch(engine);
         if (!branch || cur.head?.ref !== branch) throw new Error(`pull request #${p.number} is not from this work item's branch`);
         if (inst.kind === 'app') { const slug = ghApp()?.slug; if (!slug || String(cur.user?.type) !== 'Bot' || String(cur.user?.login || '').toLowerCase() !== `${slug.toLowerCase()}[bot]`) throw new Error(`pull request #${p.number} was not opened by Sliploop`); }
-        if (what === 'check' || what === 'head') return { ok: true, sha: cur.head?.sha };
+        if (what === 'check' || what === 'head') return { ok: true, sha: cur.head?.sha, baseSha: cur.base?.sha, baseRef: cur.base?.ref };
+        // Bring the branch up to date with its base (GitHub's "Update branch"): only the base's commits come in.
+        if (what === 'updateBranch') {
+            if (cur.merged || cur.state !== 'open') throw new Error('the pull request is not open');
+            await call('PUT', `${base}/pulls/${p.number}/update-branch`, { expected_head_sha: cur.head?.sha });
+            return { ok: true };
+        }
         if (what === 'reviewComments') {
             const list = await call('GET', `${base}/pulls/${p.number}/reviews/${Number(text)}/comments?per_page=100`);
             return { ok: true, comments: (Array.isArray(list) ? list : []).map((x: any) => ({ path: String(x.path || ''), line: Number(x.line || x.original_line) || undefined, body: String(x.body || '').slice(0, 1000) })) };
@@ -3556,12 +3580,41 @@ export function createApp(opts: AppOptions): App {
         if (cur.merged) return { ok: true, merged: true };
         // Exactly the commit that was approved — recorded when it was approved, for THIS pull request. No record (approved
         // automatically, or before this was kept) → not merged from here: GitHub, with its own review rules, is the place.
-        const approved = await store.docGet<{ sha: string; prUrl?: string }>(tid, PR_APPROVED_DOC, wid);
+        const approved = await store.docGet<{ sha: string; prUrl?: string; baseRef?: string; baseSha?: string }>(tid, PR_APPROVED_DOC, wid);
         if (!approved?.sha || (approved.prUrl && approved.prUrl !== engine.deploy.prUrl)) throw new Error('Sliploop does not know which commit was approved — review and merge it on GitHub');
-        if (cur.head?.sha !== approved.sha) throw new Error('new commits were pushed after it was approved — review them, then merge on GitHub');
+        // Merged only into the branch it was approved for: a pull request retargeted to another base needs a new review.
+        if (approved.baseRef && cur.base?.ref !== approved.baseRef) throw new Error(`the pull request now targets ${cur.base?.ref}, not ${approved.baseRef} as approved — review it again`);
+        let mergeSha = approved.sha;
+        if (cur.head?.sha !== approved.sha) {
+            // Moved since it was approved. Accepted only when what came in is provably just the BASE's work (an "Update
+            // branch") — by exact file identity, no patch or position heuristics:
+            //   1. the base's changes since the pull request branched off do not touch any of the pull request's own files, and
+            //   2. everything that entered the branch since the approval is a file the base changed, with exactly the base's
+            //      version of it (same blob — content and type).
+            // Then the pull request's own files are byte-for-byte what was approved. If the base and the pull request changed
+            // the same file, a person reviews it: that is exactly when a merge can change meaning.
+            if (!approved.baseSha) throw new Error('new commits were pushed after it was approved — review them, then merge on GitHub');
+            const cmp = async (from: string, to: string) => await call('GET', `${base}/compare/${encodeURIComponent(from)}...${encodeURIComponent(to)}`);
+            const filesOf = (c: any) => (Array.isArray(c?.files) && c.files.length < 300 ? c.files as any[] : null);
+            const [cBase, cOwn, cEntered] = await Promise.all([cmp(approved.sha, cur.base.sha), cmp(cur.base.sha, approved.sha), cmp(approved.sha, cur.head.sha)]);
+            // The approved commit must still be in the branch's history (a force-push could keep only part of the approved
+            // commits — e.g. drop the one that added a check — and the rest would look like "only the base came in").
+            if (cEntered?.merge_base_commit?.sha !== approved.sha) throw new Error('the branch was rewritten after it was approved — review it again, then merge on GitHub');
+            const [baseSince, own, entered] = [filesOf(cBase), filesOf(cOwn), filesOf(cEntered)];
+            if (!baseSince || !own || !entered) throw new Error('too large to check automatically — review it, then merge on GitHub');
+            const names = (f: any) => [f.filename, f.previous_filename].filter(Boolean) as string[];
+            const baseBlob = new Map(baseSince.map((f: any) => [f.filename, `${f.status}:${f.sha || ''}`]));
+            const baseNames = new Set(baseSince.flatMap(names));
+            const overlap = own.flatMap(names).some((n) => baseNames.has(n));
+            const onlyBase = entered.every((f: any) => baseBlob.has(f.filename) && baseBlob.get(f.filename) === `${f.status}:${f.sha || ''}` && names(f).every((n) => baseNames.has(n)));
+            if (overlap) throw new Error('the base changed some of the same files since it was approved — review the updated pull request, then merge on GitHub');
+            if (!onlyBase) throw new Error('new commits were pushed after it was approved — review them, then merge on GitHub');
+            mergeSha = cur.head.sha;   // only the base moved: the approved changes, on top of the current base
+        }
         const r = await call('GET', `/repos/${repo.fullName}`).catch(() => ({}));
         const method = r.allow_squash_merge !== false ? 'squash' : r.allow_merge_commit !== false ? 'merge' : 'rebase';
-        const m = await call('PUT', `${base}/pulls/${p.number}/merge`, { merge_method: method, sha: approved.sha });
+        const m = await call('PUT', `${base}/pulls/${p.number}/merge`, { merge_method: method, sha: mergeSha });
+        if (m.merged && mergeSha !== approved.sha) await store.docPut(tid, PR_APPROVED_DOC, wid, { ...approved, sha: mergeSha, baseSha: cur.base.sha, updatedFrom: approved.sha, at: new Date().toISOString() });   // only once merged
         return { ok: true, merged: !!m.merged };
     }
     /** Held GitHub events of every item in this workspace that is idle now — when the workspace has room. */

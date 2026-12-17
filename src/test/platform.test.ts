@@ -3254,6 +3254,7 @@ it('pull requests: merges, closes, reviews and comments on GitHub keep the work 
     assert.strictEqual((await view(c)).gate.kind, 'merge_confirmation', 'nothing changed');
     delete h.idp.pulls['acme/app#9'].mergeBlocked;
     await h.store.docPut(w.tid, 'pr_approved', c, { sha: 'older-commit' });   // something was pushed after the approval
+
     assert.match((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).json.error, /new commits were pushed after it was approved/);
     await h.store.docPut(w.tid, 'pr_approved', c, { sha: 'h3ad' });
     assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).status, 202);
@@ -3340,6 +3341,51 @@ it('pull requests: merges, closes, reviews and comments on GitHub keep the work 
     v = await settled(h, w, y);
     assert.strictEqual(v.gate.kind, 'merge_confirmation');
     assert.ok(v.engine.conversation.some((m: any) => /please also handle the timeout case/.test(m.text)), 'its line comments are kept');
+
+    // Update branch from Sliploop, then merge. Accepted only when, by exact file identity, everything that came in since the
+    // approval is main's own version of files main changed, and main did not touch the pull request's own files.
+    const ownFiles = [{ filename: 'server/app.py', status: 'modified', patch: '@@ -10,2 +10,3 @@\n-x\n+y\n+z', sha: 'blob-app' }];
+    const docs = (sha = 'blob-docs') => [{ filename: 'docs/readme.md', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b', sha }];
+    const k = await atPrGate(21);
+    await act(h, revW, k, 'gate', { decision: 'approve' });
+    assert.strictEqual(((await h.store.docGet(w.tid, 'pr_approved', k)) as any).baseRef, 'main', 'the base it was approved for is recorded');
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${k}/update-pr`, { token: revW.token, body: {} })).status, 200);
+    assert.strictEqual(h.idp.pulls['acme/app#21'].headSha, 'h3ad-upd', 'updated on GitHub');
+    h.idp.pulls['acme/app#21'].baseSha = 'base-new';                       // main moved, in docs only
+    h.idp.compareFiles['h3ad...base-new'] = docs();                          // what main changed since the PR branched off
+    h.idp.compareFiles['base-new...h3ad'] = ownFiles;                             // the PR's own changes
+    h.idp.compareFiles['h3ad...h3ad-upd'] = docs();                          // what entered the branch: main's docs, exactly
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${k}/merge-pr`, { token: revW.token, body: {} })).status, 202);
+    v = await settled(h, w, k);
+    assert.strictEqual(h.idp.pulls['acme/app#21'].mergedSha, 'h3ad-upd', 'the updated commit was merged'); assert.strictEqual(v.gate, null);
+    const k3 = await atPrGate(23);
+    await act(h, revW, k3, 'gate', { decision: 'approve' });
+    const tryMerge = async () => (await call(h.base, 'POST', `${T}/work-items/${k3}/merge-pr`, { token: revW.token, body: {} })).json.error;
+    Object.assign(h.idp.pulls['acme/app#23'], { headSha: 'upd23', baseSha: 'base-x' });
+    // Main changed the PR's own file → a person reviews it.
+    h.idp.compareFiles['h3ad...base-x'] = ownFiles; h.idp.compareFiles['base-x...h3ad'] = ownFiles; h.idp.compareFiles['h3ad...upd23'] = ownFiles;
+    assert.match(await tryMerge(), /the base changed some of the same files/);
+    // Main changed docs only, but a PR file also changed since the approval (content or mode) → refused.
+    h.idp.compareFiles['h3ad...base-x'] = docs(); h.idp.compareFiles['h3ad...upd23'] = [...docs(), { ...ownFiles[0], status: 'changed', sha: 'blob-app' }];
+    assert.match(await tryMerge(), /new commits were pushed after it was approved/);
+    // A "main" file whose content is not main's (e.g. a swapped lockfile) → refused.
+    h.idp.compareFiles['h3ad...upd23'] = docs('blob-evil');
+    assert.match(await tryMerge(), /new commits were pushed after it was approved/);
+    // Force-pushed: only part of the approved commits kept (+ main) — the approved commit is no longer in its history → refused.
+    Object.assign(h.idp.pulls['acme/app#23'], { headSha: 'forced' });
+    h.idp.compareFiles['h3ad...forced'] = docs(); (h.idp as any).mergeBase = { 'h3ad...forced': 'a1-only' };
+    assert.match(await tryMerge(), /the branch was rewritten after it was approved/);
+    // Retargeted to another branch → refused, whatever the content.
+    Object.assign(h.idp.pulls['acme/app#23'], { headSha: 'h3ad', baseRef: 'release' });
+    assert.match(await tryMerge(), /now targets release, not main as approved/);
+    assert.ok(!h.idp.pulls['acme/app#23'].merged);
+    const k2 = await atPrGate(22);
+    await act(h, revW, k2, 'gate', { decision: 'approve' });
+    h.idp.pulls['acme/app#22'].headSha = 'sneaky';
+    h.idp.compareFiles['h3ad...sneaky'] = [{ ...ownFiles[0], patch: ownFiles[0].patch + '\n+os.system(cmd)', sha: 'blob-app-2' }];
+    const refused = await call(h.base, 'POST', `${T}/work-items/${k2}/merge-pr`, { token: revW.token, body: {} });
+    assert.strictEqual(refused.status, 409); assert.match(refused.json.error, /new commits were pushed after it was approved/);
+    assert.ok(!h.idp.pulls['acme/app#22'].merged, 'not merged');
 
     // 6) While a step runs, what GitHub says waits — and is applied when it finishes.
     const f = await atPrGate(12);

@@ -13,7 +13,9 @@ export interface FakeIdp {
     app: { installations: Record<number, { account: string; repos: Array<{ full_name: string; default_branch: string }> }> };
     tokenRequests: Array<{ installationId: number; body: any }>;
     /** Pull requests ('owner/name#n'), and every call made to them (comments, merges, state changes). */
-    pulls: Record<string, { draft: boolean; merged: boolean; state: 'open' | 'closed'; node_id: string; mergeBlocked?: string; headRef?: string; author?: { login: string; type: string } }>;
+    pulls: Record<string, { draft: boolean; merged: boolean; state: 'open' | 'closed'; node_id: string; mergeBlocked?: string; headRef?: string; author?: { login: string; type: string }; headSha?: string; mergedSha?: string; baseSha?: string; baseRef?: string }>;
+    /** compare/<base>...<sha> → the files GitHub reports for that commit, keyed by sha */
+    compareFiles: Record<string, any[]>;
     prCalls: Array<{ method: string; path: string; body: any }>;
     reviewComments: Record<number, Array<{ path: string; line: number; body: string }>>;
     createdRepos: any[]; denyRepoCreate: boolean;
@@ -28,7 +30,7 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         google: { email: 'ada@example.test', verified: true },
         github: { login: 'ada', emails: [{ email: 'ada@example.test', primary: true, verified: true }], installations: [4242] },
         app: { installations: { 4242: { account: 'acme', repos: [{ full_name: 'acme/app', default_branch: 'trunk' }, { full_name: 'acme/site', default_branch: 'main' }] } } },
-        tokenRequests: [], createdRepos: [], denyRepoCreate: false, pulls: {}, prCalls: [], reviewComments: {},
+        tokenRequests: [], createdRepos: [], denyRepoCreate: false, pulls: {}, prCalls: [], reviewComments: {}, compareFiles: {},
     };
     const json = (res: http.ServerResponse, code: number, o: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     const srv = http.createServer(async (req, res) => {
@@ -66,6 +68,10 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         const inst = /^\/app\/installations\/(\d+)$/.exec(p);
         if (inst) { const i = st.app.installations[Number(inst[1])]; return i ? json(res, 200, { id: Number(inst[1]), account: { login: i.account } }) : json(res, 404, {}); }
         // Pull requests: read, mark ready (GraphQL), merge, close/reopen, comment.
+        const cmp = /^\/repos\/[^/]+\/[^/]+\/compare\/([^.]+)\.\.\.(.+)$/.exec(p);
+        if (cmp) { const a = decodeURIComponent(cmp[1]), b = decodeURIComponent(cmp[2]); return json(res, 200, { files: st.compareFiles[`${a}...${b}`] || st.compareFiles[b] || [], merge_base_commit: { sha: (st as any).mergeBase?.[`${a}...${b}`] || a } }); }
+        const upd = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/update-branch$/.exec(p);
+        if (upd && req.method === 'PUT') { const cur = st.pulls[`${upd[1]}#${upd[2]}`]; if (!cur) return json(res, 404, {}); cur.headSha = `${cur.headSha || 'h3ad'}-upd`; st.prCalls.push({ method: 'PUT', path: p, body: JSON.parse(raw || '{}') }); return json(res, 202, { message: 'Updating pull request branch.' }); }
         const rc = /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews\/(\d+)\/comments$/.exec(p);
         if (rc) return json(res, 200, st.reviewComments[Number(rc[1])] || []);
         const prm = /^\/repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)(\/merge|\/comments)?$/.exec(p);
@@ -78,10 +84,10 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
             if (prm![4] === '/merge') {
                 if (cur.draft) return json(res, 405, { message: 'Pull Request is still a draft' });
                 if (cur.mergeBlocked) return json(res, 405, { message: cur.mergeBlocked });
-                cur.merged = true; cur.state = 'closed'; return json(res, 200, { merged: true, sha: 'm3rg3' });
+                cur.merged = true; cur.state = 'closed'; cur.mergedSha = body.sha; return json(res, 200, { merged: true, sha: 'm3rg3' });
             }
             if (req.method === 'PATCH') { if (body.state) cur.state = body.state; return json(res, 200, { state: cur.state }); }
-            return json(res, 200, { number: Number(prm![3]), draft: cur.draft, merged: cur.merged, state: cur.state, node_id: cur.node_id, head: { sha: 'h3ad', ref: cur.headRef }, user: cur.author });
+            return json(res, 200, { number: Number(prm![3]), draft: cur.draft, merged: cur.merged, state: cur.state, node_id: cur.node_id, head: { sha: cur.headSha || 'h3ad', ref: cur.headRef }, base: { sha: cur.baseSha || 'base-now', ref: cur.baseRef || 'main' }, user: cur.author });
         }
         const tok = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(p);
         if (tok) { st.tokenRequests.push({ installationId: Number(tok[1]), body: JSON.parse(raw || '{}') }); return json(res, 201, { token: `ghs_installation_${tok[1]}_SECRET`, expires_at: new Date(Date.now() + 3600e3).toISOString() }); }

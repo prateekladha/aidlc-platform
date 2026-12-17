@@ -2420,7 +2420,7 @@ export function createApp(opts: AppOptions): App {
                         'Never skip, disable or loosen a test to make it pass. If a test itself is wrong rather than the code, say why before changing it.',
                         'Say in your output which tests you ran and their result.'].join(' ');
                     const failing = ci.failing.map((f) => f.name).join(', ');
-                    const nw = await openWork(tid, auth.user, { repo, title: `Fix tests already failing on ${repo.defaultBranch} (${failing})`.slice(0, 120), rawRequest: raw, guidance, source: 'ci',
+                    const nw = await openWork(tid, auth.user, { repo, title: `Fix tests already failing on ${repo.defaultBranch} (${failing})`.slice(0, 120), rawRequest: raw, guidance, cheap: false, source: 'ci',
                         signal: { kind: 'ci_failure', title: `${failing} failing on ${repo.fullName}`, detail: `Found on pull request for "${wi!.title}"`, source: 'GitHub Actions', link: ci.failing[0]?.url || prUrl },
                         detail: { from: wid } });
                     await docMutate<WiMeta>(store, tid, META_DOC, wid, (now) => ({ ...(now || meta), ciFollowup: nw.id }));
@@ -2616,7 +2616,8 @@ export function createApp(opts: AppOptions): App {
         const wi = await ctxFor(tid).createWorkItem({ repoId: o.repo.id, title: (o.title || o.rawRequest.split('\n')[0]).slice(0, 120), rawRequest: o.rawRequest, createdBy: actor.id });
         const meta: WiMeta = { source: o.source, signal: o.signal || null, product: o.product || null, attachments: await attachRefs(tid, o.attachmentIds), workflow: o.workflow, startBranch: o.startBranch, guidance: o.guidance, submittedBy: o.submittedBy };
         // Run when cheap: asked for this item, or automatic work in a workspace that wants that (nobody is waiting on it).
-        if (o.cheap || (['ci', 'signal', 'schedule'].includes(o.source) && (await governanceOf(tid)).cheapAuto)) meta.cheap = true;
+        // (explicit `cheap: false`: a person asked for it now, even if it is labelled automatic work)
+        if (o.cheap ?? (['ci', 'signal', 'schedule'].includes(o.source) && (await governanceOf(tid)).cheapAuto)) meta.cheap = true;
         await store.docPut(tid, META_DOC, wi.id, meta);
         await audit(tid, actor as User, 'workitem.submitted', wi.id, { title: wi.title, source: o.source, ...(o.detail || {}), ...(meta.cheap ? { mode: 'when cheap' } : {}) });
         await runStep(tid, wi.id);

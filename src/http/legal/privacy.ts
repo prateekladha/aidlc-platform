@@ -20,17 +20,18 @@ export const PRIVACY_HTML = `
 <h2>Who processes it for us</h2>
 <ul>
 <li><b>Hosting:</b> Oracle Cloud (Mumbai region) runs Sliploop and stores its database.</li>
-<li><b>AI models:</b> to do the work, the agents send your work item, the relevant code and context to the model provider your workspace uses — by default DeepSeek, through Sliploop's own key; or the provider of a key you add yourself, under your agreement with them. Large repository indexes send file paths and summaries (never file contents) to an embeddings provider (Mistral).</li>
+<li><b>AI models:</b> to do the work, the agents send your work item, the relevant code and context to the model provider your workspace uses — by default DeepSeek, through Sliploop's own key; or the provider of a key you add yourself, under your agreement with them.</li>
+<li><b>Embeddings (search by meaning):</b> unless your workspace turns it off or uses its own provider, Sliploop's embeddings provider (Mistral) receives: for the repository index, each file's path, summary and symbol names (not the file's contents); the text of memories and knowledge files; and each step's request text (title, request and your messages), so the most relevant code, memories and knowledge can be found.</li>
 <li><b>GitHub:</b> to read your repositories, open pull requests, and keep reviews, comments and merges in sync.</li>
 <li><b>Email:</b> invitation emails are sent through an email delivery provider (Resend or Brevo).</li>
 <li><b>Payments:</b> Razorpay processes payments; we never see or store card details.</li>
-<li><b>Notifications to us:</b> when someone signs up, joins a workspace or sends a contact request, the operator receives the name, email and workspace name (and the message, for a contact request) in a private Telegram chat.</li>
+<li><b>Notifications to us:</b> when someone signs up, joins a workspace or sends a contact request, the operator receives the name, email and workspace name (and the message, for a contact request) in a private Telegram chat; contact requests may also be posted to the operator's own Slack or Teams channel.</li>
 </ul>
 
 <h2>Analytics and advertising</h2>
-<p>On our <b>public pages</b> (home, docs, blog, contact, status) — never inside the signed-in app and never on the sign-in page — we may use:</p>
+<p>On our <b>public pages</b> (home, docs, blog, contact, status, this privacy page) — never inside the signed-in app, never on the sign-in page, and not on the home page while you are signed in — we may use:</p>
 <ul>
-<li><b>PostHog</b>, for product analytics: pages viewed and how visitors move through the site. It is served from our own domain; web addresses are recorded without their query strings (except campaign tags such as <code>utm_*</code>), and pages whose address carries a token load no analytics at all.</li>
+<li><b>PostHog</b>, for product analytics: pages viewed and how visitors move through the site. It is served through our own domain, which passes your IP address on to PostHog (used for approximate location); web addresses are recorded without their query strings (except campaign tags such as <code>utm_*</code>), and pages whose address carries a token load no analytics at all.</li>
 <li><b>The OpenAI Ads pixel</b>, to measure whether ads in ChatGPT led to a visit, a sign-up or a contact request. It sets first-party cookies (<code>__oppref</code>, the ad click; <code>__obref</code>, a random browser reference).</li>
 </ul>
 <p><b>When you sign up</b> (or send a contact request), Sliploop reports the conversion to OpenAI Ads from its server so the ad that brought you can be credited. That report contains a <b>SHA-256 hash of your email address</b> (and of your account id), your <b>IP address</b> and your <b>browser's user agent</b>, plus the ad-click and browser references above if they exist. Your email address itself is never sent. The sign-up is also recorded in PostHog under the anonymous id from your earlier visits to our public pages.</p>
@@ -38,7 +39,7 @@ export const PRIVACY_HTML = `
 
 <h2>Cookies</h2>
 <ul>
-<li><b>Needed to run Sliploop:</b> <code>aidlc_session</code> (keeps you signed in), and short-lived cookies used during sign-in (<code>aidlc_oauth</code>, <code>aidlc_next</code>).</li>
+<li><b>Needed to run Sliploop:</b> <code>aidlc_session</code> (keeps you signed in), and short-lived cookies used during sign-in and while connecting GitHub (<code>aidlc_oauth</code>, <code>aidlc_next</code>, <code>aidlc_gh_install</code>).</li>
 <li><b>Analytics (public pages only):</b> PostHog's <code>ph_…</code> cookie.</li>
 <li><b>Advertising measurement (public pages only):</b> <code>__oppref</code> and <code>__obref</code>, set by the OpenAI Ads pixel.</li>
 </ul>

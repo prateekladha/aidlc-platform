@@ -3576,3 +3576,10 @@ it('privacy policy: public, linked from every public page, and says what the sig
     assert.match((await call(h.base, 'GET', '/signin')).text, /href="\/privacy"/);
     assert.match((await call(h.base, 'GET', '/sitemap.xml')).text, /\/privacy<\/loc>/);
 });
+
+it('home FAQ: every question once (the page and its FAQ structured data)', async () => {
+    const h = await harness();
+    const t = (await call(h.base, 'GET', '/')).text;
+    const qs = [...t.matchAll(/<details class="kfq"[^>]*><summary>([\s\S]*?)<span/g)].map((m) => m[1].trim());
+    assert.ok(qs.length >= 10); assert.strictEqual(new Set(qs).size, qs.length, 'no duplicate questions');
+});

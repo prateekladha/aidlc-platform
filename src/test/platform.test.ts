@@ -3255,7 +3255,7 @@ it('pull requests: merges, closes, reviews and comments on GitHub keep the work 
     delete h.idp.pulls['acme/app#9'].mergeBlocked;
     await h.store.docPut(w.tid, 'pr_approved', c, { sha: 'older-commit' });   // something was pushed after the approval
 
-    assert.match((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).json.error, /new commits were pushed after it was approved/);
+    assert.match((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).json.error, /approval was given before Sliploop recorded which base/, 'an older approval with no recorded base: refused, with the real reason');
     await h.store.docPut(w.tid, 'pr_approved', c, { sha: 'h3ad' });
     assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${c}/merge-pr`, { token: revW.token, body: {} })).status, 202);
     v = await settled(h, w, c);

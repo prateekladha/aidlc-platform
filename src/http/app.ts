@@ -3593,7 +3593,7 @@ export function createApp(opts: AppOptions): App {
             //      version of it (same blob — content and type).
             // Then the pull request's own files are byte-for-byte what was approved. If the base and the pull request changed
             // the same file, a person reviews it: that is exactly when a merge can change meaning.
-            if (!approved.baseSha) throw new Error('new commits were pushed after it was approved — review them, then merge on GitHub');
+            if (!approved.baseSha) throw new Error('it changed since it was approved, and this approval was given before Sliploop recorded which base it was approved against — review it, then merge on GitHub (or approve it here again)');
             const cmp = async (from: string, to: string) => await call('GET', `${base}/compare/${encodeURIComponent(from)}...${encodeURIComponent(to)}`);
             const filesOf = (c: any) => (Array.isArray(c?.files) && c.files.length < 300 ? c.files as any[] : null);
             const [cBase, cOwn, cEntered] = await Promise.all([cmp(approved.sha, cur.base.sha), cmp(cur.base.sha, approved.sha), cmp(approved.sha, cur.head.sha)]);

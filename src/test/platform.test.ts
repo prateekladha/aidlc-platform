@@ -3180,19 +3180,28 @@ it('pull requests: merges, closes, reviews and comments on GitHub keep the work 
     const a = await atPrGate(7);
     const pr7 = { number: 7, html_url: 'https://github.com/acme/app/pull/7' };
     const before = await runsOf(a);
+    // An open screen hears about everything GitHub changes, at once (no reload): a browser watching the live stream.
+    const got: any[] = [];
+    const liveReq = http.get(`${h.base}${T}/live`, { headers: { Authorization: `Bearer ${w.token}` } }, (res) => { let buf = ''; res.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n\n')) >= 0) { const chunk = buf.slice(0, i); buf = buf.slice(i + 2); const mm = /^data: (.*)$/m.exec(chunk); if (mm && !/^event:/m.test(chunk)) got.push(JSON.parse(mm[1])); } }); });
+    liveReq.on('error', () => undefined);
+    await sleep(200);
     await hook('issue_comment', { action: 'created', issue: { ...pr7, pull_request: {} }, comment: { body: 'Nice — one nit on naming.', user: { login: 'stranger', id: 999, type: 'User' }, html_url: 'https://github.com/acme/app/pull/7#c1' } });
     await hook('issue_comment', { action: 'created', issue: { ...pr7, pull_request: {} }, comment: { body: 'bot noise', user: { login: 'sliploop[bot]', id: 1, type: 'Bot' } } });
     await hook('pull_request_review', { action: 'submitted', pull_request: pr7, review: { state: 'approved', body: '', user: { login: 'stranger', id: 999, type: 'User' } } });
+    await until(async () => got.some((c) => c.k === 'workitem' && c.id === a), 3000, 'a live notice for the GitHub comment (no reload needed)');
     let v = await view(a);
     assert.strictEqual(await runsOf(a), before, 'comments and a stranger\'s review start no step');
     const convo = v.engine.conversation.filter((c: any) => c.source === 'github');
     assert.deepStrictEqual(convo.map((c: any) => c.by), ['@stranger on GitHub', '@stranger on GitHub'], 'the comment and the noted approval — not the bot');
     assert.deepStrictEqual(convo.map((c: any) => c.role), ['external', 'external'], 'a non-member is never an instruction to the agent (anyone can comment on a public repository)');
-    assert.match(convo[1].text, /not counted here: they have not signed in to this workspace with GitHub/);
+    assert.match(convo[1].text, /not counted here: Sliploop cannot tell who they are\. If that is a member, they can link their GitHub account in Settings → Your account/);
     assert.strictEqual(v.gate.kind, 'pr_approval', 'still waiting');
     await hook('pull_request_review', { action: 'submitted', pull_request: pr7, review: { state: 'approved', body: 'LGTM', user: { login: 'rev', id: 555, type: 'User' } } });
+    const nBefore = got.length;
     v = await settled(h, w, a);
     assert.strictEqual(v.gate.kind, 'merge_confirmation', 'a member\'s approval on GitHub counts');
+    assert.ok(got.slice(nBefore).some((c) => c.k === 'workitem' && c.id === a), 'and the gate change reaches open screens live');
+    liveReq.destroy();
     assert.ok((await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.some((e: any) => e.action === 'workitem.gate' && e.target === a && e.actor === rev.email), 'as theirs');
     const merged = { action: 'closed', pull_request: { ...pr7, merged: true }, sender: { login: 'rev', id: 555, type: 'User' } };
     await hook('pull_request', merged, 'same-delivery'); v = await settled(h, w, a);
@@ -3341,4 +3350,34 @@ it('pull requests: merges, closes, reviews and comments on GitHub keep the work 
     await tc.updateRun(busy.id, { state: 'failed' });
     await call(h.base, 'POST', `${T}/work-items/${f}/message`, { token: w.token, body: { text: 'Carry on.' } });
     await until(async () => (await view(f)).engine.conversation.some((m: any) => m.text?.includes('Late thought.')), 8000, 'applied after the next step');
+});
+
+it('github link: a signed-in person links their GitHub account (their email need not match), and can unlink it', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Link');
+    const start = await call(h.base, 'GET', '/auth/github/link', { token: w.token });
+    assert.strictEqual(start.status, 302);
+    const to = new URL(start.headers.get('location')!);
+    assert.ok(to.href.startsWith(`http://127.0.0.1:${h.idp.port}/login/oauth/authorize`));
+    (h.idp.github as any).id = 4321; h.idp.github.login = 'someone-else';
+    h.idp.github.emails = [{ email: 'totally-different@example.test', primary: true, verified: true }];   // not the Sliploop email
+    const back = await call(h.base, 'GET', `/auth/github/callback?code=ok&state=${encodeURIComponent(to.searchParams.get('state')!)}`, { cookie: `aidlc_oauth=${start.cookies.aidlc_oauth}` });
+    assert.match(back.headers.get('location') || '', /\/app\/settings\?github_link=linked&login=someone-else/);
+    let me = (await call(h.base, 'GET', '/v1/auth/me', { token: w.token })).json.user;
+    assert.deepStrictEqual([me.githubId, me.githubLogin, me.email], [4321, 'someone-else', w.email], 'linked to THIS person; no new account');
+    // Another member cannot link the same GitHub account.
+    const other = await h.store.createUser({ tenantId: w.tid, email: `o${Date.now()}@ws.test`, role: 'member' });
+    const otherTok = signToken({ sub: other.id, tid: w.tid, role: 'member', ver: 0 });
+    const s2 = await call(h.base, 'GET', '/auth/github/link', { token: otherTok }); const to2 = new URL(s2.headers.get('location')!);
+    const back2 = await call(h.base, 'GET', `/auth/github/callback?code=ok&state=${encodeURIComponent(to2.searchParams.get('state')!)}`, { cookie: `aidlc_oauth=${s2.cookies.aidlc_oauth}` });
+    assert.match(decodeURIComponent(back2.headers.get('location') || ''), /already linked to another member/);
+    // A forged state (no nonce cookie from this browser) links nothing.
+    const s3 = await call(h.base, 'GET', '/auth/github/link', { token: otherTok }); const to3 = new URL(s3.headers.get('location')!);
+    const back3 = await call(h.base, 'GET', `/auth/github/callback?code=ok&state=${encodeURIComponent(to3.searchParams.get('state')!)}`, { cookie: 'aidlc_oauth=wrong' });
+    assert.ok(!/github_link=linked/.test(back3.headers.get('location') || ''));
+    assert.strictEqual(((await h.store.getUser(w.tid, other.id)) as any).githubId, undefined);
+    // Unlink.
+    assert.strictEqual((await call(h.base, 'DELETE', '/v1/me/github', { token: w.token })).status, 200);
+    me = (await call(h.base, 'GET', '/v1/auth/me', { token: w.token })).json.user;
+    assert.strictEqual(me.githubId, undefined);
+    delete (h.idp.github as any).id; h.idp.github.login = 'ada'; h.idp.github.emails = [{ email: 'ada@example.test', primary: true, verified: true }];
 });

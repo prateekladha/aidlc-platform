@@ -2106,6 +2106,8 @@ body.noscroll{overflow:hidden}
           <div class="kv"><span class="k">Signed up with</span><b id="s-method">—</b></div>
           <div class="kv"><span class="k">GitHub account</span><b id="s-ghlink">—</b></div>
           <div class="hint" id="s-ghhint" style="margin-top:4px"></div>
+          <div class="setrow" style="margin-top:6px"><a class="btn sm" id="s-ghlinkbtn" href="/auth/github/link">Link GitHub account</a><button class="btn sm" id="s-ghunlink" hidden>Unlink</button></div>
+          <div class="setmsg" id="s-ghmsg"></div>
           <h3 class="seth">Your name and role</h3>
           <div class="setrow"><input class="inp" id="s-first" maxlength="40" placeholder="First name" autocomplete="given-name"><input class="inp" id="s-last" maxlength="40" placeholder="Last name" autocomplete="family-name"></div>
           <div class="hint" id="s-namefrom" hidden></div>
@@ -2680,7 +2682,9 @@ function loadAccount(){
   var u=S.user||{};
   $('s-email').textContent=u.email||'—'; $('s-role').textContent=u.role||'—'; $('s-method').textContent=METHOD[u.authProvider]||METHOD.password;
   $('s-ghlink').textContent=u.githubLogin?'@'+u.githubLogin:'not linked';
-  $('s-ghhint').textContent=u.githubLogin?'Your approvals, change requests and merges on GitHub count as yours here.':'Sign out and sign in once with GitHub to link it — then your approvals and change requests on a pull request count as yours here.';
+  $('s-ghhint').textContent=u.githubLogin?'Your approvals, change requests and merges on GitHub count as yours here.':'Link it so your approvals, change requests and merges on Sliploop\'s pull requests count as yours here.';
+  $('s-ghlinkbtn').textContent=u.githubLogin?'Link a different account':'Link GitHub account'; $('s-ghunlink').hidden=!u.githubLogin;
+  (function(){ var q=new URLSearchParams(location.search); if(q.get('github_link')){ setMsg('s-ghmsg',q.get('github_link')==='linked'?'Linked @'+(q.get('login')||''):(q.get('message')||'Linking failed'),q.get('github_link')==='linked'); history.replaceState(null,'',location.pathname); } })();
   $('s-pwtitle').textContent=u.hasPassword?'Change password':'Set a password'; $('s-pwcurwrap').hidden=!u.hasPassword; $('s-pwsave').textContent=u.hasPassword?'Update':'Set password';
   $('s-sessabs').textContent=S.session?fmtDate(S.session.absoluteExpiresAt*1000):'—';
 }
@@ -2920,6 +2924,7 @@ async function loadAudit(more){
 }
 (function(){ var t=null; var re=function(){ clearTimeout(t); t=setTimeout(function(){ AU_NEXT=null; loadAudit(); },300); };
   $('au-q').addEventListener('input',re); ['au-action','au-from','au-to'].forEach(function(id){ $(id).addEventListener('change',re); }); $('au-more').onclick=function(){ loadAudit(true); }; })();
+$('s-ghunlink').onclick=function(){ saveAct($('s-ghunlink'),'s-ghmsg',async function(){ await api('/v1/me/github',null,'DELETE'); var me=await api('/v1/auth/me'); $('s-ghlink').textContent='not linked'; $('s-ghunlink').hidden=true; $('s-ghlinkbtn').textContent='Link GitHub account'; void me; },'Unlinked'); };
 $('s-wssave').onclick=function(){ saveAct($('s-wssave'),'s-wsmsg',async function(){
   var d=await api(T+S.tid+'/workspace',{name:$('s-wsname').value.trim()});
   S.tenant=d.tenant; S.ws=d.tenant.name; $('s-wsname').dataset.loaded=$('s-wsname').value=d.tenant.name; refreshCrumbs();

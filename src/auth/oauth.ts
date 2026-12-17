@@ -110,6 +110,14 @@ export async function githubUserToken(code: string, redirectUri?: string): Promi
 
 const ghHeaders = (token: string) => ({ Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'aidlc-platform' });
 
+/** Just WHO the GitHub account is (for linking it to a signed-in person — their email need not match). */
+export async function githubIdentity(userToken: string): Promise<{ login: string; id: number }> {
+    const h = githubOAuthConfig();
+    const u: any = await (await fetch(`${h.apiUrl}/user`, { headers: ghHeaders(userToken) })).json().catch(() => ({}));
+    if (!u?.login || !Number.isSafeInteger(u.id)) throw new Error('GitHub did not say which account this is — please try again');
+    return { login: String(u.login).slice(0, 39), id: Number(u.id) };
+}
+
 export async function githubProfile(userToken: string): Promise<SsoProfile> {
     const h = githubOAuthConfig();
     const u: any = await (await fetch(`${h.apiUrl}/user`, { headers: ghHeaders(userToken) })).json().catch(() => ({}));

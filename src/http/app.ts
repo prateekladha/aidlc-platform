@@ -40,7 +40,7 @@ import {
 import type { User } from '../types';
 import {
     enabledProviders, newState, checkState, googleAuthorizeUrl, googleExchange,
-    githubAuthorizeUrl, githubUserToken, githubProfile, githubUserHasInstallation, githubUserWritableRepos, githubUserCanCreateRepos, splitName, type SsoProvider,
+    githubAuthorizeUrl, githubUserToken, githubProfile, githubIdentity, githubUserHasInstallation, githubUserWritableRepos, githubUserCanCreateRepos, splitName, type SsoProvider,
 } from '../auth/oauth';
 import {
     githubAppFromEnv, installUrl, getInstallation, listInstallationRepos, mintInstallationToken,
@@ -627,6 +627,16 @@ export function createApp(opts: AppOptions): App {
             if (!tenant) return send(res, 401, { error: 'session no longer valid' });
             return send(res, 200, { tenant, user: publicUser(a.user), session: sessionInfo(a.claims) });
         }
+        // ── unlink the person's GitHub account (everywhere: it is the person's, not a workspace's) ──
+        if (m === 'DELETE' && p === '/v1/me/github') {
+            const a = await authenticate(req, res);
+            if (a === 'csrf') return send(res, 403, { error: 'missing request header' });
+            if (!a || a.user.id.startsWith('key:')) return send(res, 401, { error: 'not authenticated' });
+            const was = a.user.githubLogin;
+            for (const r of await syncIdentity(store, a.user.email, { githubId: undefined, githubLogin: undefined })) userCache.delete(r.id);
+            await audit(a.user.tenantId, a.user, 'account.github_unlinked', a.user.id, { name: was ? `@${was}` : '' });
+            return send(res, 200, { ok: true });
+        }
         // ── a person's workspaces: list, switch, create, leave; invitations waiting for them ─────────────────
         if (seg[0] === 'v1' && seg[1] === 'me' && (seg[2] === 'workspaces' || seg[2] === 'invites')) {
             const a = await authenticate(req, res);
@@ -716,6 +726,15 @@ export function createApp(opts: AppOptions): App {
         }
 
         // Single sign-on: /auth/<provider>/start → provider → /auth/<provider>/callback
+        // Link the signed-in person's GitHub account (no new sign-in; their email need not match GitHub's): their reviews,
+        // change requests and merges on Sliploop's pull requests then count as theirs.
+        if (m === 'GET' && p === '/auth/github/link') {
+            const a = await authenticate(req, res);
+            if (!a || a === 'csrf' || a.user.id.startsWith('key:')) return redirect(res, '/signin?next=%2Fapp%2Fsettings', []);
+            if (!enabledProviders().github) return redirect(res, '/app/settings?github_link=error&message=' + encodeURIComponent('GitHub is not set up on this deployment'), []);
+            const { state, nonce } = newState('link:github', { tid: a.user.tenantId, uid: a.user.id });
+            return redirect(res, githubAuthorizeUrl(`${publicBase(req)}/auth/github/callback`, state), [setCookie(req, 'aidlc_oauth', nonce, 600)]);
+        }
         if (m === 'GET' && seg[0] === 'auth' && (seg[1] === 'google' || seg[1] === 'github') && seg[2] === 'start') {
             const provider = seg[1] as SsoProvider;
             if (!enabledProviders()[provider]) return signinError(res, `${provider === 'google' ? 'Google' : 'GitHub'} sign-in is not enabled on this deployment`, []);
@@ -777,6 +796,26 @@ export function createApp(opts: AppOptions): App {
                     if (!mine) await connectInstallation(ctx, { installationId, accountLogin: inst.accountLogin, kind: 'app' });
                     return back('', true);
                 } catch (e: any) { return back(String(e?.message || 'could not complete the GitHub connection')); }
+            }
+
+            // ── linking a signed-in person's GitHub account ──
+            const link = checkState(u.searchParams.get('state') || undefined, ck.aidlc_oauth, 'link:github');
+            if (link) {
+                const back = (q: string) => redirect(res, `/app/settings?${q}`, clear);
+                if (u.searchParams.get('error') || !code) return back('github_link=error&message=' + encodeURIComponent('Linking was cancelled'));
+                try {
+                    const me = link.uid ? await store.getUser(link.tid, link.uid) : null;
+                    if (!me || me.disabled) return back('github_link=error&message=' + encodeURIComponent('Sign in again, then link'));
+                    const gh = await githubIdentity(await githubUserToken(code, `${publicBase(req)}/auth/github/callback`));
+                    // One GitHub account is one person: not linked to someone else in any workspace this person is in.
+                    for (const row of await store.listUsersByEmail(me.email)) {
+                        const taken = (await ctxFor(row.tenantId).listUsers()).find((x) => x.githubId === gh.id && x.email.toLowerCase() !== me.email.toLowerCase() && !x.disabled);
+                        if (taken) return back('github_link=error&message=' + encodeURIComponent(`@${gh.login} is already linked to another member`));
+                    }
+                    for (const r of await syncIdentity(store, me.email, { githubId: gh.id, githubLogin: gh.login })) userCache.delete(r.id);
+                    await audit(link.tid, me, 'account.github_linked', me.id, { name: `@${gh.login}` });
+                    return back(`github_link=linked&login=${encodeURIComponent(gh.login)}`);
+                } catch (e: any) { return back('github_link=error&message=' + encodeURIComponent(String(e?.message || 'Linking failed'))); }
             }
 
             // ── sign-in ──
@@ -3327,6 +3366,9 @@ export function createApp(opts: AppOptions): App {
     /** A member's words on GitHub direct the work like a message here; anyone else's (a public repository lets anyone
      *  comment) are kept for people to read — 'external' — and never handed to the agent as an instruction. */
     async function noteFromGithub(tid: string, wid: string, e: GhPrEvent, text: string, member: User | null): Promise<void> {
+        try { await ghNote(tid, wid, e, text, member); } finally { live.publish(tid, 'workitem', wid); }   // open screens show it at once
+    }
+    async function ghNote(tid: string, wid: string, e: GhPrEvent, text: string, member: User | null): Promise<void> {
         await docMutate<any>(store, tid, ENGINE_DOC, wid, (cur) => cur ? { ...cur, conversation: [...(cur.conversation || []), { role: member ? 'user' : 'external', stage: cur.status?.stage, text: text.slice(0, 8000), at: e.at, by: member ? member.email : `@${e.login} on GitHub`, source: 'github', url: e.url, ...(e.reviewId ? { reviewId: e.reviewId } : {}) }] } : undefined);
     }
     /** A review's line comments (GitHub sends them as separate events, in any order): fetched with the review and marked as
@@ -3444,7 +3486,7 @@ export function createApp(opts: AppOptions): App {
                 await noteFromGithub(tid, wid, e, `@${e.login}'s approval on GitHub was not counted here: ${String(r.body?.error || 'not allowed')}.`, null);
                 return;
             }
-            await noteFromGithub(tid, wid, e, `@${e.login} approved the pull request on GitHub${gate === 'pr_approval' ? ' — not counted here: they have not signed in to this workspace with GitHub, so Sliploop cannot tell who they are' : ''}.${quote}`, null);
+            await noteFromGithub(tid, wid, e, `@${e.login} approved the pull request on GitHub${gate === 'pr_approval' ? ' — not counted here: Sliploop cannot tell who they are. If that is a member, they can link their GitHub account in Settings → Your account and approve again on GitHub' : ''}.${quote}`, null);
             return;
         }
         if (e.kind === 'review' && e.state === 'changes_requested') {

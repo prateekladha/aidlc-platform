@@ -4,6 +4,9 @@
 //
 // createApp() builds the server without listening, so tests can drive the real routes on an ephemeral port.
 
+import { PRIVACY_HTML, PRIVACY_UPDATED } from './legal/privacy';
+import { isPeak, nextOffPeak, OFFPEAK_RATE, platformModelIsDeepseek } from '../billing/offpeak';
+import { POSTS } from './blog/posts';
 import { billableTokens, CACHED_TOKEN_RATE } from '../billing/meter';
 import { LiveHub, withLive, changeOfAudit } from './live';
 import { sendMail, invitationMail, mailConfigured } from '../notify/mail';
@@ -79,6 +82,30 @@ const PLATFORM_MODEL = (): string => process.env.AIDLC_PLATFORM_MODEL || process
 const PLATFORM_MODEL_BASE = (): string => (process.env.AIDLC_PLATFORM_MODEL_BASE_URL || process.env.AIDLC_OPENAI_COMPAT_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
 const RUN_OWNER_DOC = 'run_owner', PODS_DOC = 'pods', RUN_REC_DOC = 'run_rec', STOP_REQ_DOC = 'stop_req';
 /** pull request (owner/name#n) → its work item; events from GitHub waiting for a running step to finish. */
+const BRAND_ASSETS = new Set(['logo.svg', 'logo-green.svg', 'logo-mono.svg', 'favicon-32.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'og.png', 'og.jpg', 'wordmark.png']);
+/** llms.txt — a plain summary for AI answer engines (what Sliploop is, what it does, where the docs are). */
+const LLMS_TXT = (base: string): string => `# Sliploop
+
+> Sliploop turns one line of intent into shipped, tested, measured software: specialist AI agents take a request through triage, a PRD, design, code, tests and a pull request, and the analytics that decide what to build next. Every risky step is held at a human gate. Open source (AGPL-3.0); hosted at ${base}.
+
+## What it does
+- Pipeline: triage → PRD → UX (when needed) → build → test (real browser for web apps) → pull request → merge → analytics.
+- Human gates: PRD approval, design approval, requirements coverage, pull-request approval, merge confirmation. Self-approval blocked; several approvers can be required.
+- GitHub: changes arrive as pull requests from the Sliploop GitHub App; approve, request changes, comment, merge or close on GitHub or in Sliploop — both stay in step.
+- Models: Anthropic Claude and any OpenAI-compatible provider (DeepSeek, Qwen, GLM, OpenRouter, Groq…), on your own keys or prepaid credits; a model can be chosen per stage.
+- Security: each step runs in its own isolated Kubernetes pod with a short-lived token for one repository; secrets are encrypted and decrypted just in time; the platform's own model key never enters a run.
+- Cost: agent context is kept cache-friendly; input served from the provider's prompt cache is charged at a tenth.
+- Auto-fix: a failing CI run can open a gated fix; failing checks on a Sliploop pull request can be fixed in one click.
+
+## Pages
+- [Home](${base}/): overview, pricing, FAQ
+- [Docs](${base}/docs): quickstart, pipeline, gates, GitHub pull requests, models, plans and credits, security, API
+- [Contact](${base}/contact): request a walkthrough
+- [Status](${base}/status)
+
+## Blog
+${POSTS.map((x) => `- [${x.title}](${base}/blog/${x.slug}): ${x.description}`).join('\n')}
+`;
 const PR_INDEX_DOC = 'pr_index', GH_PENDING_DOC = 'gh_pending', PR_APPROVED_DOC = 'pr_approved';
 const POD = process.env.HOSTNAME || os.hostname();
 const ARTIFACT_IDX_DOC = 'artifact_idx', GH_ACCESS_DOC = 'gh_access', QUEUED_DOC = 'queued';
@@ -86,7 +113,7 @@ const ARTIFACTS_DOC = 'artifacts', CHATUSERS_DOC = 'chatusers', CHATLINKS_DOC = 
 const artifactCount = new Map<string, number>();
 const verifying = new Map<string, Promise<unknown>>();
 const proxyUse = new Map<string, { calls: number; open: number }>();
-const PAGES: Record<string, string> = { home: 'home.html', signin: 'signin.html', app: 'ui.html', docs: 'docs.html', contact: 'contact.html', status: 'status.html' };
+const PAGES: Record<string, string> = { home: 'home.html', signin: 'signin.html', app: 'ui.html', docs: 'docs.html', contact: 'contact.html', status: 'status.html', blog: 'blog.html' };
 
 function pickSandbox(hub: RunnerHub, callbackBaseUrl: () => string): { provider: SandboxProvider; kind: string } {
     const want = (process.env.AIDLC_SANDBOX || '').trim();
@@ -325,8 +352,12 @@ export function createApp(opts: AppOptions): App {
     const VIEW_TITLES: Record<string, string> = { onboard: 'Get started', tasks: 'Tasks', new: 'New work', console: 'Run console', settings: 'Settings', prd: 'PRD studio', autofix: 'Auto-fix', analytics: 'Analytics & Observability', product: 'New product' };
     const NAV_OF: Record<string, string> = { onboard: '', new: '' };
     const FORMS_JS = fs.readFileSync(path.join(htmlDir, 'forms.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
-    function serveHtml(res: http.ServerResponse, name: string, boot?: unknown) {
+    function serveHtml(res: http.ServerResponse, name: string, boot?: unknown, page?: { fill: Record<string, string>; path: string; ld?: unknown[] }) {
+        // Analytics only on public pages — never in the signed-in app (PRDs, code and settings stay out of third parties; sign-ups
+        // are reported from the server), never on sign-in (its address can carry an invitation token, a credential).
+        const analytics = name !== 'app' && name !== 'signin' && !(boot as { signedIn?: boolean } | undefined)?.signedIn;
         let html = fs.readFileSync(path.join(htmlDir, PAGES[name]), 'utf8');
+        if (page) for (const [k, v] of Object.entries(page.fill)) html = html.split(`{{${k}}}`).join(v);   // the blog template
         // Version watcher: when a new build is deployed, an open tab shows an "Update" toast (focus/interval poll).
         const watcher = `<script>(function(){var B=${JSON.stringify(UI_BUILD)};console.info('Sliploop UI build',B);var shown=false;`
             + `function toast(){if(shown)return;shown=true;`
@@ -363,7 +394,7 @@ export function createApp(opts: AppOptions): App {
         const wsName = name === 'app' ? String((boot as any)?.tenant?.name || '') : '';
         if (wsName) html = html.replace('<span class="bcws">workspace</span>', `<span class="bcws">${wsName.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))}</span>`);
         html = html
-            .replace('</head>', `${globalFix}${formsJs}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
+            .replace('</head>', () => `${headTags(name, html, page, analytics)}${globalFix}${formsJs}<meta name="aidlc-build" content="${UI_BUILD}"></head>`)
             .replace('</body>', `${watcher}</body>`);
         const nonce = crypto.randomBytes(16).toString('base64');
         html = html.replace(/<script(?=[\s>])/g, `<script nonce="${nonce}"`);
@@ -375,10 +406,165 @@ export function createApp(opts: AppOptions): App {
             'X-Frame-Options': 'SAMEORIGIN',
             // Scripts: only tags carrying this response's nonce (plus the payment provider's checkout, loaded on demand).
             // No inline event handlers, no plugins, no <base> rewriting.
-            'Content-Security-Policy': `frame-ancestors 'self'; script-src 'nonce-${nonce}' https://checkout.razorpay.com; object-src 'none'; base-uri 'none'`,
+            'Content-Security-Policy': `frame-ancestors 'self'; script-src 'nonce-${nonce}' https://checkout.razorpay.com${analytics ? analyticsScriptSrc(name) : ''}; object-src 'none'; base-uri 'none'`,
         }, html);
     }
+    /** Where analytics scripts may load from — only the ones that are switched on. */
+    function analyticsScriptSrc(_name: string): string {
+        const out: string[] = [];
+        if (setting('AIDLC_OPENAI_PIXEL_ID')) out.push('https://bzrcdn.openai.com');
+        return out.length ? ' ' + out.join(' ') : '';
+    }
+    const posthogHost = (): string => (setting('AIDLC_POSTHOG_HOST') || 'https://us.i.posthog.com').replace(/\/+$/, '');
+    /** PostHog's app (links in its toolbar), for the region its ingestion host is in. */
+    const posthogUi = (): string => (/\/\/eu\./.test(posthogHost()) ? 'https://eu.posthog.com' : 'https://us.posthog.com');
+    const posthogAssets = (): string => posthogHost().replace('://us.i.', '://us-assets.i.').replace('://eu.i.', '://eu-assets.i.');
+    /** Icons, share cards, structured data and (when configured) analytics for every page. Public pages are described for
+     *  search engines and AI answer engines; the app itself is not indexed. */
+    function headTags(name: string, html: string, page?: { path: string; ld?: unknown[] }, analytics = true): string {
+        const base = String(setting('AIDLC_PUBLIC_URL') || `https://${process.env.AIDLC_DOMAIN || 'sliploop.dev'}`).replace(/\/+$/, '');
+        const unent = (t: string) => t.replace(/&(amp|quot|lt|gt|#39);/g, (_m, e) => ({ amp: '&', quot: '"', lt: '<', gt: '>', '#39': "'" } as Record<string, string>)[e]);
+        const attr = (t: string) => unent(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        const title = (/<title>([^<]*)<\/title>/.exec(html)?.[1] || 'Sliploop').trim();
+        const desc = (/<meta name="description" content="([^"]*)"/.exec(html)?.[1] || 'One line of intent becomes a PRD, a design, built and tested code, a deploy, and the analytics that decide what to build next — a governed pipeline of specialist AI agents with human gates.');
+        const paths: Record<string, string> = { home: '/', docs: '/docs', contact: '/contact', status: '/status', signin: '/signin' };
+        if (page) paths[name] = page.path;
+        const pub = name in paths;
+        const t: string[] = [
+            '<link rel="icon" href="/favicon.svg" type="image/svg+xml">', '<link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">',
+            '<link rel="apple-touch-icon" href="/apple-touch-icon.png">', '<link rel="manifest" href="/site.webmanifest">', '<meta name="theme-color" content="#0b0f14">',
+        ];
+        if (!pub) t.push('<meta name="robots" content="noindex, nofollow">');
+        else {
+            const url = base + paths[name];
+            t.push(`<link rel="canonical" href="${url}">`, `<meta name="robots" content="${name === 'signin' ? 'noindex, follow' : 'index, follow, max-image-preview:large'}">`,
+                '<meta property="og:type" content="website">', '<meta property="og:site_name" content="Sliploop">', `<meta property="og:url" content="${url}">`,
+                `<meta property="og:title" content="${attr(title)}">`, `<meta property="og:description" content="${attr(desc)}">`,
+                `<meta property="og:image" content="${base}/assets/og.jpg">`, '<meta property="og:image:type" content="image/jpeg">', '<meta property="og:image:width" content="1200">', '<meta property="og:image:height" content="630">',
+                '<meta property="og:image:alt" content="Sliploop — one line of intent to shipped, tested, measured software">',
+                '<meta name="twitter:card" content="summary_large_image">', `<meta name="twitter:title" content="${attr(title)}">`, `<meta name="twitter:description" content="${attr(desc)}">`, `<meta name="twitter:image" content="${base}/assets/og.jpg">`);
+            if (name === 'home') {
+                // Structured data for search and AI answer engines; the FAQ is read from the page's own FAQ, so they never drift apart.
+                const faq = [...html.matchAll(/<details class="kfq"[^>]*><summary>([\s\S]*?)<span class="pl">[\s\S]*?<div class="ans">([\s\S]*?)<\/div><\/details>/g)]
+                    .map((m) => ({ '@type': 'Question', name: m[1].replace(/<[^>]+>/g, '').trim(), acceptedAnswer: { '@type': 'Answer', text: m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() } }));
+                const ld = [
+                    { '@context': 'https://schema.org', '@type': 'Organization', name: 'Sliploop', url: base, logo: `${base}/assets/icon-512.png`, sameAs: ['https://github.com/prateekladha/aidlc-platform'] },
+                    { '@context': 'https://schema.org', '@type': 'SoftwareApplication', name: 'Sliploop', applicationCategory: 'DeveloperApplication', operatingSystem: 'Web', url: base, image: `${base}/assets/og.jpg`, description: desc,
+                        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD', description: 'Free plan with a daily cap on new work items' }, license: 'https://www.gnu.org/licenses/agpl-3.0.html' },
+                    ...(faq.length ? [{ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faq }] : []),
+                ];
+                t.push(`<script type="application/ld+json">${inlineJson(ld)}</script>`);
+            }
+            if (page?.ld?.length) t.push(`<script type="application/ld+json">${inlineJson(page.ld)}</script>`);
+        }
+        // Analytics — loaded only when configured; conversions reported with slTrack(name, props).
+        // In the app (only the load that reports a sign-up) just the pixel — PostHog hears about the sign-up from the server.
+        const px = analytics ? setting('AIDLC_OPENAI_PIXEL_ID') : '', ph = analytics && name !== 'app' ? setting('AIDLC_POSTHOG_KEY') : '';
+        const lines: string[] = [];
+        if (px || ph) lines.push(`var SLSECRET=/[?&#](invite|link|token|code|state|next|key|secret|password)=/i,SLOK=!SLSECRET.test(location.href)&&!SLSECRET.test(document.referrer);function clean(u){try{var x=new URL(u);var k=new URLSearchParams();x.searchParams.forEach(function(v,n){if(/^utm_|^partner_id$/.test(n))k.set(n,v)});x.search=k.toString();x.hash='';return x.toString()}catch(e){return ''}}`);
+        if (px) lines.push(`if(SLOK){(function(w,d,s,u){if(w.oaiq)return;var q=function(){q.q.push(arguments)};q.q=[];w.oaiq=q;var js=d.createElement(s);js.async=true;js.src=u;var f=d.getElementsByTagName(s)[0];f.parentNode.insertBefore(js,f)})(window,document,"script","https://bzrcdn.openai.com/sdk/oaiq.min.js");oaiq("init",{pixelId:${JSON.stringify(px)}});}`);
+        // PostHog's own loader, through our first-party proxy (/relay): ad blockers do not drop it. Its bundle carries this
+        // page's nonce; nothing else it could fetch later does (external dependencies and site apps are off), so no
+        // remote PostHog setting can run script on our origin, and the script policy does not widen for it.
+        if (ph) lines.push(`if(SLOK){var N=(document.currentScript&&document.currentScript.nonce)||'';!function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.nonce=N,p.src=s.api_host+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+".people (stub)"},o="capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group getActiveMatchingSurveys getSurveys onSessionId".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);`
+            + `posthog.init(${JSON.stringify(ph)},{api_host:location.origin+'/relay',ui_host:${JSON.stringify(posthogUi())},person_profiles:'identified_only',capture_pageview:true,`
+            + `disable_external_dependency_loading:true,opt_in_site_apps:false,`
+            + `sanitize_properties:function(pr){function c(o){if(o&&typeof o==='object')for(var k in o){if(typeof o[k]==='string'&&/^https?:\\/\\//.test(o[k]))o[k]=clean(o[k])}}c(pr);c(pr.$set);c(pr.$set_once);return pr}})}`);
+        // slTrack(name, props, eventId): PostHog gets our names; the OpenAI pixel only its standard events, with the server's
+        // event id so OpenAI keeps one of the browser and server reports.
+        lines.push(`window.slTrack=function(n,p,id){try{var OA={lead:'lead_created',sign_up:'registration_completed'};if(window.oaiq&&OA[n])oaiq("measure",OA[n],{type:"customer_action"},id?{event_id:String(id)}:{});if(window.posthog)posthog.capture(n,p||{})}catch(e){}};`);
+        t.push(`<script>${lines.join('')}</script>`);
+        return t.join('');
+    }
 
+    // Only PostHog's own browser-SDK paths: its ingestion endpoints, this project's config, and its static bundles.
+    const RELAY_INGEST = /^\/(e|i\/v0\/e|batch|capture|s|decide|flags|engage|track)\/?$/;
+    async function relayPosthog(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+        // Every response is inert on our origin: never a document, never script-capable beyond what our own pages load.
+        const safe: Record<string, string> = { 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cross-Origin-Resource-Policy': 'same-origin', 'Cache-Control': 'no-store' };
+        const end = (code: number) => { if (!res.headersSent) res.writeHead(code, safe); res.end(); };
+        try {
+            const m = req.method || 'GET';
+            if (m === 'OPTIONS') return end(204);
+            if (m !== 'GET' && m !== 'POST') return end(405);
+            if (limited(req, 'relay', 1200, 60_000)) return end(429);
+            const rest = String(req.url || '').slice('/relay'.length), path0 = rest.split('?')[0];
+            const key = setting('AIDLC_POSTHOG_KEY');
+            const isStatic = m === 'GET' && /^\/static\/[A-Za-z0-9_.-]+\.js$/.test(path0) && !path0.includes('..');
+            const isConfig = m === 'GET' && (path0 === `/array/${key}/config` || path0 === `/array/${key}/config.js`);
+            if (!isStatic && !isConfig && !RELAY_INGEST.test(path0)) return end(404);
+            const base = isStatic ? posthogAssets() : posthogHost();
+            if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(base)) { console.error('[relay] AIDLC_POSTHOG_HOST must be an origin like https://us.i.posthog.com'); return end(503); }
+            const target = new URL(base + rest);
+            if (target.origin !== new URL(base).origin) return end(404);
+            const fwd: Record<string, string> = { 'X-Forwarded-For': clientIpOf(req) };
+            for (const h of ['content-type', 'content-encoding', 'user-agent', 'accept', 'accept-language']) { const v = req.headers[h]; if (typeof v === 'string') fwd[h] = v; }
+            const body = m === 'POST' ? await readRaw(req, 5 * 1024 * 1024) : undefined;
+            const r = await fetch(target, { method: m, headers: fwd, body, redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+            if (r.status >= 300 && r.status < 400) { await r.body?.cancel().catch(() => undefined); return end(502); }
+            // Only what the SDK needs back: script for the bundles, JSON (or nothing) for the rest.
+            const ct = (r.headers.get('content-type') || '').toLowerCase();
+            const ok = isStatic ? /^(application|text)\/javascript/.test(ct) : isConfig ? /^(application|text)\/javascript|^application\/json/.test(ct) : /^application\/json|^text\/plain/.test(ct) || !ct;
+            if (!ok) { await r.body?.cancel().catch(() => undefined); return end(r.ok ? 502 : r.status); }
+            const out = Buffer.from(await r.arrayBuffer());
+            const hdr: Record<string, string> = { ...safe, 'Content-Length': String(out.length), ...(ct ? { 'Content-Type': ct.startsWith('text/plain') ? 'application/json' : ct } : {}) };
+            if (isStatic) hdr['Cache-Control'] = r.headers.get('cache-control') || 'public, max-age=3600';
+            res.writeHead(r.status, hdr); res.end(out);
+        } catch (e: any) { end(/too large/i.test(String(e?.message)) ? 413 : 502); }
+    }
+    // ── Growth signals: the operator's Telegram, OpenAI Ads conversions, PostHog — all from the server, so the
+    //    signed-in app never loads a third-party script and ad blockers cannot drop a sign-up. ───────────────
+    const clientIpOf = (req: http.IncomingMessage): string => String(req.headers['x-forwarded-for'] || '').split(',').pop()!.trim() || req.socket.remoteAddress || '';
+    const tgLine = (v: unknown, n: number) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+    /** Tell the platform operator on Telegram (the leads chat: a bot made with @BotFather + the operator's chat id). */
+    function opsTelegram(text: string, what = 'notification'): void {
+        const tgToken = setting('AIDLC_LEADS_TELEGRAM_BOT_TOKEN'), tgChat = setting('AIDLC_LEADS_TELEGRAM_CHAT_ID');
+        if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(tgToken) || !/^-?\d{3,20}$/.test(tgChat)) return;
+        void fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000), redirect: 'error',
+            body: JSON.stringify({ chat_id: tgChat, text: text.slice(0, 3500), disable_web_page_preview: true }) })
+            .then((r) => { if (!r.ok) console.error(`[ops] Telegram refused the ${what}:`, r.status); }).catch((e) => console.error(`[ops] Telegram ${what} failed:`, e?.message || e));
+    }
+    /** OpenAI Ads Conversions API (developers.openai.com/ads/conversions-api). The same `id` as a browser pixel event
+     *  would carry, so OpenAI keeps one. The ad click (__oppref) and browser (__obref) references come from the pixel's
+     *  first-party cookies on our public pages. Off unless the pixel id and the conversions key are configured. */
+    function openaiConversion(req: http.IncomingMessage, ev: { id: string; type: 'registration_completed' | 'lead_created'; path: string; email?: string; externalId?: string }): void {
+        const pid = setting('AIDLC_OPENAI_PIXEL_ID'), key = setting('AIDLC_OPENAI_CONVERSIONS_API_KEY');
+        if (!pid || !key) return;
+        const ck = cookies(req), ip = clientIpOf(req), ua = String(req.headers['user-agent'] || '').slice(0, 512);
+        const h = (v: string) => crypto.createHash('sha256').update(v, 'utf8').digest('hex');
+        const oppref = /^[\x21-\x7e]{1,512}$/.test(ck.__oppref || '') ? ck.__oppref : '', obref = /^[\x21-\x7e]{1,512}$/.test(ck.__obref || '') ? ck.__obref : '';
+        const event = { id: ev.id, type: ev.type, timestamp_ms: Date.now(), action_source: 'web', source_url: `${publicBase(req)}${ev.path}`, ...(oppref ? { oppref } : {}),
+            user: { ...(ev.email ? { emails_sha256: [h(ev.email.trim().toLowerCase())] } : {}), ...(ev.externalId ? { external_ids_sha256: [h(ev.externalId.trim())] } : {}),
+                ...(ip ? { ip_address: ip } : {}), ...(ua ? { user_agent: ua } : {}), ...(obref ? { obref } : {}) },
+            data: { type: 'customer_action' } };
+        void fetch(`https://bzr.openai.com/v1/events?pid=${encodeURIComponent(pid)}`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ events: [event] }) })
+            .then(async (r) => { if (!r.ok) console.error(`[openai-ads] ${ev.type} refused: HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 200)}`); })
+            .catch((e) => console.error('[openai-ads] conversion failed:', e?.message || e));
+    }
+    /** An event to PostHog under the visitor's anonymous id from their public-page visits (none: nothing is sent). */
+    function posthogServer(req: http.IncomingMessage, event: string, props: Record<string, unknown> = {}): void {
+        const key = setting('AIDLC_POSTHOG_KEY'); if (!key) return;
+        let id = ''; try { id = String(JSON.parse(cookies(req)[`ph_${key}_posthog`] || '{}')?.distinct_id || ''); } catch { /* no visit recorded */ }
+        if (!id) return;
+        void fetch(`${posthogHost()}/capture/`, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(5000),
+            body: JSON.stringify({ api_key: key, event, distinct_id: id.slice(0, 200), properties: { ...props, $lib: 'sliploop-server' } }) }).catch(() => undefined);
+    }
+    /** Joined an existing workspace by invitation: the operator hears; it is not an acquisition (no conversion). */
+    function onJoinedByInvite(user: User, workspace: string, how: string): void {
+        opsTelegram([`👋 Joined by invitation`, `${tgLine(user.name, 80) || '(no name yet)'} <${tgLine(user.email, 254)}>`, `Workspace: ${tgLine(workspace, 80) || '—'} · role ${tgLine(user.role, 20)} · via ${how}`].join('\n'), 'invite join');
+    }
+    async function onCreatedBySso(req: http.IncomingMessage, r: { user: User; joinedByInvite?: boolean }, how: string): Promise<void> {
+        const ws = (await store.getTenant(r.user.tenantId).catch(() => null))?.name || '';
+        if (r.joinedByInvite) onJoinedByInvite(r.user, ws, how); else onSignedUp(req, r.user, how, ws);
+    }
+    /** A new person signed up: the operator hears on Telegram; the conversion goes to OpenAI Ads and PostHog. */
+    function onSignedUp(req: http.IncomingMessage, user: User, how: string, workspace: string): void {
+        const ref = cookies(req).__oppref ? ' · came from a ChatGPT ad' : '';
+        opsTelegram([`🎉 New Sliploop sign-up`, `${tgLine(user.name, 80) || '(no name yet)'} <${tgLine(user.email, 254)}>`, `Workspace: ${tgLine(workspace, 80) || '—'}`, `Via: ${how}${ref}`].join('\n'), 'sign-up');
+        openaiConversion(req, { id: `signup_${user.id}`, type: 'registration_completed', path: '/signin', email: user.email, externalId: user.id });
+        posthogServer(req, 'sign_up', { method: how });
+    }
     /** Finish a browser sign-in through a provider: start the session (cookie) and go to the app. */
     function finishSignIn(req: http.IncomingMessage, res: http.ServerResponse, user: User, clear: string[], to?: string) {
         redirect(res, to || safeNext(cookies(req).aidlc_next || null), [...clear, setCookie(req, 'aidlc_next', '', 0), sessionCookieFor(req, user)]);
@@ -409,9 +595,29 @@ export function createApp(opts: AppOptions): App {
         if (m === 'OPTIONS') { res.writeHead(204); return void res.end(); }   // same-origin app: no CORS grant
         if (p === '/healthz') return send(res, 200, { ok: true, service: 'aidlc-platform', sandbox: picked.kind, engine: engineKind });
         if (p === '/version') return send(res, 200, { build: UI_BUILD });
-        if (m === 'GET' && p === '/favicon.ico') {
-            res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' });
-            return void res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#7CF29B"/><text x="16" y="23" font-family="system-ui,sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#06321d">S</text></svg>');
+        // Brand assets (logo, icons, share card) — a fixed list of files, never a path from the request.
+        if ((m === 'GET' || m === 'HEAD') && (p === '/favicon.ico' || p === '/favicon.svg' || p === '/apple-touch-icon.png' || /^\/assets\/[a-z0-9-]+\.(svg|png|jpg)$/.test(p))) {
+            const file = p === '/favicon.ico' || p === '/favicon.svg' ? 'logo.svg' : p === '/apple-touch-icon.png' ? 'apple-touch-icon.png' : p.slice('/assets/'.length);
+            if (!BRAND_ASSETS.has(file)) return send(res, 404, { error: 'not found' });
+            const buf = fs.readFileSync(path.join(htmlDir, 'assets', file));
+            res.writeHead(200, { 'Content-Type': file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.png') ? 'image/png' : 'image/jpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+            return void res.end(m === 'HEAD' ? undefined : buf);
+        }
+        if (m === 'GET' && p === '/site.webmanifest') {
+            res.writeHead(200, { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'public, max-age=86400' });
+            return void res.end(JSON.stringify({ name: 'Sliploop', short_name: 'Sliploop', start_url: '/app', display: 'standalone', background_color: '#0b0f14', theme_color: '#0b0f14',
+                icons: [{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml' }] }));
+        }
+        // First-party PostHog proxy: /relay/static/* → its asset host, everything else → its ingestion host. Only
+        // when PostHog is configured; never forwards our cookies or credentials; nothing but those two hosts.
+        if (p.startsWith('/relay/') && setting('AIDLC_POSTHOG_KEY')) return void (await relayPosthog(req, res).catch(() => undefined));
+        // Search engines and AI crawlers: the public pages are open; the app, its API and webhooks are not.
+        if (m === 'GET' && (p === '/robots.txt' || p === '/sitemap.xml' || p === '/llms.txt')) {
+            const base = String(setting('AIDLC_PUBLIC_URL') || `https://${process.env.AIDLC_DOMAIN || 'sliploop.dev'}`).replace(/\/+$/, '');
+            if (p === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }); return void res.end(`User-agent: *\nAllow: /\nDisallow: /app$\nDisallow: /app/\nDisallow: /v1/\nDisallow: /internal/\nDisallow: /webhooks/\nDisallow: /auth/\n\nSitemap: ${base}/sitemap.xml\n`); }
+            if (p === '/sitemap.xml') { res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }); return void res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog', '/docs', '/contact', '/status', '/privacy'].map((u) => `<url><loc>${base}${u}</loc></url>`).join('')}${POSTS.map((x) => `<url><loc>${base}/blog/${x.slug}</loc><lastmod>${x.date}</lastmod></url>`).join('')}</urlset>\n`); }
+            res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+            return void res.end(LLMS_TXT(base));
         }
         // The command-line tool, served by this instance (it is not published to a package registry, so there is
         // no third-party package for anyone to be tricked into running).
@@ -419,6 +625,30 @@ export function createApp(opts: AppOptions): App {
             const src = fs.readFileSync(path.join(htmlDir, '..', '..', 'bin', 'sliploop.mjs'));
             res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Content-Length': src.length, 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
             res.end(src); return;
+        }
+        // The blog: a list, and one page per post (rendered into the blog template, described for search and AI engines).
+        if (m === 'GET' && p === '/privacy') {
+            const when = new Date(`${PRIVACY_UPDATED}T00:00:00Z`).toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+            return serveHtml(res, 'blog', undefined, { path: '/privacy', fill: { BLOGON: '', TITLE: 'Privacy policy · Sliploop', DESC: 'What Sliploop collects, why, who processes it, and the choices you have.',
+                BODY: `<article class="post"><h1>Privacy policy</h1><p class="meta">Last updated ${when}</p>${PRIVACY_HTML}</article>` } });
+        }
+        if (m === 'GET' && (p === '/blog' || /^\/blog\/[a-z0-9-]{3,120}$/.test(p))) {
+            const base = String(setting('AIDLC_PUBLIC_URL') || `https://${process.env.AIDLC_DOMAIN || 'sliploop.dev'}`).replace(/\/+$/, '');
+            const esc2 = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+            const when = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+            const posts = [...POSTS].sort((a, b) => (a.date < b.date ? 1 : -1));
+            if (p === '/blog') {
+                const body = `<div class="post" style="max-width:880px"><h1>Blog</h1><p class="lead">How Sliploop works, what it costs, how it keeps your code safe — and how to get the most out of it.</p></div>`
+                    + `<div class="bloglist">${posts.map((x) => `<a class="item" href="/blog/${x.slug}"><b>${esc2(x.title)}</b><span>${esc2(x.description)}</span><i>${when(x.date)} · ${x.readMins} min read · ${x.tags.map(esc2).join(' · ')}</i></a>`).join('')}</div>`;
+                return serveHtml(res, 'blog', undefined, { path: '/blog', fill: { BLOGON: ' class="on"', TITLE: 'Blog · Sliploop', DESC: esc2('Guides and deep dives on Sliploop: getting started, how the pipeline works, cost, security, GitHub workflow and comparisons.'), BODY: body },
+                    ld: [{ '@context': 'https://schema.org', '@type': 'Blog', name: 'Sliploop blog', url: `${base}/blog`, blogPost: posts.map((x) => ({ '@type': 'BlogPosting', headline: x.title, url: `${base}/blog/${x.slug}`, datePublished: x.date })) }] });
+            }
+            const post = POSTS.find((x) => x.slug === p.slice('/blog/'.length));
+            if (!post) return send(res, 404, { error: 'no such post' });
+            const body = `<div class="crumbs"><a href="/blog">← All posts</a></div><article class="post"><h1>${esc2(post.title)}</h1><p class="meta">${when(post.date)} · ${post.readMins} min read · ${post.tags.map(esc2).join(' · ')}</p>${post.html}</article>`;
+            return serveHtml(res, 'blog', undefined, { path: `/blog/${post.slug}`, fill: { BLOGON: ' class="on"', TITLE: `${esc2(post.title)} · Sliploop`, DESC: esc2(post.description), BODY: body },
+                ld: [{ '@context': 'https://schema.org', '@type': 'BlogPosting', headline: post.title, description: post.description, datePublished: post.date, dateModified: post.date, url: `${base}/blog/${post.slug}`,
+                    image: `${base}/assets/og.jpg`, author: { '@type': 'Organization', name: 'Sliploop' }, publisher: { '@type': 'Organization', name: 'Sliploop', logo: { '@type': 'ImageObject', url: `${base}/assets/icon-512.png` } } }] });
         }
         // Public pages.
         if (m === 'GET' && (p === '/docs' || p === '/contact' || p === '/status')) return serveHtml(res, p.slice(1));
@@ -432,14 +662,9 @@ export function createApp(opts: AppOptions): App {
             const at = new Date().toISOString();
             await store.docPut('_platform', 'leads', `${at}_${Math.random().toString(36).slice(2, 8)}`, { at, name, email, company: str(b.company, 100), teamSize: str(b.teamSize, 20), topic: str(b.topic, 40) || 'walkthrough', message });
             console.log(`[lead] ${at} ${str(b.topic, 40) || 'walkthrough'} request from ${email.replace(/^(.).*(@.*)$/, '$1…$2')}`);
-            // Tell the platform operator on Telegram (free; a bot made with @BotFather + the operator's chat id).
-            const tgToken = setting('AIDLC_LEADS_TELEGRAM_BOT_TOKEN'), tgChat = setting('AIDLC_LEADS_TELEGRAM_CHAT_ID');
-            if (/^\d+:[A-Za-z0-9_-]{20,}$/.test(tgToken) && /^-?\d{3,20}$/.test(tgChat)) {
-                const line = (v: string, n: number) => v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
-                const text = [`New ${line(str(b.topic, 40), 40) || 'walkthrough'} request on Sliploop`, `From: ${line(name, 80)} <${line(email, 254)}>`, str(b.company, 100) ? `Company: ${line(str(b.company, 100), 100)}${str(b.teamSize, 20) ? ` · team ${line(str(b.teamSize, 20), 20)}` : ''}` : '', '', line(message, 1500)].filter((x, i) => x || i === 3).join('\n');
-                void fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000), redirect: 'error',
-                    body: JSON.stringify({ chat_id: tgChat, text, disable_web_page_preview: true }) }).then((r) => { if (!r.ok) console.error('[lead] Telegram refused the notification:', r.status); }).catch((e) => console.error('[lead] Telegram unreachable:', e?.name || e));
-            }
+            const leadId = `lead_${crypto.createHash('sha256').update(`${at}|${email}`).digest('hex').slice(0, 24)}`;
+            opsTelegram([`New ${tgLine(str(b.topic, 40), 40) || 'walkthrough'} request on Sliploop`, `From: ${tgLine(name, 80)} <${tgLine(email, 254)}>`, str(b.company, 100) ? `Company: ${tgLine(str(b.company, 100), 100)}${str(b.teamSize, 20) ? ` (${tgLine(str(b.teamSize, 20), 20)})` : ''}` : '', message ? `\n${tgLine(message.replace(/\n/g, ' '), 1500)}` : ''].filter(Boolean).join('\n'), 'lead');
+            openaiConversion(req, { id: leadId, type: 'lead_created', path: '/contact', email });
             // …and/or the operators' Slack/Teams channel, if one is configured (same allow-list as workspace notifications).
             const hook = (process.env.AIDLC_LEADS_WEBHOOK_URL || '').trim();
             if (hook && notifyUrlOk(hook)) {
@@ -448,7 +673,7 @@ export function createApp(opts: AppOptions): App {
                 void fetch(hook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000), redirect: 'error',
                     body: JSON.stringify(/slack\.com$/.test(new URL(hook).host) ? { text } : { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: { $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', type: 'AdaptiveCard', version: '1.4', body: [{ type: 'TextBlock', text, wrap: true }] } }] }) }).catch(() => undefined);
             }
-            return send(res, 201, { ok: true });
+            return send(res, 201, { ok: true, id: leadId });
         }
         // Pages. The SERVER decides who sees what: the app is only served to a signed-in user (with their
         // workspace state already in the page), and a signed-in user never sees the sign-in form.
@@ -550,11 +775,13 @@ export function createApp(opts: AppOptions): App {
                 const cap = (v: unknown) => Math.min(Number(v) || 16000, 32000);
                 const out: Record<string, unknown> = { ...body, model: allowed.includes(String(body.model)) ? body.model : allowed[0], stream: false, n: 1, max_tokens: cap(body.max_tokens) };
                 if (body.max_completion_tokens !== undefined) out.max_completion_tokens = cap(body.max_completion_tokens);
+                const offAtStart = platformModelIsDeepseek() && !isPeak();   // charged by when it STARTED — and in full if it ends in peak
                 let r: Response;
                 try { r = await fetch(`${PLATFORM_MODEL_BASE()}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10 * 60_000), body: JSON.stringify(out) }); }
                 catch (e: any) { return send(res, 502, { error: { message: `the model provider could not be reached (${e?.name || 'error'})` } }); }
                 const text = await r.text();
-                try { const us = JSON.parse(text)?.usage || {}; const tot = Number(us.total_tokens) || 0; hub.addProxied(rid, billableTokens(tot, Math.max(Number(us.prompt_tokens_details?.cached_tokens) || 0, Number(us.prompt_cache_hit_tokens) || 0)), tot); } catch { /* not JSON: nothing to count */ }   // billable: cached input at its rate
+                try { const us = JSON.parse(text)?.usage || {}; const tot = Number(us.total_tokens) || 0; const off = offAtStart && !isPeak() ? OFFPEAK_RATE() : 1;   // DeepSeek is half price off-peak: so is this call
+                    hub.addProxied(rid, Math.round(billableTokens(tot, Math.max(Number(us.prompt_tokens_details?.cached_tokens) || 0, Number(us.prompt_cache_hit_tokens) || 0)) * off), tot); } catch { /* not JSON: nothing to count */ }   // billable: cached input at its rate
                 res.writeHead(r.status, { 'Content-Type': r.headers.get('content-type') || 'application/json' });
                 res.end(text); return;
             } finally { use.open--; }
@@ -611,6 +838,7 @@ export function createApp(opts: AppOptions): App {
             if (limited(req, 'signup', 10, 10 * 60_000)) return send(res, 429, { error: 'too many attempts — try again in a few minutes' });
             const b = await readJson(req);
             const r = await signup(store, { email: str(b.email, 254), password: typeof b.password === 'string' ? b.password : '', workspaceName: str(b.workspaceName, 80), name: str(b.name, 80) || undefined });
+            onSignedUp(req, r.user, 'email + password', r.tenant?.name || '');
             return send(res, 201, { tenant: r.tenant, user: publicUser(r.user), ...tokenIfAsked(req, r.token) }, { 'Set-Cookie': sessionCookieFor(req, r.user) });
         }
         if (m === 'POST' && p === '/v1/auth/login') {
@@ -753,6 +981,7 @@ export function createApp(opts: AppOptions): App {
             try {
                 const profile = await googleExchange(code, `${publicBase(req)}/auth/google/callback`, nonce!);
                 const r = await ssoComplete(profile);
+                if ((r as { created?: boolean }).created) await onCreatedBySso(req, r as { user: User; joinedByInvite?: boolean }, 'Google');
                 return finishSignIn(req, res, r.user, clear);
             } catch (e: any) { return signinError(res, String(e?.message || 'Google sign-in failed'), clear); }
         }
@@ -825,6 +1054,7 @@ export function createApp(opts: AppOptions): App {
             try {
                 const profile = await githubProfile(await githubUserToken(code, `${publicBase(req)}/auth/github/callback`));
                 const r = await ssoComplete(profile);
+                if ((r as { created?: boolean }).created) await onCreatedBySso(req, r as { user: User; joinedByInvite?: boolean }, 'GitHub');
                 return finishSignIn(req, res, r.user, clear);
             } catch (e: any) { return signinError(res, String(e?.message || 'GitHub sign-in failed'), clear); }
         }
@@ -906,6 +1136,7 @@ export function createApp(opts: AppOptions): App {
                 await store.docPut(x.tenantId, SETTINGS_DOC, 'security_notice', { email: inv.email, at: new Date().toISOString(), kind: 'first_proof', via: 'email' }).catch(() => undefined);
             await dropInvite(sha256(token), inv);
             await audit(inv.tenantId, r.user, 'member.joined', r.user.id, { name: r.user.email, source: 'invite' });
+            onJoinedByInvite(r.user, r.tenant?.name || '', 'email + password');
             return send(res, 201, { tenant: r.tenant, user: publicUser(r.user), ...tokenIfAsked(req, r.token) }, { 'Set-Cookie': sessionCookieFor(req, r.user) });
         }
 
@@ -1952,6 +2183,7 @@ export function createApp(opts: AppOptions): App {
                         blockSelfApproval: typeof b.blockSelfApproval === 'boolean' ? b.blockSelfApproval : cur.blockSelfApproval,
                         approvalsRequired: b.approvalsRequired != null ? Math.min(3, Math.max(1, Number(b.approvalsRequired) || 1)) : cur.approvalsRequired,
                         autoFixCi: typeof b.autoFixCi === 'boolean' ? b.autoFixCi : cur.autoFixCi,
+                        cheapAuto: typeof b.cheapAuto === 'boolean' ? b.cheapAuto : cur.cheapAuto,
                     }; };
                     let next: Governance;
                     if (canAdmin) { await mergeSetting<Partial<Governance>>(tid, 'governance', (now) => build({ ...cur, ...now } as Governance)); next = await governanceOf(tid); }
@@ -2121,6 +2353,18 @@ export function createApp(opts: AppOptions): App {
                 // It IS merged now. If the step cannot start this moment (the workspace filled up), the merge waits to be recorded.
                 if (!(await runStep(tid, wid, { type: 'merged', by: auth.user.email, note: 'merged from Sliploop' }))) await holdGithubPr(tid, wid, { kind: 'merged', login: auth.user.githubLogin || '', ghId: auth.user.githubId || 0, at: new Date().toISOString(), asUser: auth.user.email });
                 return send(res, 202, { ok: true, merged: true });
+            }
+            // Run when cheap → run now: this item stops waiting for off-peak hours (from now on), and its waiting step starts.
+            if (m === 'POST' && sub === 'work-items' && seg[4] && seg[5] === 'run-now') {
+                const wid = seg[4], wi = await ctx.getWorkItem(wid);
+                if (!wi) return send(res, 404, { error: 'work item not found' });
+                const sub0 = await submitterOf(tid, wi);
+                if (!(['owner', 'admin', 'manager'].includes(claims.role) || sub0 === auth.user.id || sub0 === auth.user.email)) return send(res, 403, { error: 'only the person who started this work item, or a workspace owner, admin or approvals manager, can do that' });
+                await docMutate<WiMeta>(store, tid, META_DOC, wid, (cur) => ({ ...(cur || { source: 'web' }), cheap: false }));
+                const q = await store.docGet<{ at: string; notBefore?: string; action?: RunAction }>(PLATFORM, QUEUED_DOC, `${tid}_${wid}`);
+                await audit(tid, auth.user, 'workitem.run_now', wid, { title: wi.title });
+                if (q?.notBefore) { await store.docPut(PLATFORM, QUEUED_DOC, `${tid}_${wid}`, { tenantId: tid, workItemId: wid, at: q.at, ...(q.action ? { action: q.action } : {}) }); void startQueued(tid); }
+                return send(res, 200, { ok: true });
             }
             // Update the pull request's branch from its base (GitHub's "Update branch") — by whoever decides the merge.
             if (m === 'POST' && sub === 'work-items' && seg[4] && seg[5] === 'update-pr') {
@@ -2304,7 +2548,7 @@ export function createApp(opts: AppOptions): App {
                 }
                 if (startBranch && (!/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,200}$/.test(startBranch) || startBranch.includes('..'))) throw new BadRequest('that is not a valid branch name');
                 if (startBranch && pkg?.entry !== 'code') throw new BadRequest('a starting branch needs the "Code → production" package');
-                const wi = await openWork(tid, auth.user, { repo, title: str(b.title, 120) || rawRequest.slice(0, 60), rawRequest, guidance: pkg?.brief, source: 'web', attachmentIds: b.attachmentIds,
+                const wi = await openWork(tid, auth.user, { repo, title: str(b.title, 120) || rawRequest.slice(0, 60), rawRequest, guidance: pkg?.brief, source: 'web', attachmentIds: b.attachmentIds, cheap: b.whenCheap === true,
                     workflow: pkg?.workflow, startBranch: startBranch || undefined, detail: pkg ? { name: pkg.label } : undefined });
                 return send(res, 202, { workItemId: wi.id, status: 'dispatched', poll: `/v1/tenants/${tid}/work-items/${wi.id}/runs` });
             }
@@ -2345,7 +2589,7 @@ export function createApp(opts: AppOptions): App {
     // ── governance, audit, work-item summaries ──────────────────────────────────────────────────────────
     // ── one way in for every work item, whatever surface it came from ─────────────────────────────────
     type Actor = Pick<User, 'id' | 'email' | 'role'> | { id: string; email: string; role: string };
-    interface WiMeta { source: string; signal?: Record<string, unknown> | null; product?: Record<string, unknown> | null; attachments?: Array<{ id: string; name: string; mimeType: string; size: number }>; workflow?: Record<string, unknown>; gateGroups?: Record<string, string[]>; ciFollowup?: string; lastActionBy?: string; lastActionAt?: string; closed?: { by: string; at: string; reason?: string } | null; startBranch?: string; guidance?: string; submittedBy?: string }
+    interface WiMeta { /** run its steps only when the model is cheapest (off-peak) */ cheap?: boolean; source: string; signal?: Record<string, unknown> | null; product?: Record<string, unknown> | null; attachments?: Array<{ id: string; name: string; mimeType: string; size: number }>; workflow?: Record<string, unknown>; gateGroups?: Record<string, string[]>; ciFollowup?: string; lastActionBy?: string; lastActionAt?: string; closed?: { by: string; at: string; reason?: string } | null; startBranch?: string; guidance?: string; submittedBy?: string }
     async function attachRefs(tid: string, ids: unknown): Promise<NonNullable<WiMeta['attachments']>> {
         const out: NonNullable<WiMeta['attachments']> = [];
         for (const id of (Array.isArray(ids) ? ids : []).slice(0, 8)) {
@@ -2363,7 +2607,7 @@ export function createApp(opts: AppOptions): App {
             return { ...meta, attachments: [...have, ...add.filter((a) => !have.some((h) => h.id === a.id))].slice(-8) };
         });
     }
-    async function openWork(tid: string, actor: Actor, o: { repo: { id: string }; title?: string; rawRequest: string; source: string; signal?: WiMeta['signal']; product?: WiMeta['product']; attachmentIds?: unknown; workflow?: Record<string, unknown>; startBranch?: string; guidance?: string; submittedBy?: string; detail?: Record<string, unknown> }) {
+    async function openWork(tid: string, actor: Actor, o: { repo: { id: string }; title?: string; rawRequest: string; cheap?: boolean; source: string; signal?: WiMeta['signal']; product?: WiMeta['product']; attachmentIds?: unknown; workflow?: Record<string, unknown>; startBranch?: string; guidance?: string; submittedBy?: string; detail?: Record<string, unknown> }) {
         if ((await planOf(tid)).plan === 'free') {
             const since = new Date(Date.now() - 86400e3).toISOString();
             const today = (await ctxFor(tid).listWorkItems({ limit: 200 })).items.filter((w) => w.createdAt > since).length;
@@ -2371,8 +2615,10 @@ export function createApp(opts: AppOptions): App {
         }
         const wi = await ctxFor(tid).createWorkItem({ repoId: o.repo.id, title: (o.title || o.rawRequest.split('\n')[0]).slice(0, 120), rawRequest: o.rawRequest, createdBy: actor.id });
         const meta: WiMeta = { source: o.source, signal: o.signal || null, product: o.product || null, attachments: await attachRefs(tid, o.attachmentIds), workflow: o.workflow, startBranch: o.startBranch, guidance: o.guidance, submittedBy: o.submittedBy };
+        // Run when cheap: asked for this item, or automatic work in a workspace that wants that (nobody is waiting on it).
+        if (o.cheap || (['ci', 'signal', 'schedule'].includes(o.source) && (await governanceOf(tid)).cheapAuto)) meta.cheap = true;
         await store.docPut(tid, META_DOC, wi.id, meta);
-        await audit(tid, actor as User, 'workitem.submitted', wi.id, { title: wi.title, source: o.source, ...(o.detail || {}) });
+        await audit(tid, actor as User, 'workitem.submitted', wi.id, { title: wi.title, source: o.source, ...(o.detail || {}), ...(meta.cheap ? { mode: 'when cheap' } : {}) });
         await runStep(tid, wi.id);
         return wi;
     }
@@ -2381,7 +2627,35 @@ export function createApp(opts: AppOptions): App {
      *  (its run row is written) or has definitely not started — so a caller that answers the browser after
      *  awaiting it never leaves the console looking at the state from before the action. */
     /** Resolves once the step has started — or has failed/queued — and says whether it really started. */
-    function runStep(tid: string, wid: string, action?: RunAction): Promise<boolean> {
+    /** A "run when cheap" item waits for off-peak hours (when its model is priced that way): the moment it may start, or null. */
+    async function offpeakHold(tid: string, wid: string): Promise<Date | null> {
+        if (!(await store.docGet<WiMeta>(tid, META_DOC, wid).catch(() => null))?.cheap) return null;
+        if (!(await offpeakPriced(tid))) return null;
+        return isPeak() ? nextOffPeak() : null;
+    }
+    /** Off-peak pricing applies to this workspace's model (DeepSeek, on its own key or the platform's). */
+    async function offpeakPriced(tid: string): Promise<boolean> {
+        // Same test as dispatch: only MODEL_API_KEY / ANTHROPIC_API_KEY make a step run on the workspace's own key.
+        const ownKey = (await ctxFor(tid).listSecrets().catch(() => [])).some((x) => x.name === 'MODEL_API_KEY' || x.name === 'ANTHROPIC_API_KEY');
+        if (!ownKey) return platformModelIsDeepseek();   // on the platform's model, whatever provider is configured
+        const cfg = await resolveConfig(store, tid).catch(() => null) as any;
+        return String(cfg?.modelProvider || 'deepseek').toLowerCase() === 'deepseek' || /deepseek/i.test(String(cfg?.modelBaseURL || ''));   // the engine's default provider is DeepSeek
+    }
+    async function runStep(tid: string, wid: string, action?: RunAction): Promise<boolean> {
+        // Only a new step waits (an item's start, or its next stage starting by itself). A person's decision and a merge
+        // recorded from GitHub run at once: someone is waiting on them, and a decision held for hours could be overwritten
+        // by a later one or replayed after its approver lost the right to make it.
+        const hold = !action || action.type === 'start' ? await offpeakHold(tid, wid) : null;
+        if (hold) {
+            // Waits in line, with what it was asked to do, until off-peak (the minute sweep starts it then).
+            const qKey = `${tid}_${wid}`, was = await store.docGet<{ at: string }>(PLATFORM, QUEUED_DOC, qKey);
+            await store.docPut(PLATFORM, QUEUED_DOC, qKey, { tenantId: tid, workItemId: wid, at: was?.at || new Date().toISOString(), notBefore: hold.toISOString() });
+            live.publish(tid, 'workitem', wid);
+            return false;
+        }
+        return runStepNow(tid, wid, action);
+    }
+    function runStepNow(tid: string, wid: string, action?: RunAction): Promise<boolean> {
         let settle!: () => void, started = false; const exists = new Promise<void>((r) => { settle = r; });
         const qKey = `${tid}_${wid}`;
         const onRun = (made: boolean) => { if (!made) return;   // not started: the failure path below answers, after it has recorded why
@@ -2420,7 +2694,7 @@ export function createApp(opts: AppOptions): App {
         draining.add(tid);
         try {
             await drainHeldGithub(tid).catch((e) => console.error('[github-pr] held events:', e?.message || e));   // a merge or review from GitHub waiting for room
-            const waiting = (await store.docList<{ tenantId: string; workItemId: string; at: string }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).filter((x) => x.data.tenantId === tid).sort((a, b) => (a.data.at < b.data.at ? -1 : 1));
+            const waiting = (await store.docList<{ tenantId: string; workItemId: string; at: string; notBefore?: string; action?: RunAction }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).filter((x) => x.data.tenantId === tid && (!x.data.notBefore || Date.parse(x.data.notBefore) <= Date.now())).sort((a, b) => (a.data.at < b.data.at ? -1 : 1));
             if (!waiting.length) return;
             const ctx = ctxFor(tid);
             const cap = Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2;
@@ -2430,7 +2704,9 @@ export function createApp(opts: AppOptions): App {
                 // An entry for an item that already has a run is stale (its removal failed, or it was re-added by a
                 // duplicate request). Starting it again would restart its pipeline: drop the entry and look at the next.
                 if (runsNow.some((r) => r.workItemId === w.data.workItemId && (r.state === 'running' || r.state === 'queued' || r.createdAt >= w.data.at))) { await store.docDelete(PLATFORM, QUEUED_DOC, w.key); continue; }   // stale only if a step is live or began after it joined the line (an old failed run is why it is waiting)
-                await runStep(tid, w.data.workItemId);   // it stays in line (same place) until its run actually exists
+                const ran = await runStep(tid, w.data.workItemId, w.data.action);   // it stays in line (same place) until its run actually exists — with what it was asked to do
+                // Held for off-peak instead (a cheap item that waited for a slot into peak hours): the slot is still free.
+                if (!ran && Date.parse((await store.docGet<{ notBefore?: string }>(PLATFORM, QUEUED_DOC, w.key))?.notBefore || '') > Date.now()) continue;
                 break;
             }
         } catch (e: any) { console.error('[run] could not start queued work:', e?.message || e); }
@@ -2840,10 +3116,11 @@ export function createApp(opts: AppOptions): App {
         const submitter = await submitterOf(tid, wi);
         // Waiting in line for a free slot (the workspace's limit on steps at once): that is its state now — not the last
         // step's failure, which the person has already acted on by starting it again.
-        const inLine = sum.status !== 'running' ? await store.docGet<{ at: string }>(PLATFORM, QUEUED_DOC, `${tid}_${wi.id}`) : null;
+        const inLine = sum.status !== 'running' ? await store.docGet<{ at: string; notBefore?: string }>(PLATFORM, QUEUED_DOC, `${tid}_${wi.id}`) : null;
         if (inLine) sum.status = 'queued';
         return {
             queuedAt: inLine?.at || null,
+            offpeakAt: inLine?.notBefore && Date.parse(inLine.notBefore) > Date.now() ? inLine.notBefore : null,   // waiting for off-peak hours
             workItem: wi, repo: repo ? { fullName: repo.fullName, defaultBranch: repo.defaultBranch, removed: await ctx.isRepoRemoved(repo.id) } : null,
             engine: engine || null, runs: mine, ...sum, meta: (await store.docGet<WiMeta>(tid, META_DOC, wi.id)) || { source: 'web' },
             canDecide: !!rule?.allowed, whoDecides: rule?.who || null, whoDecidesFrom: rule?.from || null,
@@ -3129,7 +3406,7 @@ export function createApp(opts: AppOptions): App {
     interface Profile { accountType?: 'organisation' | 'individual'; company?: string; teamSize?: string; useCase?: string; titles?: Record<string, string>;
         /** Each person's name as first + last. `from` = where it came from; `confirmed` = they have saved it themselves. */
         names?: Record<string, { first: string; last: string; from?: string; confirmed?: boolean }> }
-    interface Governance { autoApproveStages: string[]; adminOnlyGates: string[]; lifecyclePackage: string; blockSelfApproval: boolean; approvalsRequired: number; autoFixCi: boolean;
+    interface Governance { autoApproveStages: string[]; adminOnlyGates: string[]; lifecyclePackage: string; blockSelfApproval: boolean; approvalsRequired: number; autoFixCi: boolean; /** automatic work (CI fixes, schedules, signals) runs when the model is cheapest */ cheapAuto: boolean;
         /** Gate kind → the approver groups (ids) that decide it. A gate listed here is decided by those people, whatever their role. */
         gateGroups: Record<string, string[]> }
     interface Group { id: string; name: string; members: string[] }
@@ -3176,7 +3453,7 @@ export function createApp(opts: AppOptions): App {
         return {
             autoApproveStages: g.autoApproveStages || [], adminOnlyGates: g.adminOnlyGates || DEFAULT_ADMIN_GATES, gateGroups: g.gateGroups && typeof g.gateGroups === 'object' ? g.gateGroups : {},
             lifecyclePackage: g.lifecyclePackage && PACKAGES[g.lifecyclePackage] && !PACKAGES[g.lifecyclePackage].entry ? g.lifecyclePackage : 'full',
-            blockSelfApproval: g.blockSelfApproval !== false, approvalsRequired: Math.min(3, Math.max(1, Number(g.approvalsRequired) || 1)), autoFixCi: g.autoFixCi === true,
+            blockSelfApproval: g.blockSelfApproval !== false, approvalsRequired: Math.min(3, Math.max(1, Number(g.approvalsRequired) || 1)), autoFixCi: g.autoFixCi === true, cheapAuto: g.cheapAuto === true,
         };
     }
     /** A red CI run on a connected repository becomes a work item — gated like any other. */

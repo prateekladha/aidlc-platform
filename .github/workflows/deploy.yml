@@ -48,6 +48,11 @@ jobs:
           EMBEDDINGS_MODEL: ${{ vars.AIDLC_EMBEDDINGS_MODEL }}
           MAIL_FROM: ${{ vars.AIDLC_MAIL_FROM }}
           MAIL_PROVIDER: ${{ vars.AIDLC_MAIL_PROVIDER }}
+          OPENAI_PIXEL_ID: ${{ vars.AIDLC_OPENAI_PIXEL_ID }}
+          POSTHOG_KEY: ${{ vars.AIDLC_POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.AIDLC_POSTHOG_HOST }}
+          OFFPEAK_DATES: ${{ vars.AIDLC_OFFPEAK_DATES }}
+          OFFPEAK_RATE: ${{ vars.AIDLC_OFFPEAK_RATE }}
           FREE_RUNS_PER_DAY: ${{ vars.AIDLC_FREE_RUNS_PER_DAY }}
           PUBLIC_DOMAIN: ${{ vars.AIDLC_DOMAIN }}
           DOMAIN_ALIASES: ${{ vars.AIDLC_DOMAIN_ALIASES }}   # optional, comma-separated, e.g. www.sliploop.dev (DNS must already resolve)
@@ -68,6 +73,7 @@ jobs:
             --set integrations.google=${{ vars.AIDLC_ENABLE_GOOGLE_SIGNIN == 'true' }} \
             --set integrations.embeddings=${{ vars.AIDLC_ENABLE_EMBEDDINGS == 'true' }} \
             --set integrations.leads=${{ vars.AIDLC_ENABLE_LEADS_TELEGRAM == 'true' }} \
+            --set integrations.adsConversions=${{ vars.AIDLC_ENABLE_OPENAI_CONVERSIONS == 'true' }} \
             --set integrations.razorpayWebhook=${{ vars.AIDLC_ENABLE_RAZORPAY_WEBHOOK == 'true' }} \
             --set integrations.mail=${{ vars.AIDLC_ENABLE_MAIL == 'true' }} \
             --set-string "app.extraEnv.AIDLC_PLATFORM_ADMINS=${PLATFORM_ADMINS//,/\\,}" \
@@ -76,6 +82,11 @@ jobs:
             --set-string "app.extraEnv.AIDLC_EMBEDDINGS_MODEL=${EMBEDDINGS_MODEL//,/}" \
             --set-string "app.extraEnv.AIDLC_MAIL_FROM=${MAIL_FROM//,/}" \
             --set-string "app.extraEnv.AIDLC_MAIL_PROVIDER=${MAIL_PROVIDER//,/}" \
+            --set-string "app.extraEnv.AIDLC_OPENAI_PIXEL_ID=${OPENAI_PIXEL_ID//,/}" \
+            --set-string "app.extraEnv.AIDLC_POSTHOG_KEY=${POSTHOG_KEY//,/}" \
+            --set-string "app.extraEnv.AIDLC_POSTHOG_HOST=${POSTHOG_HOST//,/}" \
+            --set-string "app.extraEnv.AIDLC_OFFPEAK_DATES=${OFFPEAK_DATES//,/\\,}" \
+            --set-string "app.extraEnv.AIDLC_OFFPEAK_RATE=${OFFPEAK_RATE//,/}" \
             --set-string "app.extraEnv.AIDLC_FREE_RUNS_PER_DAY=${FREE_RUNS_PER_DAY//,/}" \
             --wait --timeout 15m
           kubectl -n aidlc rollout status deploy/aidlc --timeout=180s

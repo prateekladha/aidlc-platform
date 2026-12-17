@@ -536,3 +536,119 @@ it('agent loop: a reply cut off at the output limit runs nothing; empty replies 
     assert.deepStrictEqual(wire.map((m: any) => m.role), ['user', 'user']);
 });
 
+
+it('off-peak: DeepSeek peak hours (01–04 and 06–10 UTC on weekdays) and the next cheap moment', async () => {
+    const { isPeak, nextOffPeak, peakWindows, OFFPEAK_RATE } = await import('../billing/offpeak');
+    const w = peakWindows('1-5@01:00-04:00,06:00-10:00');
+    const at = (s: string) => new Date(s);
+    assert.strictEqual(isPeak(at('2026-12-16T02:30:00Z'), w), true, 'Wednesday 02:30 UTC');
+    assert.strictEqual(isPeak(at('2026-12-16T04:00:00Z'), w), false, 'the window ends at 04:00');
+    assert.strictEqual(isPeak(at('2026-12-16T05:15:00Z'), w), false, 'between the windows');
+    assert.strictEqual(isPeak(at('2026-12-16T09:59:00Z'), w), true);
+    assert.strictEqual(isPeak(at('2026-12-19T02:30:00Z'), w), false, 'Saturday is off-peak all day');
+    assert.strictEqual(nextOffPeak(at('2026-12-16T02:30:00Z'), w).toISOString(), '2026-12-16T04:00:00.000Z');
+    assert.strictEqual(nextOffPeak(at('2026-12-16T07:00:00Z'), w).toISOString(), '2026-12-16T10:00:00.000Z');
+    assert.strictEqual(nextOffPeak(at('2026-12-16T12:00:00Z'), w).toISOString(), '2026-12-16T12:00:00.000Z', 'already off-peak');
+    assert.deepStrictEqual(peakWindows('none'), []);
+    const night = peakWindows('5@22:00-02:00');   // Friday night into Saturday
+    assert.strictEqual(isPeak(at('2026-12-18T23:00:00Z'), night), true); assert.strictEqual(isPeak(at('2026-12-19T01:30:00Z'), night), true);
+    assert.strictEqual(nextOffPeak(at('2026-12-18T23:00:00Z'), night).toISOString(), '2026-12-19T02:00:00.000Z');
+    assert.strictEqual(OFFPEAK_RATE(), 0.5);
+    const { offpeakDates } = await import('../billing/offpeak');
+    assert.strictEqual(isPeak(at('2027-02-08T02:30:00Z'), w), false, 'Spring Festival 2027 (a Monday) is off-peak all day');
+    assert.strictEqual(isPeak(at('2027-02-15T02:30:00Z'), w), true, 'the Monday after is peak again');
+    assert.strictEqual(offpeakDates().size, 3 + 9 + 3 + 5 + 1 + 1 + 7, 'the 2027 list: 29 days');
+    assert.strictEqual(offpeakDates('2027-02-30').size, 0, 'an impossible date is ignored, not moved to March');
+});
+
+it('batch embeddings: a large backfill goes to the provider Batch API (half price), lands when the job succeeds, falls back when it fails', async () => {
+    const http = await import('node:http');
+    const st: any = { uploads: [] as string[], jobs: {} as Record<string, string>, out: '' };
+    const srv = http.createServer(async (req, res) => {
+        const chunks: Buffer[] = []; for await (const c of req) chunks.push(c as Buffer); const body = Buffer.concat(chunks).toString('utf8');
+        const j = (code: number, o: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+        if (req.method === 'POST' && req.url === '/v1/files') { st.uploads.push(body); return j(200, { id: `file_${st.uploads.length}` }); }
+        const cx = /^\/v1\/batch\/jobs\/(.+)\/cancel$/.exec(req.url || ''); if (req.method === 'POST' && cx) { (st.cancelled ||= []).push(cx[1]); st.jobs[cx[1]] = 'CANCELLED'; return j(200, { id: cx[1], status: 'CANCELLATION_REQUESTED' }); }
+        if (req.method === 'POST' && req.url === '/v1/batch/jobs') { const id = `job_${Object.keys(st.jobs).length + 1}`; st.jobs[id] = 'QUEUED'; st.lastBody = JSON.parse(body); return j(200, { id, status: 'QUEUED' }); }
+        const g = /^\/v1\/batch\/jobs\/(.+)$/.exec(req.url || ''); if (g && g[1] === st.missing) return j(404, { message: 'not found' }); if (g) return j(200, { id: g[1], status: st.jobs[g[1]], output_file: 'out_1' });
+        if (req.url === '/v1/files/out_1/content') { res.writeHead(200); return res.end(st.out); }
+        if (req.url === '/v1/embeddings') { const b = JSON.parse(body); return j(200, { data: b.input.map((_: unknown, index: number) => ({ index, embedding: Array.from({ length: 256 }, (_x, k) => (k % 7) / 7) })) }); }
+        j(404, {});
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as any).port;
+    const keep = { ...process.env };
+    Object.assign(process.env, { AIDLC_EMBEDDINGS_API_KEY: 'k-test', AIDLC_EMBEDDINGS_BASE_URL: `http://127.0.0.1:${port}/v1`, AIDLC_EMBEDDINGS_MODEL: 'codestral-embed', AIDLC_EMBEDDINGS_DIALECT: 'mistral', AIDLC_EMBED_BATCH_MIN: '3' });
+    try {
+        const { clearSettingsCache } = await import('../config/secrets'); clearSettingsCache?.();
+        const { syncVectors, pollEmbedBatches, CONTEXT_VEC_DOC, EMBED_BATCH_DOC } = await import('../context/embed');
+        const store = new InMemoryDataStore();
+        const files = (n: number, tag = 'a') => Array.from({ length: n }, (_, i) => ({ path: `src/f${i}.ts`, blob: `${tag}${i}`, lang: 'ts', summary: `file ${i}`, symbols: [`f${i}`] })) as any;
+        const r = await syncVectors(store, 't1', 'r1', { files: files(70) });
+        assert.strictEqual((r as any).batched, 70, 'sent as a batch');
+        assert.strictEqual(st.uploads.length, 1); assert.match(st.uploads[0], /name="purpose"\r\n\r\nbatch/); assert.strictEqual(st.uploads[0].split('"custom_id"').length - 1, 2, '70 texts → 2 requests of up to 64');
+        assert.deepStrictEqual([st.lastBody.endpoint, st.lastBody.model], ['/v1/embeddings', 'codestral-embed']);
+        assert.deepStrictEqual(Object.keys(((await store.docGet('t1', CONTEXT_VEC_DOC, 'r1')) as any).vecs), [], 'nothing yet');
+        assert.deepStrictEqual(await pollEmbedBatches(store), { applied: 0, pending: 1, failed: 0 }, 'still queued');
+        const vec = Array.from({ length: 256 }, (_x, k) => k / 256);
+        st.out = [0, 1].map((n) => JSON.stringify({ id: 'b', custom_id: String(n), response: { status_code: 200, body: { data: Array.from({ length: n ? 6 : 64 }, (_y, index) => ({ index, embedding: vec })) } }, error: null })).join('\n');
+        st.jobs.job_1 = 'SUCCESS';
+        assert.deepStrictEqual(await pollEmbedBatches(store), { applied: 1, pending: 0, failed: 0 });
+        assert.strictEqual(Object.keys(((await store.docGet('t1', CONTEXT_VEC_DOC, 'r1')) as any).vecs).length, 70, 'all vectors landed');
+        assert.strictEqual(((await store.docGet('t1', EMBED_BATCH_DOC, 'r1')) as any)?.jobId || '', '', 'the job is retired');
+        assert.strictEqual((await store.docList('_platform', 'embed_batch_t', { limit: 50 })).some((x: any) => x.key === 't1/r1'), false);
+        // A failed job is dropped (the next index pass embeds those files the ordinary way).
+        await syncVectors(store, 't1', 'r2', { files: files(5, 'b') }); st.jobs.job_2 = 'FAILED';
+        assert.deepStrictEqual(await pollEmbedBatches(store), { applied: 0, pending: 0, failed: 1 });
+        // Indexing again while a batch is pending does not pay for the same files twice.
+        await syncVectors(store, 't1', 'r3', { files: files(5, 'c') });
+        const job3 = ((await store.docGet('t1', EMBED_BATCH_DOC, 'r3')) as any).jobId, ups = st.uploads.length;
+        const again = await syncVectors(store, 't1', 'r3', { files: files(5, 'c') });
+        assert.strictEqual(st.uploads.length, ups, 'no second upload'); assert.strictEqual((again as any).embedded, 0);
+        // One file changed: only it is embedded now, and the batch's stale copy of it is never applied.
+        const changed = files(5, 'c'); changed[0].blob = 'new0';
+        const small = await syncVectors(store, 't1', 'r3', { files: changed });
+        assert.strictEqual((small as any).embedded, 1, 'only the change, at once'); assert.strictEqual(st.uploads.length, ups);
+        const vecNew = ((await store.docGet('t1', CONTEXT_VEC_DOC, 'r3')) as any).vecs['src/f0.ts'];
+        st.out = JSON.stringify({ custom_id: '0', response: { status_code: 200, body: { data: Array.from({ length: 5 }, (_y, index) => ({ index, embedding: vec })) } }, error: null });
+        st.jobs[job3] = 'SUCCESS';
+        await pollEmbedBatches(store);
+        const after = ((await store.docGet('t1', CONTEXT_VEC_DOC, 'r3')) as any).vecs;
+        assert.deepStrictEqual(after['src/f0.ts'], vecNew, 'the changed file kept its fresh vector'); assert.strictEqual(Object.keys(after).length, 5);
+        // A big new backfill replaces a pending batch: the old job is cancelled at the provider (no paying for both).
+        await syncVectors(store, 't1', 'r4', { files: files(5, 'e') });
+        const job4 = ((await store.docGet('t1', EMBED_BATCH_DOC, 'r4')) as any).jobId;
+        await syncVectors(store, 't1', 'r4', { files: files(5, 'f') });
+        assert.ok((st.cancelled || []).includes(job4), 'old job cancelled');
+        assert.notStrictEqual(((await store.docGet('t1', EMBED_BATCH_DOC, 'r4')) as any).jobId, job4);
+        // A batch that finished but was not polled yet is applied by the next pass — never cancelled and paid for again.
+        await syncVectors(store, 't1', 'r5', { files: files(5, 'g') });
+        const job5 = ((await store.docGet('t1', EMBED_BATCH_DOC, 'r5')) as any).jobId; st.jobs[job5] = 'SUCCESS';
+        const ups5 = st.uploads.length, can5 = (st.cancelled || []).length;
+        await syncVectors(store, 't1', 'r5', { files: files(5, 'h') });   // a big new change arrives
+        assert.strictEqual((st.cancelled || []).length, can5, 'the finished job was not cancelled');
+        assert.strictEqual(st.uploads.length, ups5 + 1, 'only the new change was sent');
+        // A job the provider no longer knows (another account's key) ends, instead of blocking those files forever.
+        await syncVectors(store, 't1', 'r7', { files: files(5, 'k') });
+        const job7 = ((await store.docGet('t1', EMBED_BATCH_DOC, 'r7')) as any).jobId; delete st.jobs[job7];
+        st.missing = job7;
+        assert.strictEqual((await pollEmbedBatches(store)).failed >= 1, true);
+        assert.strictEqual(((await store.docGet('t1', EMBED_BATCH_DOC, 'r7')) as any).jobId, '');
+        // Retiring an old job never removes a newer batch that replaced it.
+        await syncVectors(store, 't1', 'r8', { files: files(5, 'm') });
+        const doc8 = (await store.docGet('t1', EMBED_BATCH_DOC, 'r8')) as any;
+        await store.docPut('t1', EMBED_BATCH_DOC, 'r8', { ...doc8, jobId: 'job_newer' });
+        st.jobs[doc8.jobId] = 'FAILED'; st.jobs.job_newer = 'QUEUED';
+        const { pollEmbedBatches: poll2 } = await import('../context/embed');
+        await store.docPut('t1', EMBED_BATCH_DOC, 'r8', { ...doc8 });   // the poller reads the old job…
+        const realGet = store.docGet.bind(store); let swapped = false;
+        (store as any).docGet = async (t: string, k: string, key: string) => { const v = await realGet(t, k, key); if (k === EMBED_BATCH_DOC && key === 'r8' && !swapped && (v as any)?.jobId === doc8.jobId) { swapped = true; await store.docPut('t1', EMBED_BATCH_DOC, 'r8', { ...doc8, jobId: 'job_newer' }); } return v; };
+        await poll2(store); (store as any).docGet = realGet;
+        assert.strictEqual(((await store.docGet('t1', EMBED_BATCH_DOC, 'r8')) as any).jobId, 'job_newer', '…a newer batch saved meanwhile survives');
+        // Another server holding the claim: this one does not submit a second batch.
+        await store.docPut('t1', EMBED_BATCH_DOC, 'r6', { claim: 'claim_other', jobId: '', space: 'x', url: '', model: '', chunks: [], submittedAt: new Date().toISOString() });
+        const ups6 = st.uploads.length;
+        await syncVectors(store, 't1', 'r6', { files: files(5, 'i') });
+        assert.strictEqual(st.uploads.length, ups6, 'no duplicate batch while another server submits');
+    } finally { for (const k of ['AIDLC_EMBEDDINGS_API_KEY', 'AIDLC_EMBEDDINGS_BASE_URL', 'AIDLC_EMBEDDINGS_MODEL', 'AIDLC_EMBEDDINGS_DIALECT', 'AIDLC_EMBED_BATCH_MIN']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } srv.close(); }
+});

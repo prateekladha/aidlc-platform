@@ -49,7 +49,8 @@ integrations:
   embeddings: false        # retrieval by meaning for the repository index (Voyage voyage-code-3 unless overridden)
   mail: false              # invitation emails (Resend or Brevo API key in the vault as AIDLC_MAIL_API_KEY)
   razorpayWebhook: false   # Razorpay → /webhooks/razorpay (payments are still confirmed via Razorpay's API before anything is applied)
-  leads: false             # Telegram notification to the platform operator for each walkthrough/sales request
+  leads: false             # Telegram notification to the platform operator for each walkthrough/sales request and each new sign-up
+  adsConversions: false    # OpenAI Ads Conversions API key: sign-ups and leads reported from the server (needs AIDLC_OPENAI_PIXEL_ID)
 
 # Vault secret names per integration (also the file names the app reads).
 optionalSecrets:
@@ -72,6 +73,8 @@ optionalSecrets:
   leads:
     - AIDLC_LEADS_TELEGRAM_BOT_TOKEN
     - AIDLC_LEADS_TELEGRAM_CHAT_ID
+  adsConversions:
+    - AIDLC_OPENAI_CONVERSIONS_API_KEY
 
 externalSecrets:
   enabled: true            # false = bring your own `aidlc-secrets` Secret (local clusters, tests)
@@ -107,6 +110,9 @@ app:
     AIDLC_EMBEDDINGS_MODEL: ""     # e.g. codestral-embed
     AIDLC_MAIL_FROM: ""            # e.g. Sliploop <invites@sliploop.dev> — on a domain verified with the mail provider
     AIDLC_MAIL_PROVIDER: ""        # resend (default) | brevo
+    AIDLC_OPENAI_PIXEL_ID: ""      # OpenAI Ads pixel (ads.openai.com → data source) — empty = not loaded
+    AIDLC_POSTHOG_KEY: ""          # PostHog project key (public, phc_…) — empty = not loaded
+    AIDLC_POSTHOG_HOST: ""         # https://us.i.posthog.com (default) or https://eu.i.posthog.com
   replicas: 1
   port: 8787
   resources:

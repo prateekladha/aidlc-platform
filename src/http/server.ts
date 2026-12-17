@@ -3,6 +3,7 @@
 //
 // Run:  npx tsx --env-file=.env src/http/server.ts   (PORT=8787 by default)
 
+import { pollEmbedBatches } from '../context/embed';
 import { makeStore } from '../db/factory';
 import { createApp } from './app';
 
@@ -21,7 +22,9 @@ const PORT = Number(process.env.PORT) || 8787;
     const reaps = setInterval(() => { void reap('sweep'); }, 120_000); reaps.unref();
     // A Stop clicked on another instance for a run this one is looking after: picked up within seconds.
     const stops = setInterval(() => { app.pollStops().catch(() => undefined); }, 3000); stops.unref();
-    const liveT = setInterval(() => { app.pollLive().catch(() => undefined); }, 1000); liveT.unref();   // notices other servers published → this server's browsers
+    const liveT = setInterval(() => { app.pollLive().catch(() => undefined); }, 1000); liveT.unref();
+    // Batch embeddings (half price): apply the ones that finished. Any server may do it — results are written by version.
+    const embedT = setInterval(() => { pollEmbedBatches(store).then((r) => { if (r.applied || r.failed) console.log(`[embed] batches: ${r.applied} applied, ${r.failed} fell back, ${r.pending} pending`); }).catch(() => undefined); }, 5 * 60_000); embedT.unref();   // notices other servers published → this server's browsers
     const pays = setInterval(() => { app.reconcilePayments().then((n) => { if (n) console.log(`[razorpay] reconciliation applied ${n} payment(s)`); }).catch(() => undefined); }, 30_000); pays.unref();   // cheap: only orders whose next back-off check is due are asked about
     app.server.listen(PORT, () => console.log(`aidlc-platform on http://localhost:${PORT}  (sandbox: ${app.sandboxKind}, engine: ${app.engineKind})`));
     // A deploy (or scale-down) asks this process to stop. Runs it started are still working in their own pods and call

@@ -102,7 +102,7 @@ export async function ssoSignIn(
     profile: { email: string; name?: string; provider: 'google' | 'github'; login?: string; githubId?: number },
     /** A pending invitation for this (verified) email: join that workspace instead of creating one. */
     invite?: { tenantId: string; role: User['role'] } | null,
-): Promise<AuthResult & { created: boolean; firstProof?: boolean }> {
+): Promise<AuthResult & { created: boolean; firstProof?: boolean; joinedByInvite?: boolean }> {
     const email = (profile.email || '').trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw new UserError('the identity provider did not return a valid email address');
     const rows = await store.listUsersByEmail(email);
@@ -131,7 +131,7 @@ export async function ssoSignIn(
         const tenant = await store.getTenant(invite.tenantId);
         if (!tenant) throw new UserError('that invitation is no longer valid');
         const user = await new TenantContext(store, tenant.id).createUser({ email, role: invite.role, name: profile.name, authProvider: profile.provider, emailVerified: true, ...(gh || {}) });
-        return { tenant, user, token: issueSession(user).token, created: true };
+        return { tenant, user, token: issueSession(user).token, created: true, joinedByInvite: true };
     }
     const who = (profile.name || email.split('@')[0]).trim().slice(0, 40) || 'My';
     const wsName = `${who}'s workspace`;

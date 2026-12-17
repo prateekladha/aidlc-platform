@@ -270,7 +270,7 @@ a{color:inherit;text-decoration:none}
   --shadow-lg:0 2px 8px rgba(0,0,0,.5),0 40px 90px -20px rgba(0,0,0,.85);
   --font-k:"Space Grotesk",system-ui,sans-serif;
   background:#0b0f14;color:var(--fg);color-scheme:dark;overflow-x:clip}
-#s-home .logo{background:linear-gradient(135deg,#7CF29B,#43c96f)}
+#s-home .logo{background:linear-gradient(135deg,#7CF29B,#43c96f);color:#06321d}
 #s-home .btn.pri,#s-home .btn.good,#s-home .ksurfc .btn,#s-home .kinput .snd{color:#06321d!important}
 #s-home h1,#s-home h2,#s-home .kdisp{font-family:var(--font-k);font-weight:700;letter-spacing:-.5px}
 #s-home ::selection{background:rgba(124,242,155,.4);color:#fff}
@@ -1059,7 +1059,7 @@ a{color:inherit;text-decoration:none}
   --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.5);
   --shadow-lg:0 2px 8px rgba(0,0,0,.5),0 40px 90px -20px rgba(0,0,0,.85);
   color-scheme:dark;background:var(--bg);color:var(--fg)}
-#s-login .logo,#s-onboard .logo{background:linear-gradient(135deg,#7CF29B,#43c96f)}
+#s-login .logo,#s-onboard .logo{background:linear-gradient(135deg,#7CF29B,#43c96f);color:#06321d}
 #s-login .btn.pri,#s-onboard .btn.pri,#s-login .btn.good,#s-onboard .btn.good{color:var(--btn-ink)!important}
 #s-login .authbtn,#s-onboard .authbtn{color:var(--fg)}
 /* ===== theme-aware: dark is default & follows system; light via system or data-theme ===== */
@@ -1144,7 +1144,7 @@ a{color:inherit;text-decoration:none}
   <div class="authwrap">
     <a class="backlink" href="/"><span aria-hidden="true">←</span> Back</a>
     <div class="authcard">
-      <div class="brandlogo" id="brandHome" style="justify-content:center;margin-bottom:10px;cursor:pointer"><div class="logo">S</div><b>Sliploop</b></div>
+      <div class="brandlogo" id="brandHome" style="justify-content:center;margin-bottom:10px;cursor:pointer"><div class="logo"><svg viewBox="8 8 48 48" width="72%" height="72%" aria-hidden="true" style="display:block"><path d="M46.05 22.36 A17 17 0 1 0 46.05 41.64" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><circle cx="49" cy="32" r="4.6" fill="currentColor"/></svg></div><b>Sliploop</b></div>
       <h2 id="authTitle" style="text-align:center;font-size:20px;margin-bottom:4px">Welcome back</h2>
       <p id="authSub" style="text-align:center;color:var(--muted);font-size:13px;margin:0 0 22px">Sign in to your workspace</p>
       <button class="authbtn" id="sso-google" data-sso="google" hidden><svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true" style="flex:none"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg> Continue with Google</button>
@@ -1158,6 +1158,7 @@ a{color:inherit;text-decoration:none}
       <button class="btn pri block" id="authGo" style="margin-top:16px">Sign in</button>
       <div id="authErr" style="color:var(--crit);font-size:12px;margin-top:11px;text-align:center;min-height:14px;font-family:var(--font-m)"></div>
       <p style="text-align:center;font-size:12px;color:var(--faint);margin:18px 0 0" id="authAlt"></p>
+      <p style="text-align:center;font-size:11.5px;color:var(--faint);margin:12px 0 0">See how we handle your data in our <a href="/privacy" style="color:inherit;text-decoration:underline">privacy policy</a>.</p>
     </div>
   </div>
 </section>

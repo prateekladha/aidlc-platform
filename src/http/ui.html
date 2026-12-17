@@ -270,7 +270,8 @@ a{color:inherit;text-decoration:none}
   --shadow-lg:0 2px 8px rgba(0,0,0,.5),0 40px 90px -20px rgba(0,0,0,.85);
   --font-k:"Space Grotesk",system-ui,sans-serif;
   background:#0b0f14;color:var(--fg);color-scheme:dark;overflow-x:clip}
-#s-home .logo{background:linear-gradient(135deg,#7CF29B,#43c96f)}
+#s-home .logo{background:linear-gradient(135deg,#7CF29B,#43c96f);color:#06321d}
+.brand .logo{background:linear-gradient(135deg,#7CF29B,#43c96f);color:#06321d}
 #s-home .btn.pri,#s-home .btn.good,#s-home .ksurfc .btn,#s-home .kinput .snd{color:#06321d!important}
 #s-home h1,#s-home h2,#s-home .kdisp{font-family:var(--font-k);font-weight:700;letter-spacing:-.5px}
 #s-home ::selection{background:rgba(124,242,155,.4);color:#fff}
@@ -1001,6 +1002,10 @@ a{color:inherit;text-decoration:none}
 .approvers .ap.ok{border-color:var(--good);color:var(--good)}
 .approvers .ap.wait{border-color:var(--warn);color:var(--warn)}
 
+/* invite panel + toast */
+.invpop{position:fixed;top:62px;right:22px;z-index:60;width:min(380px,calc(100vw - 32px));background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;padding:14px;box-shadow:0 18px 40px rgba(0,0,0,.25)}
+.sltoast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);opacity:0;transition:opacity .25s,transform .25s;z-index:9999;background:#161d29;color:#eef2f7;border:1px solid #2d3a4d;border-radius:10px;padding:10px 14px;font-size:13px;max-width:calc(100vw - 32px)}
+.sltoast.on{opacity:1;transform:translateX(-50%) translateY(0)}
 /* ===================== onboarding wizard ===================== */
 .wiz{max-width:860px;margin:0 auto;padding:26px 22px 60px}
 .wizhead{display:flex;align-items:center;gap:12px;margin-bottom:22px}
@@ -1059,7 +1064,7 @@ a{color:inherit;text-decoration:none}
   --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.5);
   --shadow-lg:0 2px 8px rgba(0,0,0,.5),0 40px 90px -20px rgba(0,0,0,.85);
   color-scheme:dark;background:var(--bg);color:var(--fg)}
-#s-login .logo,#s-onboard .logo{background:linear-gradient(135deg,#7CF29B,#43c96f)}
+#s-login .logo,#s-onboard .logo{background:linear-gradient(135deg,#7CF29B,#43c96f);color:#06321d}
 #s-login .btn.pri,#s-onboard .btn.pri,#s-login .btn.good,#s-onboard .btn.good{color:var(--btn-ink)!important}
 #s-login .authbtn,#s-onboard .authbtn{color:var(--fg)}
 /* ===== theme-aware: dark is default & follows system; light via system or data-theme ===== */
@@ -1495,7 +1500,7 @@ body.noscroll{overflow:hidden}
   <div class="scrim" id="scrim"></div>
   <aside class="side">
     <div class="brand" id="brandHome" title="Tasks" style="display:flex;align-items:center;gap:10px;padding:16px 15px;border-bottom:1px solid var(--border);cursor:pointer">
-      <div class="logo">S</div>
+      <div class="logo"><svg viewBox="8 8 48 48" width="72%" height="72%" aria-hidden="true" style="display:block"><path d="M46.05 22.36 A17 17 0 1 0 46.05 41.64" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><circle cx="49" cy="32" r="4.6" fill="currentColor"/></svg></div>
       <div class="bmeta"><b style="font-family:var(--font-d)">Sliploop</b><div class="sub" style="font-size:11px;color:var(--muted)">autonomous delivery</div></div>
       <button class="navcollapse" id="navCollapse" title="Minimise the navigation" aria-label="Minimise or expand the navigation">«</button>
     </div>
@@ -1525,15 +1530,23 @@ body.noscroll{overflow:hidden}
       <div class="tt"><nav class="crumb" id="crumb" aria-label="Breadcrumb"><ol class="bc"><li><span class="bcws">workspace</span></li></ol></nav><h1 id="ptitle" style="font-size:18px">Tasks</h1></div>
       <div class="spacer" style="flex:1"></div>
       <button class="menubtn" id="themeBtn" style="display:inline-flex" aria-label="Theme" title="Theme: system">◐</button>
+      <button class="btn sm" id="inviteBtn" hidden title="Invite a teammate to this workspace">+ Invite</button>
       <button class="btn pri sm" id="newWorkBtn">+ New work</button>
     </header>
+    <div class="invpop" id="invpop" hidden role="dialog" aria-label="Invite a teammate">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-family:var(--font-d)">Invite to <span id="invpop-ws">this workspace</span></b><button class="linkbtn" id="invpop-x" style="margin-left:auto" aria-label="Close">✕</button></div>
+      <textarea class="inp" id="invpop-emails" rows="2" placeholder="name@company.com — several? one per line" autocomplete="off"></textarea>
+      <div class="setrow" style="margin-top:8px"><select class="inp" id="invpop-role" style="flex:1"><option value="member">Member</option><option value="manager">Approvals manager</option><option value="admin">Admin</option></select><button class="btn pri sm" id="invpop-send">Send</button></div>
+      <div class="setmsg" id="invpop-msg"></div>
+      <div class="hint" style="margin-top:6px">They get an email with a link that works once and expires in 7 days. Pending invitations are in Settings → Workspace.</div>
+    </div>
     <main class="content">
       <div class="hintbar" id="secnotice" hidden style="margin-bottom:14px;border-color:var(--warn)"><span>⚠</span> <span id="secnotice-text"></span> <button class="linkbtn" id="secnotice-review">Review settings</button> <button class="linkbtn" id="secnotice-dismiss">Dismiss</button></div>
 
       <!-- ONBOARDING (shown when no repo is connected) -->
       <section class="screen onbwrap" id="v-onboard" hidden>
-        <div class="hintbar" style="margin-bottom:14px"><span>✦</span> <span>Five short steps and your first pipeline can run. Everything here can be changed later in Settings.</span></div>
-        <div class="steps"><span>1 · Workspace</span><span>2 · Connect code</span><span>3 · Lifecycle package</span><span>4 · Models</span><span>5 · Governance</span></div>
+        <div class="hintbar" style="margin-bottom:14px"><span>✦</span> <span>A few short steps and your first pipeline can run. Everything here can be changed later in Settings.</span></div>
+        <div class="steps"><span>1 · Workspace</span><span>2 · Connect code</span><span>3 · Lifecycle package</span><span>4 · Models</span><span>5 · Governance</span><span>6 · Invite team</span></div>
         <div class="card" style="margin-bottom:16px">
           <div class="section-h"><h2>1 · Workspace</h2></div>
           <label class="tag" for="o-ws">Workspace name</label>
@@ -1599,6 +1612,13 @@ body.noscroll{overflow:hidden}
           <div id="o-autogates" class="checks"></div>
           <label class="check" style="margin-top:12px"><input type="checkbox" id="o-selfblock" checked> <span>Block self-approval on the pull-request and merge gates once the workspace has more than one person</span></label>
         </div>
+        <div class="card" id="o-invsec">
+          <div class="section-h"><h2>6 · Invite your team <span class="dim" style="font-size:12px;font-weight:400">optional</span></h2></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">Work moves faster with a reviewer: gates can need someone other than the person who asked. Add their emails — they get an invitation to this workspace.</p>
+          <textarea class="inp" id="o-invemails" rows="3" placeholder="one email per line, e.g. priya@company.com" autocomplete="off"></textarea>
+          <div class="setrow" style="margin-top:8px"><label class="tag" for="o-invrole" style="margin:0">Their role</label><select class="inp" id="o-invrole" style="flex:0 0 170px"><option value="member">Member</option><option value="manager">Approvals manager</option><option value="admin">Admin</option></select></div>
+          <div class="hint" id="o-invnote"></div>
+        </div>
         <button class="btn pri" id="o-go">Finish setup →</button>
         <div id="o-err" class="errbox"></div>
       </section>
@@ -1629,6 +1649,7 @@ body.noscroll{overflow:hidden}
           </div>
           <div class="setrow" id="n-reporow" hidden style="margin-top:12px"><label class="tag" for="n-repo" style="margin:0;flex:none">Repository</label><select class="inp" id="n-repo"></select></div>
           <div class="setrow" style="margin-top:12px"><label class="tag" for="n-pkg" style="margin:0;flex:none">Start from</label><select class="inp" id="n-pkg"><option value="">An idea — run the workspace's pipeline</option></select></div>
+          <label class="check" style="margin-top:10px"><input type="checkbox" id="n-cheap"> <span>Run when cheap — only during the model's off-peak hours (DeepSeek: about half price). Fine for anything that isn't urgent; you can start it now any time.</span></label>
           <div class="hint" id="n-pkghint" hidden style="margin-top:6px"></div>
           <div class="setrow" id="n-branchrow" hidden style="margin-top:8px"><label class="tag" for="n-branch" style="margin:0;flex:none">Your branch</label><input class="inp" id="n-branch" maxlength="200" placeholder="feature/my-change" autocomplete="off" spellcheck="false"></div>
           <div class="attach"><label class="linkbtn" style="margin-left:0">📎 Attach reference<input type="file" id="n-file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/*,.md,.json,.yaml,.yml,.csv"></label><span class="files" id="n-files"></span></div>
@@ -1900,6 +1921,7 @@ body.noscroll{overflow:hidden}
           <div class="setrow"><select class="inp" id="s-approvals" style="flex:0 0 220px"><option value="1">1 approver</option><option value="2">2 different approvers</option><option value="3">3 different approvers</option></select></div>
           <h3 class="seth">Runs where work starts</h3>
           <label class="check"><input type="checkbox" id="s-autofix"> <span>When CI fails on the connected repository, open a gated fix automatically (needs the GitHub App)</span></label>
+          <label class="check"><input type="checkbox" id="s-cheapauto"> <span>Run automatic work — CI fixes, schedules, production signals — only in the model's off-peak hours (DeepSeek: about half price)</span></label>
           <div class="actions"><button class="btn" id="s-govsave">Save governance</button></div>
           <div class="setmsg" id="s-govmsg"></div>
         </div>
@@ -2485,6 +2507,7 @@ function drawAccountWorkspaces(){
 function applyIdentity(me){
   S.tenant=me.tenant; S.user=me.user; S.session=me.session||null;
   S.tid=me.tenant.id; S.uid=me.user.id; setTimeout(liveStart,0); S.role=me.user.role; S.ws=me.tenant.name; S.email=me.user.email;
+  $('inviteBtn').hidden=!(S.role==='owner'||S.role==='admin');   // inviting is for owners and admins
   refreshCrumbs(); $('wsName').textContent=me.tenant.name; $('wsDot').textContent=(me.tenant.name||'W').charAt(0).toUpperCase(); $('wsRole').textContent=roleName(me.user.role); loadWorkspaces();
   $('uemail').textContent=me.user.email; $('uemail').title=me.user.email;
   var nm=String(me.user.name||'').trim(); $('uname').textContent=nm||me.user.email; $('uname').title=nm||me.user.email; $('uemail').hidden=!nm;
@@ -2527,6 +2550,24 @@ var SM_STAGES=['triage','prd','ux','dev','fix','testing','deploy'];
 function setMsg(id,text,ok){ var el=$(id); if(!el) return; el.textContent=text?(ok?'✓ ':'✗ ')+text:''; el.className='setmsg '+(text?(ok?'ok':'err'):''); }
 function fmtDate(v){ var d=new Date(v); return isNaN(d)?'—':d.toLocaleDateString([], {dateStyle:'medium'}); }
 function isAdmin(){ return S.role==='owner'||S.role==='admin'; }
+/** A short message at the bottom of the screen. */
+function toast(msg){ var t=document.createElement('div'); t.className='sltoast'; t.textContent=msg; document.body.appendChild(t); requestAnimationFrame(function(){ t.classList.add('on'); }); setTimeout(function(){ t.classList.remove('on'); setTimeout(function(){ t.remove(); },300); },5200); }
+/** Invite from anywhere: the button in the top bar (owners and admins). */
+(function(){
+  var pop=$('invpop');
+  $('inviteBtn').onclick=function(){ pop.hidden=!pop.hidden; if(!pop.hidden){ $('invpop-ws').textContent=S.ws||'this workspace'; setMsg('invpop-msg',''); $('invpop-emails').focus(); } };
+  $('invpop-x').onclick=function(){ pop.hidden=true; };
+  document.addEventListener('keydown',function(e){ if(e.key==='Escape') pop.hidden=true; });
+  $('invpop-send').onclick=async function(){
+    var emails=($('invpop-emails').value||'').split(/[\s,;]+/).map(function(x){return x.trim()}).filter(Boolean), bad=emails.filter(function(x){return !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)});
+    if(!emails.length){ setMsg('invpop-msg','Enter an email',false); return; } if(bad.length){ setMsg('invpop-msg','Not an email: '+bad.join(', '),false); return; }
+    var b=$('invpop-send'); b.disabled=true; var ok=0, failed=[];
+    for(var i=0;i<Math.min(emails.length,20);i++){ try{ await api(T+S.tid+'/users/invites',{email:emails[i],role:$('invpop-role').value}); ok++; }catch(e){ failed.push(emails[i]+': '+e.message); } }
+    b.disabled=false;
+    if(failed.length) setMsg('invpop-msg',(ok?'Invited '+ok+'. ':'')+failed.join('; '),false);
+    else { setMsg('invpop-msg','Invited '+ok+' — they will get an email',true); $('invpop-emails').value=''; if(window.slTrack) slTrack('invite_sent',{count:ok}); }
+  };
+})();
 function canGates(){ return isAdmin()||S.role==='manager'; }   // approvals managers: groups and who decides which gate
 function roleName(r){ return r==='manager'?'approvals manager':r; }
 async function saveAct(btn,msgId,fn,okText){
@@ -2704,7 +2745,7 @@ async function loadGov(){
     [].forEach.call(document.querySelectorAll('#s-groups .grp'),function(el){ var id=el.getAttribute('data-grp');
       el.querySelector('.grpsave').onclick=function(){ saveAct(this,'s-grpmsg',async function(){ await api(T+S.tid+'/groups/'+encodeURIComponent(id),{name:el.querySelector('.grpname').value.trim(),members:[].slice.call(el.querySelectorAll('.checks input:checked')).map(function(i){return i.value})}); await loadGov(); },'Group saved'); };
       el.querySelector('.grpdel').onclick=function(){ saveAct(this,'s-grpmsg',async function(){ await api(T+S.tid+'/groups/'+encodeURIComponent(id),null,'DELETE'); await loadGov(); },'Group deleted — its gates follow the ordinary rule again'); }; });
-    $('s-selfblock').checked=g.blockSelfApproval; $('s-approvals').value=String(g.approvalsRequired); $('s-autofix').checked=g.autoFixCi;
+    $('s-selfblock').checked=g.blockSelfApproval; $('s-approvals').value=String(g.approvalsRequired); $('s-autofix').checked=g.autoFixCi; $('s-cheapauto').checked=!!g.cheapAuto;
     ['s-selfblock','s-approvals','s-autofix','s-govsave','s-pkgsave'].forEach(function(id){ $(id).disabled=!admin; }); $('s-govsave').disabled=!gm;
     if(!admin){ if(gm){ $('s-govmsg').className='setmsg'; $('s-govmsg').textContent='As an approvals manager you can change approver groups per gate here. The other settings belong to owners and admins.'; } else setMsg('s-govmsg','Only an owner or admin can change governance',false); setMsg('s-pkgmsg','Only an owner or admin can change the package',false); }
   }catch(e){ if(e.message!=='session expired') setMsg(STAB==='lifecycle'?'s-pkgmsg':'s-govmsg',e.message,false); }
@@ -2713,7 +2754,7 @@ $('s-pkgsave').onclick=function(){ saveAct($('s-pkgsave'),'s-pkgmsg',async funct
 $('s-govsave').onclick=function(){ saveAct($('s-govsave'),'s-govmsg',async function(){
   var vals=function(id){ return [].slice.call(document.querySelectorAll('#'+id+' input:checked')).map(function(x){return x.value}); };
   var gg={}; [].forEach.call(document.querySelectorAll('#s-gategroups .ggrow'),function(r){ gg[r.getAttribute('data-gate')]=[].slice.call(r.querySelectorAll('input:checked')).map(function(i){return i.value}); });
-  await api(T+S.tid+'/governance',{gateGroups:gg,autoApproveStages:vals('s-autogates'),adminOnlyGates:vals('s-admingates'),blockSelfApproval:$('s-selfblock').checked,approvalsRequired:Number($('s-approvals').value),autoFixCi:$('s-autofix').checked});
+  await api(T+S.tid+'/governance',{gateGroups:gg,autoApproveStages:vals('s-autogates'),adminOnlyGates:vals('s-admingates'),blockSelfApproval:$('s-selfblock').checked,approvalsRequired:Number($('s-approvals').value),autoFixCi:$('s-autofix').checked,cheapAuto:$('s-cheapauto').checked});
 },'Governance saved'); };
 async function loadModels(){
   var admin=isAdmin();
@@ -2991,6 +3032,7 @@ function openOnboard(o){
   if(S.repo && S.instKind==='token'){ $('o-repo').value=S.repo; }
   setMode(hasApp && (S.mode==='app' || S.instKind!=='token') ? 'app' : 'token');
   $('o-ws').value=S.ws||''; $('o-ws').disabled=!isAdmin();
+  $('o-invsec').hidden=!isAdmin();   // only owners and admins invite
   var pickAcct=function(v){ OB_ACCT=v; document.querySelectorAll('#o-acct .pill').forEach(function(b){ b.classList.toggle('on',b.getAttribute('data-v')===v); }); $('o-orgrow').hidden=v!=='organisation'; };
   document.querySelectorAll('#o-acct .pill').forEach(function(b){ b.onclick=function(){ pickAcct(b.getAttribute('data-v')); }; });
   OB_PROF=false; ['o-company','o-team'].forEach(function(id){ $(id).disabled=!isAdmin(); });
@@ -3037,6 +3079,11 @@ $('o-go').onclick=async function(){ var btn=$('o-go'); $('o-err').textContent=''
     }
     $('o-tok').value=''; $('o-key').value='';
     await refreshWorkspace();
+    // Invitations last: one that fails (a typo, a limit) never undoes the setup — it is said, and can be sent again from Invite.
+    var emails=($('o-invemails').value||'').split(/[\s,;]+/).map(function(x){return x.trim()}).filter(function(x){return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)}).slice(0,20), failed=[];
+    if(isAdmin()) for(var k=0;k<emails.length;k++){ try{ await api(T+S.tid+'/users/invites',{email:emails[k],role:$('o-invrole').value}); }catch(ie){ failed.push(emails[k]+' ('+ie.message+')'); } }
+    if(failed.length) toast('Some invitations were not sent: '+failed.join('; ')+' — use Invite at the top to try again');
+    else if(emails.length) toast('Invited '+emails.length+' teammate'+(emails.length>1?'s':''));
     go('tasks');
   }catch(e){ $('o-err').textContent='✗ '+e.message; }
   btn.style.opacity='1'; btn.style.pointerEvents='';
@@ -3440,7 +3487,7 @@ $('n-go').onclick=async function(){ var btn=$('n-go'); $('n-err').textContent=''
   if(text.length<10){ $('n-err').textContent='✗ Describe the change in a sentence or two'; return; }
   btn.disabled=true;
   try{
-    var sub=await api(T+S.tid+'/work-items',{repoId:($('n-reporow').hidden?S.repoId:$('n-repo').value)||S.repoId,title:text.split('\n')[0].slice(0,80),rawRequest:text,attachmentIds:NFILES.ids(),lifecyclePackage:$('n-pkg').value||undefined,startBranch:($('n-pkg').value==='code_to_production'?$('n-branch').value.trim():'')||undefined});
+    var sub=await api(T+S.tid+'/work-items',{repoId:($('n-reporow').hidden?S.repoId:$('n-repo').value)||S.repoId,title:text.split('\n')[0].slice(0,80),rawRequest:text,attachmentIds:NFILES.ids(),lifecyclePackage:$('n-pkg').value||undefined,startBranch:($('n-pkg').value==='code_to_production'?$('n-branch').value.trim():'')||undefined,whenCheap:$('n-cheap').checked||undefined});
     $('n-intent').value=''; $('n-branch').value=''; $('n-pkg').value=''; pkgPick(); NFILES.clear();
     openWork(sub.workItemId);
   }catch(e){ $('n-err').textContent='✗ '+e.message; }
@@ -3975,7 +4022,7 @@ function renderRight(){
   $('c-convstate').className='chip '+m[0]; $('c-convstate').textContent=m[1];
   var pr=prOf(v.prUrl), can=v.canDecide;
   if(isRunning()){
-    h=isWaitingForSlot()?'<div class="gatebox"><div class="gh"><b>Waiting for a free slot</b></div><p class="gp">This workspace is already running as many steps as it allows at once. This work item starts by itself when one finishes.</p></div>':'<div class="gatebox run"><div class="gh"><span class="spin"></span><b>Working on '+esc(sl(v.stage||'triage'))+'…</b></div><div class="ticker">'+esc(tickerText())+'</div><p class="gp">Each step runs in its own isolated sandbox and stops at the next human gate.</p></div>';
+    h=(C.view.offpeakAt?'<div class="gatebox"><div class="gh"><b>Waiting for off-peak hours</b></div><p class="gp">This work item runs when cheap: it starts by itself at about <b>'+esc(new Date(C.view.offpeakAt).toLocaleString([], {weekday:'short',hour:'2-digit',minute:'2-digit'}))+'</b>, when the model is about half price.</p><div class="actions"><button class="btn pri sm" id="g-runnow">Run now</button></div><div class="setmsg" id="g-err"></div></div>':'')||(isWaitingForSlot()?'<div class="gatebox"><div class="gh"><b>Waiting for a free slot</b></div><p class="gp">This workspace is already running as many steps as it allows at once. This work item starts by itself when one finishes.</p></div>':'<div class="gatebox run"><div class="gh"><span class="spin"></span><b>Working on '+esc(sl(v.stage||'triage'))+'…</b></div><div class="ticker">'+esc(tickerText())+'</div><p class="gp">Each step runs in its own isolated sandbox and stops at the next human gate.</p></div>');
   } else if(v.status==='awaiting_input'){
     var round=(e.questions||[]).slice().reverse().filter(function(r){return !r.answeredAt})[0];
     if(round) h='<div class="gatebox"><div class="gh"><b>The '+esc(sl(round.stage))+' agent needs your input</b></div>'+round.questions.map(function(q,i){ return '<label class="ql">'+(i+1)+'. '+esc(q)+'</label><textarea class="inp" rows="2" data-ans="'+i+'"></textarea>'; }).join('')+'<div class="actions"><button class="btn pri sm" id="g-answer">Send answers</button></div><div class="setmsg" id="g-err"></div></div>';
@@ -4007,6 +4054,7 @@ function renderRight(){
   var b;
   on('g-approve',function(b){ act('gate',{decision:'approve'},b,'g-err'); });
   on('g-mergepr',async function(b){ b.disabled=true; setMsg('g-err','Merging on GitHub…',true); try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/merge-pr',{}); setMsg('g-err','Merged on GitHub',true); C.view.status='running'; C.follow=true; renderHeader(); renderRight(); refetch(250); }catch(e){ if(e.message!=='session expired') setMsg('g-err',e.message+(/behind|out-of-date|not up to date|update the branch/i.test(e.message)?' — the branch is probably behind its base: press Update branch, wait for its checks, then merge.':''),false); b.disabled=false; } });
+  on('g-runnow',async function(b){ b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/run-now',{}); setMsg('g-err','Starting…',true); refetch(500); }catch(e){ if(e.message!=='session expired') setMsg('g-err',e.message,false); b.disabled=false; } });
   on('g-updatepr',async function(b){ b.disabled=true; setMsg('g-err','Updating the branch on GitHub…',true); try{ var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/update-pr',{}); setMsg('g-err',r.note||'Updated',true); }catch(e){ if(e.message!=='session expired') setMsg('g-err',e.message,false); } b.disabled=false; });
   on('g-cifix',function(b){ act('ci-fix',{},b,'g-err'); });
   on('g-restart',function(b){ act('restart',{},b,'g-err'); });

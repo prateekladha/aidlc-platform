@@ -271,7 +271,7 @@ a{color:inherit;text-decoration:none}
   --shadow-lg:0 2px 8px rgba(0,0,0,.5),0 40px 90px -20px rgba(0,0,0,.85);
   --font-k:"Space Grotesk",system-ui,sans-serif;
   background:#0b0f14;color:var(--fg);color-scheme:dark;overflow-x:clip}
-#s-home .logo{background:linear-gradient(135deg,#7CF29B,#43c96f)}
+#s-home .logo{background:linear-gradient(135deg,#7CF29B,#43c96f);color:#06321d}
 #s-home .btn.pri,#s-home .btn.good,#s-home .ksurfc .btn,#s-home .kinput .snd{color:#06321d!important}
 #s-home h1,#s-home h2,#s-home .kdisp{font-family:var(--font-k);font-weight:700;letter-spacing:-.5px}
 #s-home ::selection{background:rgba(124,242,155,.4);color:#fff}
@@ -1171,13 +1171,14 @@ html,body{background:#0b0f14}
   <!-- sticky nav -->
   <nav class="knav">
     <div class="in">
-      <div class="brandlogo" data-to="#top"><div class="logo">S</div><b>Sliploop</b></div>
+      <div class="brandlogo" data-to="#top"><div class="logo"><svg viewBox="8 8 48 48" width="72%" height="72%" aria-hidden="true" style="display:block"><path d="M46.05 22.36 A17 17 0 1 0 46.05 41.64" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><circle cx="49" cy="32" r="4.6" fill="currentColor"/></svg></div><b>Sliploop</b></div>
       <div class="nlinks">
         <a data-to="#h-loop">Product</a>
         <a data-to="#h-packages">Lifecycle</a>
         <a data-to="#h-gates">Governance</a>
         <a data-to="#h-models">Models</a>
         <a data-scroll="s-pricing">Pricing</a>
+        <a data-to="/blog">Blog</a>
         <a data-to="/docs">Docs</a>
       </div>
       <div class="sp"></div>
@@ -1592,6 +1593,16 @@ html,body{background:#0b0f14}
         <details class="kfq"><summary>Which models can I use? <span class="pl">+</span></summary><div class="ans">Claude, DeepSeek, Qwen, GLM and other OpenAI-compatible providers — on your own keys. You can route each stage to a different model: a frontier coder for Dev, a cheap model for PRD and the critic, a specialist for Test.</div></details>
         <details class="kfq"><summary>Can I start in the middle of the lifecycle? <span class="pl">+</span></summary><div class="ans">Yes. Bring your own PRD and design and the pipeline builds, tests and ships them without re-writing your spec. Bring your own code on a branch and it verifies and ships that. Or run the full loop from an idea, and choose whether it stops once the change ships.</div></details>
         <details class="kfq"><summary>How do humans stay in control? <span class="pl">+</span></summary><div class="ans">Auto-merge is off by default and self-approval is blocked. Each risky step routes to a named role — PRD approval, merge confirmation, RBAC deploy — and every decision is written to an append-only audit trail. Deploys are reversible by revert-PR; nothing force-pushes.</div></details>
+        <details class="kfq"><summary>How much does it cost? <span class="pl">+</span></summary><div class="ans">The Free plan runs the full pipeline with a daily cap on new work items; the Team plan removes the cap for 30 days at a time and never renews by itself. With your own model key you pay your provider directly. Without one, runs use the platform's model and debit prepaid credits by tokens used — input the provider serves from its prompt cache is charged at a tenth, and Sliploop keeps each agent's context cache-friendly so most of a long stage is charged that way.</div></details>
+        <details class="kfq"><summary>How does it work with GitHub pull requests? <span class="pl">+</span></summary><div class="ans">Every change arrives as a pull request opened by the Sliploop GitHub App. Review, approve, request changes, comment, merge or close it on GitHub or in Sliploop — the other side follows. Approvals on GitHub count under the same rules as approvals in Sliploop (who may decide, no self-approval, how many approvers) once the reviewer links their GitHub account.</div></details>
+        <details class="kfq"><summary>What happens when tests fail? <span class="pl">+</span></summary><div class="ans">The Testing stage runs your suite in the step's sandbox; red sends the work back to the builder with the real failures, a bounded number of times, before a person is asked. A failing CI run on a connected repository can open a gated fix by itself if you switch that on, and a failing check on a Sliploop pull request offers "Fix the CI failure" in one click.</div></details>
+        <details class="kfq"><summary>Which languages and stacks does it support? <span class="pl">+</span></summary><div class="ans">Any repository the agents can read and test from the command line: TypeScript/JavaScript, Python, Go, Java/Kotlin (Gradle), Ruby and more. It detects how your project installs and tests itself. Web front-ends get real-browser tests; native mobile builds rely on your own CI for now.</div></details>
+        <details class="kfq"><summary>Is Sliploop open source? <span class="pl">+</span></summary><div class="ans">Yes — the platform is licensed under the GNU AGPL-3.0. Use the hosted service at sliploop.dev, or read and audit the code it runs.</div></details>
+        <details class="kfq"><summary>How much does it cost? <span class="pl">+</span></summary><div class="ans">The Free plan runs the full pipeline with a daily cap on new work items; the Team plan removes the cap for 30 days at a time and never renews by itself. With your own model key you pay your provider directly. Without one, runs use the platform's model and debit prepaid credits by tokens used — input the provider serves from its prompt cache is charged at a tenth, and Sliploop keeps each agent's context cache-friendly so most of a long stage is charged that way.</div></details>
+        <details class="kfq"><summary>How does it work with GitHub pull requests? <span class="pl">+</span></summary><div class="ans">Every change arrives as a pull request opened by the Sliploop GitHub App. Review, approve, request changes, comment, merge or close it on GitHub or in Sliploop — the other side follows. Approvals on GitHub count under the same rules as approvals in Sliploop (who may decide, no self-approval, how many approvers) once the reviewer links their GitHub account.</div></details>
+        <details class="kfq"><summary>What happens when tests fail? <span class="pl">+</span></summary><div class="ans">The Testing stage runs your suite in the step's sandbox; red sends the work back to the builder with the real failures, a bounded number of times, before a person is asked. A failing CI run on a connected repository can open a gated fix by itself if you switch that on, and a failing check on a Sliploop pull request offers "Fix the CI failure" in one click.</div></details>
+        <details class="kfq"><summary>Which languages and stacks does it support? <span class="pl">+</span></summary><div class="ans">Any repository the agents can read and test from the command line: TypeScript/JavaScript, Python, Go, Java/Kotlin (Gradle), Ruby and more. It detects how your project installs and tests itself. Web front-ends get real-browser tests; native mobile builds rely on your own CI for now.</div></details>
+        <details class="kfq"><summary>Is Sliploop open source? <span class="pl">+</span></summary><div class="ans">Yes — the platform is licensed under the GNU AGPL-3.0. Use the hosted service at sliploop.dev, or read and audit the code it runs.</div></details>
       </div>
     </div>
   </section>
@@ -1613,14 +1624,14 @@ html,body{background:#0b0f14}
     <div class="kwrap">
       <div class="kfootgrid">
         <div class="fcol fbrand">
-          <div class="brandlogo" data-to="#top"><div class="logo">S</div><b style="color:#fff">Sliploop</b></div>
+          <div class="brandlogo" data-to="#top"><div class="logo"><svg viewBox="8 8 48 48" width="72%" height="72%" aria-hidden="true" style="display:block"><path d="M46.05 22.36 A17 17 0 1 0 46.05 41.64" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><circle cx="49" cy="32" r="4.6" fill="currentColor"/></svg></div><b style="color:#fff">Sliploop</b></div>
           <p>Autonomous, human-gated software delivery — the whole lifecycle, on the record.</p>
           <div class="kfootsoc"><i>⎇</i><i>in</i><i>X</i><i>▶</i></div>
         </div>
         <div class="fcol"><h6>Product</h6><a data-to="/app/tasks">Overview</a><a data-to="/app/tasks">Run console</a><a data-to="/app/prd">PRD studio</a><a data-to="/app/analytics">Analytics</a><a data-scroll="s-pricing">Pricing</a></div>
         <div class="fcol"><h6>Lifecycle</h6><a data-to="#h-packages">Packages</a><a data-to="#h-surfaces">Intake</a><a data-to="#h-gates">Governance</a><a data-to="#h-models">Models</a><a data-to="/docs#security">Security</a></div>
-        <div class="fcol"><h6>Resources</h6><a data-to="/docs">Docs</a><a data-to="/docs#changelog">Changelog</a><a data-to="/docs#api">API</a><a data-to="/status">Status</a><a data-to="/docs#quickstart">Guides</a></div>
-        <div class="fcol"><h6>Company</h6><a data-to="/contact">Contact</a></div>
+        <div class="fcol"><h6>Resources</h6><a data-to="/blog">Blog</a><a data-to="/docs">Docs</a><a data-to="/docs#changelog">Changelog</a><a data-to="/docs#api">API</a><a data-to="/status">Status</a><a data-to="/docs#quickstart">Guides</a></div>
+        <div class="fcol"><h6>Company</h6><a data-to="/contact">Contact</a><a data-to="/privacy">Privacy</a></div>
       </div>
       <div class="kfootbot">
         <span>© 2026 Sliploop</span>

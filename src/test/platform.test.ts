@@ -1347,7 +1347,7 @@ it('gates: role checks, one step at a time, and no reaching into another workspa
         // Governance is an owner/admin setting, and it is audited.
         assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: m.token, body: { autoApproveStages: ['prd'] } })).status, 403);
         const g = await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: w.token, body: { autoApproveStages: ['prd', 'nonsense'], adminOnlyGates: ['pr_approval'] } });
-        assert.deepStrictEqual(g.json.governance, { autoApproveStages: ['prd'], adminOnlyGates: ['pr_approval'], gateGroups: {}, lifecyclePackage: 'full', blockSelfApproval: true, approvalsRequired: 1, autoFixCi: false });
+        assert.deepStrictEqual(g.json.governance, { autoApproveStages: ['prd'], adminOnlyGates: ['pr_approval'], gateGroups: {}, lifecyclePackage: 'full', blockSelfApproval: true, approvalsRequired: 1, autoFixCi: false, cheapAuto: false });
         assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/audit`, { token: m.token })).status, 403);
     } finally { process.env.AIDLC_FAKE_STEP_MS = prev; }
 });
@@ -3426,4 +3426,153 @@ it('github link: a signed-in person links their GitHub account (their email need
     me = (await call(h.base, 'GET', '/v1/auth/me', { token: w.token })).json.user;
     assert.strictEqual(me.githubId, undefined);
     delete (h.idp.github as any).id; h.idp.github.login = 'ada'; h.idp.github.emails = [{ email: 'ada@example.test', primary: true, verified: true }];
+});
+
+it('public surface: icons, share cards, robots/sitemap/llms.txt, structured FAQ, and analytics only when configured', async () => {
+    const h = await harness();
+    const get = (p: string) => fetch(h.base + p);
+    for (const p of ['/favicon.ico', '/favicon.svg', '/apple-touch-icon.png', '/assets/og.jpg', '/assets/icon-512.png', '/site.webmanifest']) assert.strictEqual((await get(p)).status, 200, p);
+    for (const p of ['/assets/..%2Fapp.ts', '/assets/secret.png', '/assets/logo.svg.bak']) assert.notStrictEqual((await get(p)).status, 200, `${p} is not served`);
+    const robots = await (await get('/robots.txt')).text(); assert.match(robots, /Disallow: \/app\$\nDisallow: \/app\/\n/); assert.match(robots, /Sitemap: https?:\/\/[^\s]+\/sitemap\.xml/);
+    assert.match(await (await get('/sitemap.xml')).text(), /<loc>[^<]+\/docs<\/loc>/);
+    assert.match(await (await get('/llms.txt')).text(), /^# Sliploop\n\n> /);
+    // The blog: a list, a page per post with its own structured data, in the sitemap and llms.txt; nothing else under /blog.
+    const { POSTS } = await import('../http/blog/posts');
+    const list = await (await get('/blog')).text();
+    for (const x of POSTS) assert.ok(list.includes(`href="/blog/${x.slug}"`), x.slug);
+    const one = await (await get(`/blog/${POSTS[0].slug}`)).text();
+    assert.match(one, /"@type":"BlogPosting"/); assert.match(one, new RegExp(`<link rel="canonical" href="[^"]+/blog/${POSTS[0].slug}">`)); assert.ok(!one.includes('{{'), 'template fully filled');
+    assert.strictEqual((await get('/blog/no-such-post')).status, 404);
+    assert.ok((await (await get('/sitemap.xml')).text()).includes(`/blog/${POSTS[0].slug}</loc>`));
+    assert.match(await (await get('/llms.txt')).text(), /## Blog\n- \[/);
+    const home = await get('/'), html = await home.text();
+    assert.match(html, /<meta property="og:image" content="[^"]+\/assets\/og\.jpg">/); assert.match(html, /<meta name="twitter:card" content="summary_large_image">/); assert.match(html, /<link rel="canonical" href="[^"]+\/">/);
+    const ld = JSON.parse(/<script nonce="[^"]+" type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html)![1].replace(/\\u003c/g, '<'));
+    const faq = ld.find((x: any) => x['@type'] === 'FAQPage');
+    assert.strictEqual(faq.mainEntity.length, (html.match(/<details class="kfq"/g) || []).length, 'the structured FAQ is the page\'s own FAQ');
+    assert.ok(faq.mainEntity.some((q: any) => q.name === 'Is Sliploop open source?'));
+    assert.ok(!/bzrcdn\.openai\.com/.test(home.headers.get('content-security-policy') || ''), 'no analytics unless configured');
+    // The app itself is not indexed.
+    const w = await newWorkspace(h, 'Seo');
+    assert.match(await (await fetch(h.base + '/app', { headers: { cookie: `aidlc_session=${w.token}` } })).text(), /<meta name="robots" content="noindex, nofollow">|<meta property="og:/);
+    // Configured: the OpenAI pixel loads, and only its origin is added to the script policy.
+    process.env.AIDLC_OPENAI_PIXEL_ID = 'px_test_123';
+    try {
+        const r = await get('/'); const t = await r.text();
+        assert.match(t, /oaiq\("init",\{pixelId:"px_test_123"\}\)/); assert.match(r.headers.get('content-security-policy') || '', /script-src 'nonce-[^']+' https:\/\/checkout\.razorpay\.com https:\/\/bzrcdn\.openai\.com;/);
+        // Never in the signed-in app (PRDs, code and settings stay out of third parties) — except the one load that reports a sign-up.
+        const w = await newWorkspace(h); const { cookie } = await browserLogin(h, w.email);
+        const app = await call(h.base, 'GET', '/app', { headers: { cookie } });
+        assert.strictEqual(app.status, 200); assert.ok(!/oaiq\("init"|bzrcdn/.test(app.text), 'no pixel in the app'); assert.ok(!/bzrcdn/.test(String(app.headers.get('content-security-policy') || '')), 'app script policy unchanged');
+        assert.ok(!/oaiq\("init"/.test(await (await get('/signin')).text()), 'never on sign-in (its address can carry an invitation token)');
+        assert.match(t, /SLSECRET=/, 'public pages skip analytics when the address carries a token-like parameter');
+        assert.match(t, /OA=\{lead:'lead_created',sign_up:'registration_completed'\}/, 'the pixel gets OpenAI\'s standard event names');
+    } finally { delete process.env.AIDLC_OPENAI_PIXEL_ID; }
+});
+
+it('growth signals: a sign-up tells the operator on Telegram and OpenAI Ads + PostHog from the server; PostHog through our own /relay', async () => {
+    const http = await import('node:http');
+    const ph: Array<{ method: string; url: string; cookie?: string; xff?: string; body: string }> = [];
+    const srv = http.createServer(async (req, res) => { const c: Buffer[] = []; for await (const x of req) c.push(x as Buffer); ph.push({ method: req.method!, url: req.url!, cookie: req.headers.cookie, xff: req.headers['x-forwarded-for'] as string, body: Buffer.concat(c).toString() });
+        if (req.url === '/static/array.js') { res.writeHead(200, { 'Content-Type': 'application/javascript', 'Set-Cookie': 'evil=1' }); return res.end('/*posthog*/'); }
+        if (req.url === '/flags/') { res.writeHead(302, { Location: 'https://evil.example/' }); return res.end(); }
+        if (req.url === '/decide/') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<script>alert(1)</script>'); }
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"status":1}'); });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const env = { AIDLC_POSTHOG_KEY: 'phc_test', AIDLC_POSTHOG_HOST: `http://127.0.0.1:${(srv.address() as any).port}`, AIDLC_OPENAI_PIXEL_ID: 'px_1', AIDLC_OPENAI_CONVERSIONS_API_KEY: 'conv_key', AIDLC_LEADS_TELEGRAM_BOT_TOKEN: '123456:abcdefghijklmnopqrstuvwxyz', AIDLC_LEADS_TELEGRAM_CHAT_ID: '-100123' };
+    const keep: Record<string, string | undefined> = {}; for (const k of Object.keys(env)) { keep[k] = process.env[k]; process.env[k] = (env as any)[k]; }
+    const out: Array<{ url: string; body: any; auth?: string }> = []; const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (u: any, o: any) => { const url = String(u); if (/api\.telegram\.org|bzr\.openai\.com/.test(url)) { out.push({ url, body: JSON.parse(o.body), auth: o.headers?.Authorization }); return new Response('{"ok":true}', { status: 200 }); } return realFetch(u, o); }) as any;
+    try {
+        const { clearSettingsCache } = await import('../config/secrets'); clearSettingsCache?.();
+        const h = await harness();
+        // Public pages load PostHog's own loader from our /relay, its scripts carrying the page nonce; the policy does not widen.
+        const home = await call(h.base, 'GET', '/');
+        assert.match(home.text, /api_host:location\.origin\+'\/relay'/); assert.match(home.text, /disable_external_dependency_loading:true,opt_in_site_apps:false/, 'nothing PostHog fetches later runs on our origin');
+        assert.ok(!/127\.0\.0\.1/.test(String(home.headers.get('content-security-policy'))), 'no PostHog host in the script policy');
+        // The relay forwards only to PostHog, never our cookies, never a redirect.
+        const js = await call(h.base, 'GET', '/relay/static/array.js', { headers: { cookie: 'aidlc_session=SECRET; ph_phc_test_posthog=x' } });
+        assert.strictEqual(js.status, 200); assert.strictEqual(js.text, '/*posthog*/');
+        assert.ok(!ph.at(-1)!.cookie, 'our cookies are not forwarded'); assert.ok(!js.headers.get('set-cookie'), 'PostHog cannot set cookies on our domain');
+        const ev = await call(h.base, 'POST', '/relay/e/?ip=1', { raw: '{"event":"$pageview"}', headers: { 'content-type': 'application/json' } });
+        assert.strictEqual(ev.status, 200); assert.deepStrictEqual([ph.at(-1)!.method, ph.at(-1)!.url, ph.at(-1)!.body], ['POST', '/e/?ip=1', '{"event":"$pageview"}']); assert.ok(ph.at(-1)!.xff, 'client address forwarded for location');
+        assert.strictEqual((await call(h.base, 'GET', '/relay/flags/')).status, 502, 'redirects are not followed or passed on');
+        const html = await call(h.base, 'GET', '/relay/decide/');
+        assert.strictEqual(html.status, 502, 'never serves a document from PostHog on our origin'); assert.ok(!/alert/.test(html.text));
+        assert.match(String(js.headers.get('content-security-policy')), /sandbox/, 'relay responses are inert');
+        for (const other of ['/relay/html/x', '/relay/api/projects/', '/relay/array/phc_someone_else/config']) assert.strictEqual((await call(h.base, 'GET', other)).status, 404, `${other}: only the SDK's own paths`);
+        for (const bad of ['/relay//evil.example/x', '/relay/../v1/me', '/relay/%2e%2e/x']) assert.strictEqual((await call(h.base, 'GET', bad)).status, 404, bad);
+        // A misconfigured host answers 503 — it never takes the server down.
+        process.env.AIDLC_POSTHOG_HOST = 'us.i.posthog.com'; const { clearSettingsCache: cs } = await import('../config/secrets'); cs?.();
+        assert.strictEqual((await call(h.base, 'POST', '/relay/e/', { raw: '{}' })).status, 503);
+        assert.strictEqual((await call(h.base, 'GET', '/healthz')).status, 200, 'still serving');
+        process.env.AIDLC_POSTHOG_HOST = env.AIDLC_POSTHOG_HOST; cs?.();
+        // The pixel's init runs only inside the guard (a token-like address never throws or loads it).
+        process.env.AIDLC_OPENAI_PIXEL_ID = 'px_1';
+        const vm = await import('node:vm'); const homeNow = await call(h.base, 'GET', '/');
+        const inline = [...homeNow.text.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map((x) => x[1]).find((x) => x.includes('SLSECRET'))!;
+        const sandbox: any = { location: { href: 'https://sliploop.dev/contact?code=abc', origin: 'https://sliploop.dev' }, document: { referrer: '', currentScript: null, cookie: '' }, URL, URLSearchParams };
+        sandbox.window = sandbox; vm.runInNewContext(inline, sandbox);
+        assert.strictEqual(typeof sandbox.slTrack, 'function', 'the rest of the script still ran'); assert.strictEqual(sandbox.oaiq, undefined, 'no pixel on a token-like address');
+        // A sign-up: Telegram to the operator, OpenAI registration_completed (hashed email, ad click reference), PostHog sign_up.
+        const email = `New.Person${Date.now()}@Example.test`;
+        const su = await call(h.base, 'POST', '/v1/auth/signup', { body: { email, password: 'correct horse battery', workspaceName: 'Acme Labs', name: 'Nia Person' }, headers: { cookie: `__oppref=click_abc; __obref=br_1; ph_phc_test_posthog=${encodeURIComponent(JSON.stringify({ distinct_id: 'anon_42' }))}`, 'user-agent': 'UA/1' } });
+        assert.strictEqual(su.status, 201); await new Promise((r) => setTimeout(r, 300));
+        const tg = out.find((x) => /telegram/.test(x.url))!; assert.ok(tg, 'Telegram told');
+        assert.strictEqual(tg.body.chat_id, '-100123'); assert.match(tg.body.text, /New Sliploop sign-up/); assert.match(tg.body.text, /Acme Labs/); assert.match(tg.body.text, /email \+ password · came from a ChatGPT ad/);
+        const oa = out.find((x) => /bzr\.openai\.com\/v1\/events\?pid=px_1/.test(x.url))!; assert.ok(oa, 'OpenAI told'); assert.strictEqual(oa.auth, 'Bearer conv_key');
+        const e0 = oa.body.events[0];
+        assert.strictEqual(e0.type, 'registration_completed'); assert.deepStrictEqual(e0.data, { type: 'customer_action' }); assert.strictEqual(e0.action_source, 'web'); assert.strictEqual(e0.oppref, 'click_abc');
+        assert.strictEqual(e0.user.emails_sha256[0], crypto.createHash('sha256').update(email.toLowerCase()).digest('hex'), 'normalised + hashed, never raw');
+        assert.ok(!JSON.stringify(oa.body).includes(email.toLowerCase()), 'the email itself is never sent'); assert.strictEqual(e0.user.obref, 'br_1');
+        const phSignup = ph.find((x) => x.url === '/capture/'); assert.ok(phSignup); assert.deepStrictEqual([JSON.parse(phSignup!.body).event, JSON.parse(phSignup!.body).distinct_id], ['sign_up', 'anon_42']);
+        // A lead: lead_created with an id the page passes to the pixel (OpenAI keeps one).
+        const lead = await call(h.base, 'POST', '/v1/contact', { body: { name: 'Lee', email: 'lee@example.test', topic: 'walkthrough', message: 'hi' } });
+        assert.strictEqual(lead.status, 201); await new Promise((r) => setTimeout(r, 200));
+        const ol = out.filter((x) => /bzr/.test(x.url)).at(-1)!; assert.strictEqual(ol.body.events[0].type, 'lead_created'); assert.strictEqual(ol.body.events[0].id, lead.json.id);
+    } finally { globalThis.fetch = realFetch; for (const k of Object.keys(env)) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } srv.close(); const { clearSettingsCache } = await import('../config/secrets'); clearSettingsCache?.(); }
+});
+
+it('run when cheap: waits for off-peak hours (shown with its start time), Run now starts it, off-peak it starts at once', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Cheap'); const repo = await connectTokenRepo(h, w);
+    const T = `/v1/tenants/${w.tid}`;
+    await call(h.base, 'POST', `${T}/config`, { token: w.token, body: { overrides: { modelProvider: 'deepseek', model: 'deepseek-flash' } } });
+    const keep = process.env.AIDLC_PEAK_WINDOWS;
+    try {
+        process.env.AIDLC_PEAK_WINDOWS = '0-6@00:00-24:00';   // always peak, for the test
+        const r = await call(h.base, 'POST', `${T}/work-items`, { token: w.token, body: { repoId: repo.id, rawRequest: 'Add a GET /api/health endpoint with a regression test', whenCheap: true } });
+        const wid = r.json.workItemId;
+        await sleep(300);
+        let v = (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json;
+        assert.strictEqual(v.status, 'queued'); assert.ok(v.offpeakAt && Date.parse(v.offpeakAt) > Date.now(), 'waiting, with when it will start');
+        assert.strictEqual((await h.store.listRuns(w.tid)).filter((x: any) => x.workItemId === wid).length, 0, 'nothing ran');
+        assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/run-now`, { token: w.token, body: {} })).status, 200);
+        v = await settled(h, w, wid);
+        assert.notStrictEqual(v.status, 'queued'); assert.ok((await h.store.listRuns(w.tid)).some((x: any) => x.workItemId === wid), 'Run now started it');
+        // A person's decision on a cheap item is never held for off-peak (it could be overwritten or replayed past its rules).
+        assert.strictEqual(v.status, 'awaiting_gate', 'stopped at its first gate');
+        {
+            const before = (await h.store.listRuns(w.tid)).filter((x: any) => x.workItemId === wid).length;
+            const v2 = await act(h, w, wid, 'gate', { decision: 'approve' });
+            assert.ok(!v2.offpeakAt); assert.ok((await h.store.listRuns(w.tid)).filter((x: any) => x.workItemId === wid).length > before, 'the approval ran during peak');
+        }
+        // Off-peak: a cheap item starts straight away.
+        process.env.AIDLC_PEAK_WINDOWS = 'none';
+        const r2 = await call(h.base, 'POST', `${T}/work-items`, { token: w.token, body: { repoId: repo.id, rawRequest: 'Add a GET /api/version endpoint with a regression test', whenCheap: true } });
+        v = await settled(h, w, r2.json.workItemId); assert.ok(!v.offpeakAt); assert.notStrictEqual(v.status, 'queued');
+        // The workspace setting makes automatic work cheap by itself.
+        await call(h.base, 'POST', `${T}/governance`, { token: w.token, body: { cheapAuto: true } });
+        assert.strictEqual((await call(h.base, 'GET', `${T}/governance`, { token: w.token })).json.governance.cheapAuto, true);
+    } finally { if (keep === undefined) delete process.env.AIDLC_PEAK_WINDOWS; else process.env.AIDLC_PEAK_WINDOWS = keep; }
+});
+
+it('privacy policy: public, linked from every public page, and says what the sign-up conversion sends', async () => {
+    const h = await harness();
+    const r = await call(h.base, 'GET', '/privacy');
+    assert.strictEqual(r.status, 200); assert.match(r.text, /<h1>Privacy policy<\/h1>/);
+    assert.match(r.text, /SHA-256 hash of your email address/); assert.match(r.text, /IP address/); assert.match(r.text, /user agent/);
+    assert.match(r.text, /<link rel="canonical" href="[^"]+\/privacy">/);
+    for (const page of ['/', '/docs', '/contact', '/status', '/blog']) assert.match((await call(h.base, 'GET', page)).text, /href="\/privacy"|data-to="\/privacy"/, `${page} links to it`);
+    assert.match((await call(h.base, 'GET', '/signin')).text, /href="\/privacy"/);
+    assert.match((await call(h.base, 'GET', '/sitemap.xml')).text, /\/privacy<\/loc>/);
 });

@@ -13,7 +13,7 @@
 //
 // Not configured → nothing here runs and retrieval is keyword-only, exactly as before.
 
-import type { DataStore } from '../db/store';
+import { docMutate, docListAll, type DataStore } from '../db/store';
 import { setting } from '../config/secrets';
 import type { Spine, SpineFile } from './spine';
 
@@ -97,15 +97,65 @@ export function syncVectors(store: DataStore, tenantId: string, repoId: string, 
     const k = `${tenantId}/${repoId}`, epoch = epochs.get(tenantId) || 0, current = () => (epochs.get(tenantId) || 0) === epoch;
     const next = (chains.get(k) || Promise.resolve()).catch(() => undefined).then(async () => {
         if (!current()) return null;
+        // A batch that finished but is not applied yet (the poller runs every few minutes) is applied first: what follows
+        // must never cancel or resubmit work that is already paid for and done.
+        const before = await store.docGet<EmbedBatch>(tenantId, EMBED_BATCH_DOC, repoId).catch(() => null);
+        if (before?.jobId) await pollOne(store, tenantId, repoId, cfg).catch(() => undefined);
+        const pending = await store.docGet<EmbedBatch>(tenantId, EMBED_BATCH_DOC, repoId).catch(() => null);
         const prev = await store.docGet<VecDoc>(tenantId, CONTEXT_VEC_DOC, repoId);
         const old = prev && prev.model === spaceOf(cfg) && prev.vecs && typeof prev.vecs === 'object' ? prev.vecs : {};
-        const vecs: VecDoc['vecs'] = {}; const todo: SpineFile[] = [];
+        const vecs: VecDoc['vecs'] = {}; let todo: SpineFile[] = [];
         for (const f of spine.files) {
             if (!f.lang) continue;                                   // path-only entries carry nothing to describe
             const had = old[f.path];
             if (had && had.b === f.blob) vecs[f.path] = had; else if (todo.length < MAX_PER_PASS) todo.push(f);
         }
         const kept = Object.keys(vecs).length; let embedded = 0, finished = false;
+        // A batch still pending for this repository: steps index the repository again every few minutes, and resubmitting
+        // would pay for the same files again (and the vectors might never land). Keep it for the files it covers exactly;
+        // only what it does not cover is new work. What it sent that is no longer current (changed, gone) is marked
+        // never to be applied. When the new work is itself a big backfill, the old job is cancelled and one new batch sent.
+        // Merge, not overwrite: a batch may land meanwhile with current vectors this pass only had stale ones for.
+        const save = async () => {
+            const want = new Map(spine.files.map((f) => [f.path, f.blob]));
+            await docMutate<VecDoc>(store, tenantId, CONTEXT_VEC_DOC, repoId, (cur) => {
+                const out = { ...vecs };
+                if (cur?.model === spaceOf(cfg)) for (const [p0, v] of Object.entries(cur.vecs || {})) if (want.get(p0) === v.b && out[p0]?.b !== v.b) out[p0] = v;
+                return { model: spaceOf(cfg), at: new Date().toISOString(), vecs: out };
+            });
+        };
+        const claimFresh = (b: EmbedBatch | null) => !!b && !b.jobId && Date.now() - Date.parse(b.submittedAt) < CLAIM_MS;
+        if (claimFresh(pending) && batchable(cfg, todo.length)) {
+            // Another server is submitting this repository's batch right now: it covers these files.
+            for (const f of todo) if (old[f.path]) vecs[f.path] = old[f.path];
+            return { embedded: 0, kept };
+        }
+        if (pending?.jobId) {
+            const key = (p: string, b: string) => `${p}\u0000${b}`;
+            const sent = new Set(pending.chunks.flat().filter((x) => !(pending.skip || []).includes(x.path)).map((x) => key(x.path, x.blob)));
+            const delta = pending.space === spaceOf(cfg) ? todo.filter((f) => !sent.has(key(f.path, f.blob))) : todo;
+            if (pending.space === spaceOf(cfg) && !batchable(cfg, delta.length)) {
+                const want = new Set(todo.map((f) => key(f.path, f.blob)));
+                const skip = pending.chunks.flat().filter((x) => !want.has(key(x.path, x.blob))).map((x) => x.path);
+                if (skip.some((x) => !(pending.skip || []).includes(x))) await docMutate<EmbedBatch>(store, tenantId, EMBED_BATCH_DOC, repoId, (cur) => cur && cur.jobId === pending.jobId ? { ...cur, skip: [...new Set([...(cur.skip || []), ...skip])] } : undefined).catch(() => undefined);
+                for (const f of todo) if (sent.has(key(f.path, f.blob)) && old[f.path]) vecs[f.path] = old[f.path];   // until the batch lands
+                todo = delta;
+            } else {
+                await cancelEmbedBatch(store, tenantId, repoId, pending, cfg);
+            }
+        }
+        // A big backfill (a first index, a large change) goes to the provider's Batch API at half the price, when it has one:
+        // its vectors arrive within hours, and until then ranking uses what is already there. Small updates stay immediate.
+        if (batchable(cfg, todo.length)) {
+            try {
+                if (!current()) return null;
+                const mine = await submitEmbedBatch(store, tenantId, repoId, cfg, todo);   // false: another server claimed it first — its batch covers these
+                for (const f of todo) if (old[f.path]) vecs[f.path] = old[f.path];   // a little stale beats missing, until the batch lands
+                if (current()) await save();
+                if (!mine) return { embedded: 0, kept };
+                return { embedded: 0, kept, batched: todo.length } as { embedded: number; kept: number };
+            } catch (e: any) { console.error(`[embed] batch submit failed — embedding now instead: ${e?.message || e}`); }
+        }
         try {
             for (let i = 0; i < todo.length; i += BATCH) {
                 if (!current()) return null;
@@ -118,7 +168,7 @@ export function syncVectors(store: DataStore, tenantId: string, repoId: string, 
             // stale beats missing) until the next pass re-embeds it. Files that are gone are forgotten either way.
             if (!finished) for (const f of todo) { if (!vecs[f.path] && old[f.path]) vecs[f.path] = old[f.path]; }
             const same = !embedded && Object.keys(vecs).length === Object.keys(old).length;
-            if (current() && !same) await store.docPut(tenantId, CONTEXT_VEC_DOC, repoId, { model: spaceOf(cfg), at: new Date().toISOString(), vecs } satisfies VecDoc);
+            if (current() && !same) await save();
         }
         return { embedded, kept };
     });
@@ -149,3 +199,112 @@ export async function embedTexts(cfg: EmbedCfg, texts: string[], kind: 'document
 }
 export const vecSpace = (cfg: EmbedCfg): string => spaceOf(cfg);
 export const packedCosine = (a: string, b: string): number => cosine(unpack(a), unpack(b));
+
+// ── Batch embeddings (Mistral Batch API: "a 50% discount") ─────────────────────────────────────────────────────────────
+// Upload a JSONL of embedding requests (one per chunk of BATCH texts), create a job on /v1/embeddings, poll it from the
+// control plane, and apply the vectors when it succeeds. Only the platform's own provider (its key never leaves here),
+// only when it is Mistral, and only for large backfills (AIDLC_EMBED_BATCH_MIN, default 200; AIDLC_EMBED_BATCH=0 = off).
+export const EMBED_BATCH_DOC = 'embed_batch';
+interface EmbedBatch { jobId: string; space: string; url: string; model: string; chunks: Array<Array<{ path: string; blob: string }>>; submittedAt: string; tries?: number; /** paths whose sent version is no longer wanted */ skip?: string[] }
+/** Forget THIS job only: swapped (compare-and-swap) for an expired, empty claim — a newer batch that replaced it
+ *  meanwhile is never removed. Its poll marker goes too, unless a newer batch now needs it. */
+async function retireBatch(store: DataStore, tenantId: string, repoId: string, jobId: string): Promise<void> {
+    await docMutate<EmbedBatch>(store, tenantId, EMBED_BATCH_DOC, repoId, (cur) => (cur && cur.jobId === jobId ? { jobId: '', space: '', url: '', model: '', chunks: [], submittedAt: new Date(0).toISOString() } : undefined)).catch(() => undefined);
+    const mk = `${tenantId}/${repoId}`;
+    await store.docDelete('_platform', 'embed_batch_t', mk).catch(() => undefined);
+    if ((await store.docGet<EmbedBatch>(tenantId, EMBED_BATCH_DOC, repoId).catch(() => null))?.jobId) await store.docPut('_platform', 'embed_batch_t', mk, { at: new Date().toISOString() }).catch(() => undefined);
+}
+/** Stop paying for a batch nobody will use (best effort at the provider: it is forgotten here either way). */
+async function cancelEmbedBatch(store: DataStore, tenantId: string, repoId: string, b: EmbedBatch, cfg: EmbedCfg): Promise<void> {
+    if (b.url === cfg.url) await mistral(cfg, 'POST', `/batch/jobs/${encodeURIComponent(b.jobId)}/cancel`).catch(() => undefined);
+    await retireBatch(store, tenantId, repoId, b.jobId);
+}
+const sameCfg = (a: EmbedCfg, b: EmbedCfg | null) => !!b && a.url === b.url && a.model === b.model && a.key === b.key;
+function batchable(cfg: EmbedCfg, n: number): boolean {
+    if (process.env.AIDLC_EMBED_BATCH === '0' || dialectOf(cfg) !== 'mistral' || !sameCfg(cfg, embedConfig())) return false;
+    return n >= Math.max(1, Number(process.env.AIDLC_EMBED_BATCH_MIN) || 200);
+}
+async function mistral(cfg: EmbedCfg, method: string, path: string, body?: unknown, form?: FormData): Promise<any> {
+    const r = await fetch(`${cfg.url}${path}`, { method, redirect: 'error', signal: AbortSignal.timeout(60_000), headers: { Authorization: `Bearer ${cfg.key}`, ...(form ? {} : { 'Content-Type': 'application/json' }) }, body: form || (body ? JSON.stringify(body) : undefined) });
+    if (!r.ok) { const t = await r.text().catch(() => ''); throw Object.assign(new Error(`Mistral ${path} answered HTTP ${r.status} ${t.slice(0, 200)}`), { status: r.status }); }
+    return path.endsWith('/content') ? r.text() : r.json();
+}
+const CLAIM_MS = 15 * 60_000;
+/** Submit one batch for this repository — claimed first, so two servers indexing it at once never both pay for one.
+ *  False when another server holds the claim (its batch covers the same files). */
+async function submitEmbedBatch(store: DataStore, tenantId: string, repoId: string, cfg: EmbedCfg, todo: SpineFile[]): Promise<boolean> {
+    const tok = `claim_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const got = await docMutate<EmbedBatch & { claim?: string }>(store, tenantId, EMBED_BATCH_DOC, repoId, (cur) =>
+        cur && (cur.jobId || Date.now() - Date.parse(cur.submittedAt) < CLAIM_MS) ? undefined
+            : { claim: tok, jobId: '', space: spaceOf(cfg), url: cfg.url, model: cfg.model, chunks: [], submittedAt: new Date().toISOString() });
+    if (got?.claim !== tok) return false;
+    try { return await submitClaimed(store, tenantId, repoId, cfg, todo, tok); }
+    catch (e) { await docMutate<EmbedBatch & { claim?: string }>(store, tenantId, EMBED_BATCH_DOC, repoId, (cur) => (cur?.claim === tok && !cur.jobId ? { ...cur, submittedAt: new Date(0).toISOString() } : undefined)).catch(() => undefined); throw e; }   // release the claim
+}
+async function submitClaimed(store: DataStore, tenantId: string, repoId: string, cfg: EmbedCfg, todo: SpineFile[], tok: string): Promise<boolean> {
+    const chunks: EmbedBatch['chunks'] = [];
+    for (let i = 0; i < todo.length; i += BATCH) chunks.push(todo.slice(i, i + BATCH).map((f) => ({ path: f.path, blob: f.blob })));
+    const lines = chunks.map((c, n) => JSON.stringify({ custom_id: String(n), body: { input: c.map((x) => describe(todo.find((f) => f.path === x.path)!)), output_dimension: DIM } }));
+    const form = new FormData();
+    form.append('purpose', 'batch');
+    form.append('file', new Blob([lines.join('\n') + '\n'], { type: 'application/jsonl' }), `embed-${repoId}.jsonl`);
+    const file = await mistral(cfg, 'POST', '/files', undefined, form);
+    const job = await mistral(cfg, 'POST', '/batch/jobs', { input_files: [file.id], endpoint: '/v1/embeddings', model: cfg.model, metadata: { kind: 'repo-index', repo: repoId } });
+    const doc: EmbedBatch & { claim?: string } = { claim: tok, jobId: String(job.id), space: spaceOf(cfg), url: cfg.url, model: cfg.model, chunks, submittedAt: new Date().toISOString() };
+    const saved = await docMutate<EmbedBatch & { claim?: string }>(store, tenantId, EMBED_BATCH_DOC, repoId, (cur) => (cur?.claim === tok ? doc : undefined));
+    if (saved?.jobId !== doc.jobId) { await mistral(cfg, 'POST', `/batch/jobs/${encodeURIComponent(doc.jobId)}/cancel`).catch(() => undefined); return false; }   // lost the claim meanwhile: nobody would apply it
+    await store.docPut('_platform', 'embed_batch_t', `${tenantId}/${repoId}`, { at: new Date().toISOString() });
+    return true;
+}
+/** Look at one repository's pending batch: apply it if it finished, drop it if it failed or took over a day. */
+async function pollOne(store: DataStore, tenantId: string, repoId: string, cfg: EmbedCfg): Promise<'applied' | 'pending' | 'failed' | 'none'> {
+    const b = await store.docGet<EmbedBatch>(tenantId, EMBED_BATCH_DOC, repoId);
+    const mk = `${tenantId}/${repoId}`;
+    if (!b || !b.jobId) {
+        if (b && !b.jobId && Date.now() - Date.parse(b.submittedAt) < CLAIM_MS) return 'pending';   // another server is submitting it right now
+        if (!(await store.docGet<EmbedBatch>(tenantId, EMBED_BATCH_DOC, repoId).catch(() => null))?.jobId) await store.docDelete('_platform', 'embed_batch_t', mk).catch(() => undefined);
+        return 'none';
+    }
+    const forget = async () => { await retireBatch(store, tenantId, repoId, b.jobId); return 'failed' as const; };   // the next index pass embeds those files the ordinary way
+    if (b.space !== spaceOf(cfg)) {   // the provider changed: stop paying for this one; the next index pass re-embeds
+        if (b.url === cfg.url) await mistral(cfg, 'POST', `/batch/jobs/${encodeURIComponent(b.jobId)}/cancel`).catch(() => undefined);
+        return forget();
+    }
+    if (Date.now() - Date.parse(b.submittedAt) > 26 * 3600e3) { await mistral(cfg, 'POST', `/batch/jobs/${encodeURIComponent(b.jobId)}/cancel`).catch(() => undefined); return forget(); }   // checked first: a job the provider keeps refusing to describe still ends
+    // The provider says the job (or its results) does not exist — another account's key, an expired file: drop it.
+    const gone = (e: any) => { if (Number(e?.status) >= 400 && Number(e?.status) < 500 && Number(e?.status) !== 429) return true; throw e; };
+    let job: any; try { job = await mistral(cfg, 'GET', `/batch/jobs/${encodeURIComponent(b.jobId)}`); } catch (e) { if (gone(e)) return forget(); }
+    const status = String(job?.status || '').toUpperCase();
+    if (status !== 'SUCCESS') return ['FAILED', 'TIMEOUT_EXCEEDED', 'CANCELLED'].includes(status) ? forget() : 'pending';
+    if (!job.output_file) return forget();
+    let text = ''; try { text = String(await mistral(cfg, 'GET', `/files/${encodeURIComponent(job.output_file)}/content`)); } catch (e) { if (gone(e)) return forget(); }
+    const got = new Map<number, string[]>();
+    for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        let row: any; try { row = JSON.parse(line); } catch { continue; }
+        const data = row?.response?.body?.data;
+        if (row?.response?.status_code === 200 && Array.isArray(data)) got.set(Number(row.custom_id), [...data].sort((x: any, y: any) => (x.index ?? 0) - (y.index ?? 0)).map((x: any) => pack((x.embedding || []).map(Number))));
+    }
+    const now = await store.docGet<EmbedBatch>(tenantId, EMBED_BATCH_DOC, repoId);
+    if (now?.jobId !== b.jobId) return 'none';   // superseded meanwhile
+    const skip = new Set(now.skip || []);
+    // Apply onto the CURRENT vectors: only where the file is still the version that was sent.
+    await docMutate<VecDoc>(store, tenantId, CONTEXT_VEC_DOC, repoId, (cur) => {
+        const vecs = { ...(cur?.model === b.space ? cur.vecs : {}) };
+        b.chunks.forEach((c, n) => { const v = got.get(n); if (!v || v.length !== c.length) return; c.forEach((x, i) => { if (skip.has(x.path)) return; const have = vecs[x.path]; if (!have || have.b !== x.blob || !have.v) vecs[x.path] = { b: x.blob, v: v[i] }; }); });
+        return { model: b.space, at: new Date().toISOString(), vecs };
+    });
+    await forget();
+    return 'applied';   // (forget only retires the job record; the vectors above are kept)
+}
+/** Look at every pending batch once: apply what finished, fall back for what failed or took over a day. */
+export async function pollEmbedBatches(store: DataStore, cfg: EmbedCfg | null = embedConfig()): Promise<{ applied: number; pending: number; failed: number }> {
+    const out = { applied: 0, pending: 0, failed: 0 };
+    if (!cfg) return out;
+    for (const t of await docListAll(store, '_platform', 'embed_batch_t').catch(() => [])) {
+        const [tenantId, repoId] = t.key.split('/');
+        try { const r = await pollOne(store, tenantId, repoId, cfg); if (r !== 'none') out[r]++; }
+        catch (e: any) { out.pending++; console.error(`[embed] batch for ${t.key}: ${e?.message || e}`); }
+    }
+    return out;
+}

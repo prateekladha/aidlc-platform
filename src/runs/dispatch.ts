@@ -6,6 +6,7 @@
 // agnostic (E2B/Firecracker, Vault, Postgres swap in without touching this file). The `engine` seam is where
 // the hardened AIDLC Supervisor is plugged in (Phase-1 port); the scaffold stubs it.
 
+import { PLATFORM_MIN_RATE } from '../billing/offpeak';
 import { billableTokens } from '../billing/meter';
 import { embedTexts } from '../context/embed';
 import { docMutate } from '../db/store';
@@ -313,8 +314,12 @@ export async function finishRun(deps: DispatchDeps, ctx: TenantContext, runId: s
         // proxy counted (the proxy counts in the same billable terms, from the provider's own usage figures).
         // A run on the workspace's OWN model key is paid to its provider directly: no credits.
         const own = (await ctx.getRun(runId))?.ownModelKey === true;
-        const proxiedB = (await deps.proxiedTokens?.(runId)) || 0;
-        const billable = own ? proxiedB : Math.max(billableTokens(out.costTokens || 0, out.cachedTokens || 0), proxiedB);   // own key: only what (if anything) went through our proxy
+        const proxiedB = (await deps.proxiedTokens?.(runId)) || 0, proxiedR = (await deps.proxiedRawTokens?.(runId)) || 0;
+        // On the platform's model every call went through the proxy, which counted it at its rate (cached input, off-peak):
+        // that count is the charge — floored by the step's own report at the lowest rate any call can have (a proxy count
+        // that could not be read in full must not undercharge). Without any proxied call, the step's own report is used.
+        const selfB = billableTokens(out.costTokens || 0, out.cachedTokens || 0);
+        const billable = own ? proxiedB : proxiedR > 0 ? Math.max(proxiedB, Math.round(selfB * PLATFORM_MIN_RATE())) : selfB;
         out.costTokens = Math.max(out.costTokens || 0, (await deps.proxiedRawTokens?.(runId)) || 0);   // usage in raw tokens, floored by the proxy's raw count
         await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: out.costTokens, billable });
         metered = true;
@@ -335,7 +340,8 @@ export async function finishRun(deps: DispatchDeps, ctx: TenantContext, runId: s
         const spent = metered ? 0 : Math.max(Number(e?.spent?.costTokens) || 0, proxiedRaw);   // already billed if the failure came after metering
         if (spent > 0) {
             const own = (await ctx.getRun(runId))?.ownModelKey === true;
-            const billable = own ? proxied : Math.max(billableTokens(Number(e?.spent?.costTokens) || 0, Number(e?.spent?.cachedTokens) || 0), proxied);
+            const selfB = billableTokens(Number(e?.spent?.costTokens) || 0, Number(e?.spent?.cachedTokens) || 0);
+            const billable = own ? proxied : proxiedRaw > 0 ? Math.max(proxied, Math.round(selfB * PLATFORM_MIN_RATE())) : selfB;
             await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'tokens', quantity: spent, billable }).catch(() => undefined);
             const t = (await deps.store.docGet<{ input: number; cached: number; total: number; steps: number }>(ctx.tenantId, TOKENS_DOC, workItemId)) || { input: 0, cached: 0, total: 0, steps: 0 };
             await deps.store.docPut(ctx.tenantId, TOKENS_DOC, workItemId, { input: t.input + (Number(e?.spent?.inputTokens) || 0), cached: t.cached + (Number(e?.spent?.cachedTokens) || 0), total: t.total + spent, steps: t.steps + 1 }).catch(() => undefined);

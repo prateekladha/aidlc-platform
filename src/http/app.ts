@@ -3483,7 +3483,7 @@ export function createApp(opts: AppOptions): App {
                 const r = await gateDecision(tid, who, wid, 'approve', `approved on GitHub (@${e.login})`, { fromGithub: true, sha: e.sha });
                 if (r.status === 409 && /running/.test(String(r.body?.error))) { await holdGithubPr(tid, wid, { ...e, body: '', reviewId: undefined }); return; }   // its words and line comments are already kept
                 if (r.status < 300) return;
-                await noteFromGithub(tid, wid, e, `@${e.login}'s approval on GitHub was not counted here: ${String(r.body?.error || 'not allowed')}.`, null);
+                await noteFromGithub(tid, wid, e, `@${e.login}'s approval on GitHub was not counted here: ${String(r.body?.error || 'not allowed').replace(/^you (have )?/, (m0, h) => (h ? 'they have ' : 'they '))}.`, null);   // written about them, not to them
                 return;
             }
             await noteFromGithub(tid, wid, e, `@${e.login} approved the pull request on GitHub${gate === 'pr_approval' ? ' — not counted here: Sliploop cannot tell who they are. If that is a member, they can link their GitHub account in Settings → Your account and approve again on GitHub' : ''}.${quote}`, null);

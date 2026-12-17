@@ -90,7 +90,7 @@ spec:
           projected:
             sources:
               {{- range $name, $_ := .Values.optionalSecrets }}
-              - secret: { name: aidlc-{{ $name }}, optional: true }
+              - secret: { name: aidlc-{{ $name | kebabcase }}, optional: true }
               {{- end }}
 ---
 apiVersion: v1

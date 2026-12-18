@@ -1358,6 +1358,20 @@ textarea.inp{resize:vertical;line-height:1.5}
 #c-rail .railitem{cursor:pointer;gap:10px;align-items:flex-start}
 #c-rail .railitem .num{width:18px;height:18px;border-radius:6px;background:var(--surface-2);border:1px solid var(--border);font-size:10.5px;font-weight:700;display:grid;place-items:center;flex:none;color:var(--muted);margin-top:1px}
 #c-rail .railitem .nm{display:flex;align-items:center;gap:6px}
+.railmin{display:inline-grid;place-items:center;width:26px;height:26px;margin-left:6px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--muted);cursor:pointer;flex:none}
+.railmin:hover{color:var(--text);background:var(--surface-2)}
+.railmin svg{transition:transform .18s}
+/* Collapsed stages: a slim column of numbers + status marks (names on hover), giving the pipeline and inspector the room */
+.work.railmini{grid-template-columns:62px minmax(300px,1fr) minmax(300px,398px)}
+.work.railmini>.panel.rail .ph{justify-content:center;padding-left:0;padding-right:0}
+.work.railmini>.panel.rail .ph h3,.work.railmini>.panel.rail .ph .tag{display:none}
+.work.railmini .railmin{margin:0}.work.railmini .railmin svg{transform:rotate(180deg)}
+.work.railmini #c-rail .railitem{flex-direction:column;align-items:center;gap:6px;padding:10px 0}
+.work.railmini #c-rail .railitem>div{display:none}
+.work.railmini #c-rail .railitem .num{margin-top:0}
+.work.railmini #c-rail .railitem>*{margin-left:0!important;margin-right:0!important}
+.work.railmini #c-rail .railitem{border-left-width:3px;padding-right:3px}
+.work.railmini #c-rail .railitem.gate .num{border-color:var(--accent);color:var(--accent)}
 .gtag{font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:.3px;color:var(--faint);border:1px solid var(--border);border-radius:999px;padding:0 5px}
 .gtag.on{color:var(--warn);border-color:transparent;background:var(--warn-weak)}
 .dagwrap{padding:14px 15px;overflow-x:auto}
@@ -1461,6 +1475,7 @@ ul.plain{margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--muted)}ul.p
 body.noscroll{overflow:hidden}
 @media(max-width:1180px){
   .work{grid-template-columns:210px minmax(0,1fr)!important}
+  .work.railmini{grid-template-columns:62px minmax(0,1fr)!important}
   .work>.panel.result{grid-column:1 / -1;order:-1}
 }
 @media(max-width:900px){
@@ -1480,6 +1495,9 @@ body.noscroll{overflow:hidden}
   #c-rail .railitem.sel{border-color:var(--accent)}
   #c-rail .railitem .du{display:none}
   #c-rail .railitem .st{margin-left:0}
+  .railmin{display:none}
+  .work.railmini #c-rail .railitem{flex-direction:row;padding:5px 11px}.work.railmini #c-rail .railitem>div{display:block}
+  .work.railmini>.panel.rail .ph h3,.work.railmini>.panel.rail .ph .tag{display:revert}
   .feed{max-height:52vh}
   .onbwrap .grid.g2{grid-template-columns:1fr}
   #statRow{grid-template-columns:1fr 1fr!important;gap:10px}
@@ -1684,7 +1702,7 @@ body.noscroll{overflow:hidden}
           <div class="work">
             <!-- stage rail -->
             <div class="panel rail">
-              <div class="ph"><h3>Stages</h3><span class="tag" style="margin:0 0 0 auto" id="c-pathlabel"></span></div>
+              <div class="ph"><h3>Stages</h3><span class="tag" style="margin:0 0 0 auto" id="c-pathlabel"></span><button class="railmin" id="c-railmin" type="button" aria-label="Collapse stages" title="Collapse stages" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button></div>
               <div id="c-rail"></div>
             </div>
             <!-- center: pipeline + stage inspector -->
@@ -3677,11 +3695,15 @@ function renderRail(){
   $('c-rail').innerHTML=v.path.map(function(s,i){
     var st=stageState(s), q=e.quality&&e.quality[s], tm=t[s];
     var gate=GATED[s]?'<span class="gtag'+(st==='awaiting_gate'?' on':'')+'">'+(st==='awaiting_gate'?'gate · you':'gated')+'</span>':'';
-    return '<div class="railitem'+(C.sel===s?' sel':'')+(st==='pending'?' off':'')+'" data-stage="'+s+'" role="button" tabindex="0">'
+    return '<div class="railitem'+(C.sel===s?' sel':'')+(st==='pending'?' off':'')+(st==='awaiting_gate'?' gate':'')+'" data-stage="'+s+'" role="button" tabindex="0" title="'+esc((i+1)+'. '+sl(s)+' · '+st.replace(/_/g,' '))+'">'
       +'<span class="num">'+(i+1)+'</span><div style="min-width:0;flex:1"><div class="nm">'+esc(sl(s))+gate+'</div><div class="du">'+esc(artLine(s))+(tm&&tm.work?' · '+fmtDur(tm.work):'')+(q?' · Q'+q.score:'')+'</div></div>'+stMark(st)+'</div>';
   }).join('');
   document.querySelectorAll('#c-rail .railitem').forEach(function(el){ el.onclick=function(){ selectStage(el.getAttribute('data-stage')); }; el.onkeydown=function(ev){ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); el.onclick(); } }; });
 }
+// Stages panel collapse — remembered per browser.
+function applyRailMin(on){ var w=document.querySelector('#v-console .work'); if(!w) return; w.classList.toggle('railmini',!!on); var b=$('c-railmin'); if(b){ b.setAttribute('aria-expanded',on?'false':'true'); b.title=b.ariaLabel=on?'Expand stages':'Collapse stages'; b.setAttribute('aria-label',b.title); } }
+(function(){ var on=false; try{ on=localStorage.getItem('sl_railmin')==='1'; }catch(e){} applyRailMin(on);
+  var b=$('c-railmin'); if(b) b.onclick=function(ev){ ev.stopPropagation(); var w=document.querySelector('#v-console .work'), now=!(w&&w.classList.contains('railmini')); applyRailMin(now); try{ localStorage.setItem('sl_railmin',now?'1':'0'); }catch(e){} }; })();
 function selectStage(s){ if(!C) return; C.sel=s; C.follow=(s===C.view.stage); refreshCrumbs(); renderRail(); renderDag(); renderRight(); renderTabbar(); renderTab(); }
 function renderDag(){
   var v=C.view, e=v.engine||{}, t=timings();

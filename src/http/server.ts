@@ -22,6 +22,8 @@ const PORT = Number(process.env.PORT) || 8787;
     const reaps = setInterval(() => { void reap('sweep'); }, 120_000); reaps.unref();
     // A Stop clicked on another instance for a run this one is looking after: picked up within seconds.
     const stops = setInterval(() => { app.pollStops().catch(() => undefined); }, 3000); stops.unref();
+    // Search engines hear about new/changed public pages a minute after a deploy (only what changed; once across servers).
+    const idxT = setTimeout(() => { app.pingIndexNow().catch((e) => console.error('[indexnow]', e?.message || e)); }, 60_000); idxT.unref();
     const liveT = setInterval(() => { app.pollLive().catch(() => undefined); }, 1000); liveT.unref();
     // Batch embeddings (half price): apply the ones that finished. Any server may do it — results are written by version.
     const embedT = setInterval(() => { pollEmbedBatches(store).then((r) => { if (r.applied || r.failed) console.log(`[embed] batches: ${r.applied} applied, ${r.failed} fell back, ${r.pending} pending`); }).catch(() => undefined); }, 5 * 60_000); embedT.unref();   // notices other servers published → this server's browsers

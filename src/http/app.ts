@@ -63,7 +63,7 @@ export interface AppOptions {
     /** Throttle the unauthenticated auth endpoints per client address (default on). */
     rateLimit?: boolean;
 }
-export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number>; pollLive(): Promise<number>; live: LiveHub }
+export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; pingIndexNow(): Promise<{ sent: number }>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number>; pollLive(): Promise<number>; live: LiveHub }
 
 /** A caller mistake → 400 with the message (anything else is a 500 with a generic message). */
 const BadRequest = UserError;
@@ -444,6 +444,11 @@ export function createApp(opts: AppOptions): App {
                 '<meta property="og:image:alt" content="Sliploop — one line of intent to shipped, tested, measured software">',
                 '<meta name="twitter:card" content="summary_large_image">', `<meta name="twitter:title" content="${attr(title)}">`, `<meta name="twitter:description" content="${attr(desc)}">`, `<meta name="twitter:image" content="${base}/assets/og.jpg">`);
             if (name === 'home') {
+                // Search-engine ownership proofs (Google Search Console, Bing Webmaster Tools, Yandex Webmaster), when set.
+                for (const [env, meta] of [['AIDLC_GOOGLE_SITE_VERIFICATION', 'google-site-verification'], ['AIDLC_BING_SITE_VERIFICATION', 'msvalidate.01'], ['AIDLC_YANDEX_VERIFICATION', 'yandex-verification']]) {
+                    const v = String(setting(env) || '').trim();
+                    if (/^[A-Za-z0-9_\-=.]{4,120}$/.test(v)) t.push(`<meta name="${meta}" content="${v}">`);
+                }
                 // Structured data for search and AI answer engines; the FAQ is read from the page's own FAQ, so they never drift apart.
                 const faq = [...html.matchAll(/<details class="kfq"[^>]*><summary>([\s\S]*?)<span class="pl">[\s\S]*?<div class="ans">([\s\S]*?)<\/div><\/details>/g)]
                     .map((m) => ({ '@type': 'Question', name: m[1].replace(/<[^>]+>/g, '').trim(), acceptedAnswer: { '@type': 'Answer', text: m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() } }));
@@ -511,6 +516,36 @@ export function createApp(opts: AppOptions): App {
             if (isStatic) hdr['Cache-Control'] = r.headers.get('cache-control') || 'public, max-age=3600';
             res.writeHead(r.status, hdr); res.end(out);
         } catch (e: any) { end(/too large/i.test(String(e?.message)) ? 413 : 502); }
+    }
+    // ── IndexNow (Bing — and through it ChatGPT search, Copilot, DuckDuckGo — Yandex, Seznam, Naver): tell them at once
+    //    which public pages are new or changed, instead of waiting for a crawl. Google does not take part (the sitemap is
+    //    its signal). Only pages whose content changed since the last ping are sent; one ping per change, across servers.
+    const indexNowKey = (): string => { const k = String(setting('AIDLC_INDEXNOW_KEY') || '').trim(); return /^[A-Za-z0-9-]{8,128}$/.test(k) ? k : ''; };
+    async function pingIndexNow(): Promise<{ sent: number }> {
+        const key = indexNowKey(); if (!key) return { sent: 0 };
+        const base = String(setting('AIDLC_PUBLIC_URL') || `https://${process.env.AIDLC_DOMAIN || 'sliploop.dev'}`).replace(/\/+$/, '');
+        if (!/^https:\/\/[a-z0-9.-]+$/.test(base)) return { sent: 0 };   // only a real public https site
+        const sig = (t: string) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
+        const file = (n: string) => { try { return fs.readFileSync(path.join(htmlDir, PAGES[n]), 'utf8'); } catch { return ''; } };
+        const now: Record<string, string> = { '/': sig(file('home')), '/docs': sig(file('docs')), '/contact': sig(file('contact')), '/status': sig(file('status')),
+            '/privacy': sig(PRIVACY_HTML), '/blog': sig(POSTS.map((x) => `${x.slug}|${x.title}|${x.date}`).join('\n')) };
+        for (const x of POSTS) now[`/blog/${x.slug}`] = sig(`${x.title}|${x.description}|${x.date}|${x.html}`);
+        let changed: string[] = [];
+        await docMutate<{ sigs: Record<string, string>; at: string }>(store, PLATFORM, 'indexnow', 'sent', (cur) => {
+            changed = Object.keys(now).filter((u) => cur?.sigs?.[u] !== now[u]);
+            return changed.length ? { sigs: now, at: new Date().toISOString() } : undefined;
+        });
+        if (!changed.length) return { sent: 0 };
+        const host = new URL(base).host;
+        const r = await fetch('https://api.indexnow.org/indexnow', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({ host, key, keyLocation: `${base}/${key}.txt`, urlList: changed.map((u) => base + u) }) }).catch((e) => { console.error('[indexnow] ping failed:', e?.message || e); return null; });
+        if (!r || !(r.status === 200 || r.status === 202)) {
+            if (r) console.error(`[indexnow] refused: HTTP ${r.status}`);
+            await docMutate<{ sigs: Record<string, string>; at: string }>(store, PLATFORM, 'indexnow', 'sent', (cur) => (cur ? { ...cur, sigs: Object.fromEntries(Object.entries(cur.sigs).filter(([u]) => !changed.includes(u))) } : undefined)).catch(() => undefined);   // try those again next time
+            return { sent: 0 };
+        }
+        console.log(`[indexnow] told search engines about ${changed.length} new or changed page(s)`);
+        return { sent: changed.length };
     }
     // ── Growth signals: the operator's Telegram, OpenAI Ads conversions, PostHog — all from the server, so the
     //    signed-in app never loads a third-party script and ad blockers cannot drop a sign-up. ───────────────
@@ -611,6 +646,8 @@ export function createApp(opts: AppOptions): App {
         // First-party PostHog proxy: /relay/static/* → its asset host, everything else → its ingestion host. Only
         // when PostHog is configured; never forwards our cookies or credentials; nothing but those two hosts.
         if (p.startsWith('/relay/') && setting('AIDLC_POSTHOG_KEY')) return void (await relayPosthog(req, res).catch(() => undefined));
+        // IndexNow: the key file proves the pings below come from this site's owner.
+        { const k = indexNowKey(); if (k && m === 'GET' && p === `/${k}.txt`) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=86400' }); return void res.end(k); } }
         // Search engines and AI crawlers: the public pages are open; the app, its API and webhooks are not.
         if (m === 'GET' && (p === '/robots.txt' || p === '/sitemap.xml' || p === '/llms.txt')) {
             const base = String(setting('AIDLC_PUBLIC_URL') || `https://${process.env.AIDLC_DOMAIN || 'sliploop.dev'}`).replace(/\/+$/, '');
@@ -4288,7 +4325,7 @@ export function createApp(opts: AppOptions): App {
         return reaped;
     }
 
-    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments, pollLive: () => live.poll(), live };
+    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, pingIndexNow, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments, pollLive: () => live.poll(), live };
 }
 
 /** Browsers get the session as an HttpOnly cookie and never see the token. An API client that wants the

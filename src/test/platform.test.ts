@@ -3583,3 +3583,28 @@ it('home FAQ: every question once (the page and its FAQ structured data)', async
     const qs = [...t.matchAll(/<details class="kfq"[^>]*><summary>([\s\S]*?)<span/g)].map((m) => m[1].trim());
     assert.ok(qs.length >= 10); assert.strictEqual(new Set(qs).size, qs.length, 'no duplicate questions');
 });
+
+it('search engines: ownership tags when set, the IndexNow key file, and pings only for pages that changed', async () => {
+    const env: Record<string, string> = { AIDLC_GOOGLE_SITE_VERIFICATION: 'g00gleToken_123', AIDLC_BING_SITE_VERIFICATION: 'ABCDEF0123456789', AIDLC_YANDEX_VERIFICATION: 'ya1234abcd', AIDLC_INDEXNOW_KEY: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', AIDLC_PUBLIC_URL: 'https://sliploop.dev' };
+    const keep: Record<string, string | undefined> = {}; for (const k of Object.keys(env)) { keep[k] = process.env[k]; process.env[k] = env[k]; }
+    const sent: any[] = []; let answer = 200; const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (u: any, o: any) => { if (/api\.indexnow\.org/.test(String(u))) { sent.push(JSON.parse(o.body)); return new Response('', { status: answer }); } return realFetch(u, o); }) as any;
+    const { clearSettingsCache } = await import('../config/secrets');
+    try {
+        clearSettingsCache?.();
+        const h = await harness();
+        const home = (await call(h.base, 'GET', '/')).text;
+        assert.match(home, /<meta name="google-site-verification" content="g00gleToken_123">/); assert.match(home, /<meta name="msvalidate\.01" content="ABCDEF0123456789">/); assert.match(home, /<meta name="yandex-verification" content="ya1234abcd">/);
+        const kf = await call(h.base, 'GET', `/${env.AIDLC_INDEXNOW_KEY}.txt`); assert.strictEqual(kf.status, 200); assert.strictEqual(kf.text, env.AIDLC_INDEXNOW_KEY);
+        await h.store.docDelete('_platform', 'indexnow', 'sent').catch(() => undefined);
+        answer = 500; assert.deepStrictEqual(await h.app.pingIndexNow(), { sent: 0 }, 'refused: nothing marked as sent');
+        answer = 202; const first = await h.app.pingIndexNow();
+        assert.ok(first.sent >= 7, 'every public page the first time'); const b = sent.at(-1);
+        assert.strictEqual(b.host, 'sliploop.dev'); assert.strictEqual(b.keyLocation, `https://sliploop.dev/${env.AIDLC_INDEXNOW_KEY}.txt`); assert.ok(b.urlList.includes('https://sliploop.dev/privacy'));
+        assert.ok(b.urlList.some((u: string) => u.startsWith('https://sliploop.dev/blog/')));
+        assert.deepStrictEqual(await h.app.pingIndexNow(), { sent: 0 }, 'nothing changed: no ping');
+        // A changed page alone is sent next time.
+        const d = (await h.store.docGet('_platform', 'indexnow', 'sent')) as any; d.sigs['/privacy'] = 'old'; await h.store.docPut('_platform', 'indexnow', 'sent', d);
+        assert.deepStrictEqual(await h.app.pingIndexNow(), { sent: 1 }); assert.deepStrictEqual(sent.at(-1).urlList, ['https://sliploop.dev/privacy']);
+    } finally { globalThis.fetch = realFetch; for (const k of Object.keys(env)) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } clearSettingsCache?.(); }
+});

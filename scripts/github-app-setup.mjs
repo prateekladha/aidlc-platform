@@ -36,8 +36,14 @@ const manifest = {
     callback_urls: [`${BASE}/auth/github/callback`],               // sign-in + post-install both land here
     request_oauth_on_install: true,                                // proves WHO installed it (see app.ts)
     hook_attributes: { url: `${BASE}/webhooks/github`, active: !/localhost|127\.0\.0\.1/.test(BASE) },
-    default_events: ['workflow_run', 'issues', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'issue_comment'],   // CI fixes + label intake; merges/closes/reviews/comments on Sliploop's pull requests keep the work item in step
-    default_permissions: { contents: 'write', pull_requests: 'write', metadata: 'read', email_addresses: 'read', actions: 'read', issues: 'read', administration: 'write', members: 'read' },   // members (organisation, read): confirm the connecting person may create repositories there
+    // CI fixes + label intake; merges/closes/reviews/comments on Sliploop's pull requests keep the work item in step;
+    // deployment, deployment_status, workflow_run and check_run let a release (deploy → verify → rollback) follow its deploy.
+    default_events: ['workflow_run', 'check_run', 'deployment', 'deployment_status', 'issues', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'issue_comment'],
+    // Keep in step with APP_PERMISSIONS in src/onboarding/github.ts.
+    // actions (write): start the repository's own deploy workflow (workflow_dispatch) and re-run it at the last good commit
+    // to roll back; deployments (write): read and record deployments; checks + statuses (read): CI and platform status on
+    // the merge commit. Sliploop never holds cloud credentials — the deploy runs in the customer's own pipeline.
+    default_permissions: { contents: 'write', pull_requests: 'write', metadata: 'read', email_addresses: 'read', actions: 'write', deployments: 'write', checks: 'read', statuses: 'read', issues: 'read', administration: 'write', members: 'read' },   // members (organisation, read): confirm the connecting person may create repositories there
       // issues: label-to-run intake; administration: create a repository for a new product
 };
 

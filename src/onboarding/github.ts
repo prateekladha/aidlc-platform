@@ -63,8 +63,19 @@ export async function listInstallationRepos(cfg: GitHubAppConfig, installationId
     return out;
 }
 
-/** Least-privilege permissions for a "read code + open PRs" agent (see research brief §2a). */
+/** Least-privilege permissions for a "read code + open PRs" agent (see research brief §2a). This is the token a pipeline
+ *  step's sandbox gets — deliberately WITHOUT actions/deployments: code the agent wrote runs there, and it must never be
+ *  able to start a deploy. */
 export const LEAST_PRIV_PERMISSIONS = { contents: 'write', pull_requests: 'write', metadata: 'read' } as const;
+
+/** What the CONTROL PLANE asks for when it runs a release (start the deploy workflow, read deployments, CI and commit
+ *  statuses, open a revert or GitOps pull request). Minted per release action, scoped to the repositories involved, never
+ *  handed to a sandbox. An installation that has not accepted these yet gets a clear "grant the new permissions" message. */
+export const DEPLOY_PERMISSIONS = { actions: 'write', deployments: 'write', checks: 'read', statuses: 'read', contents: 'write', pull_requests: 'write', metadata: 'read' } as const;
+
+/** Everything the GitHub App requests at installation (scripts/github-app-setup.mjs registers exactly this). */
+export const APP_PERMISSIONS = { contents: 'write', pull_requests: 'write', metadata: 'read', email_addresses: 'read', actions: 'write', deployments: 'write', checks: 'read', statuses: 'read', issues: 'read', administration: 'write', members: 'read' } as const;
+export const APP_EVENTS = ['workflow_run', 'check_run', 'deployment', 'deployment_status', 'issues', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'issue_comment'] as const;
 
 const b64url = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url');
 

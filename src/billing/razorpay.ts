@@ -7,6 +7,15 @@ import crypto from 'node:crypto';
 import type { Meter } from './meter';
 import { docMutate, type DataStore } from '../db/store';
 
+// Pricing (₹). 1 credit = ₹0.01. Runs on the platform's model debit credits by billable tokens (cached input at a tenth,
+// off-peak at half): ₹349 per million → 0.0349 credits a token. New workspaces start with ₹700 of credits (~2M tokens).
+export const INR_PER_MILLION_TOKENS = 349;
+export const CREDITS_PER_TOKEN = (INR_PER_MILLION_TOKENS * 100) / 1_000_000;
+export const STARTER_CREDITS = 70_000;
+/** The rate wallets were priced at before 20 Dec 2026 (₹60 per million tokens), and the marker of a wallet already moved to the new rate. */
+export const OLD_CREDITS_PER_TOKEN = 0.006;
+export const CREDIT_RATE_VERSION = 2;
+
 export interface RazorpayPayment { id: string; orderId: string; amount: number; currency: string; status: string; method?: string; createdAt: number; }
 export interface RazorpayOrder { id: string; amount: number; currency: string; status: string; receipt?: string; }
 
@@ -80,7 +89,7 @@ export class CreditsMeter implements Meter {
     constructor(
         private readonly base: Meter,
         private readonly ledger: CreditsLedger,
-        private readonly creditsPerToken = Number(process.env.AIDLC_CREDITS_PER_TOKEN) || 0.006,
+        private readonly creditsPerToken = Number(process.env.AIDLC_CREDITS_PER_TOKEN) || CREDITS_PER_TOKEN,   // ₹349 per million billable tokens (1 credit = ₹0.01)
     ) {}
     async record(ev: Parameters<Meter['record']>[0]): Promise<void> {
         await this.base.record(ev);
@@ -121,15 +130,29 @@ export class InMemoryCreditsLedger implements CreditsLedger {
  *  A new workspace is granted starter credits the first time its wallet is read. */
 export interface CreditEntry { at: string; delta: number; ref: string; balance: number }
 export class StoreCreditsLedger implements CreditsLedger {
-    constructor(private readonly store: DataStore, private readonly starter = Number(process.env.AIDLC_STARTER_CREDITS ?? 50_000)) {}
+    constructor(private readonly store: DataStore, private readonly starter = Number(process.env.AIDLC_STARTER_CREDITS ?? STARTER_CREDITS)) {}
     // Every balance change is a compare-and-swap on the wallet document (docMutate): safe with any number of servers —
     // a concurrent change on another server makes this one re-read and re-apply, never overwrite.
     private async ensureWallet(tenantId: string): Promise<{ balance: number; applied?: string[] }> {
-        const w = await this.store.docGet<{ balance: number; applied?: string[] }>(tenantId, 'credits', 'wallet');
-        if (w) return w;
-        const fresh = { balance: Math.max(0, Math.round(this.starter)) };
+        const w = await this.store.docGet<{ balance: number; applied?: string[]; rate?: number }>(tenantId, 'credits', 'wallet');
+        if (w && w.rate === CREDIT_RATE_VERSION) return w;
+        if (w) return this.adjustForNewRate(tenantId);
+        const fresh = { balance: Math.max(0, Math.round(this.starter)), rate: CREDIT_RATE_VERSION };
         if (await this.store.docCreate(tenantId, 'credits', 'wallet', { ...fresh, _v: 1 }) && fresh.balance) await this.entry(tenantId, fresh.balance, 'starter credits', fresh.balance).catch(() => undefined);
         return (await this.store.docGet<{ balance: number; applied?: string[] }>(tenantId, 'credits', 'wallet')) || fresh;
+    }
+    /** Wallets from before the token price changed (₹60 → ₹349 per million tokens) are scaled once, so every credit
+     *  already bought or granted still buys the same number of tokens. One compare-and-swap write: never applied twice. */
+    private async adjustForNewRate(tenantId: string): Promise<{ balance: number; applied?: string[] }> {
+        let before = 0, after = 0, did = false;
+        const w = await docMutate<{ balance: number; applied?: string[]; rate?: number }>(this.store, tenantId, 'credits', 'wallet', (cur) => {
+            did = false;
+            if (!cur || cur.rate === CREDIT_RATE_VERSION) return undefined;
+            before = cur.balance || 0; after = Math.round(before * (CREDITS_PER_TOKEN / OLD_CREDITS_PER_TOKEN)); did = true;
+            return { ...cur, balance: after, rate: CREDIT_RATE_VERSION };
+        });
+        if (did && after !== before) await this.entry(tenantId, after - before, 'adjusted for the new token price — your balance still buys the same number of tokens', after).catch(() => undefined);
+        return w || { balance: after };
     }
     private async entry(tenantId: string, delta: number, ref: string, balance: number): Promise<void> {
         const at = new Date().toISOString();

@@ -553,9 +553,12 @@ a{color:inherit;text-decoration:none}
 .kpbadge{position:absolute;top:-10px;right:16px;background:#0b2016;border:1px solid rgba(124,242,155,.6);color:var(--violet-ink);font-family:var(--font-m);font-size:10px;font-weight:700;letter-spacing:.3px;padding:3px 10px;border-radius:999px}
 .kpfoot{color:rgba(255,255,255,.5);font-size:12.5px;margin-top:20px;max-width:60ch;margin-left:auto;margin-right:auto}
 @media(max-width:980px){.kprice{grid-template-columns:1fr 1fr}}
+.kprice.kprice3{grid-template-columns:repeat(3,1fr);max-width:1040px;margin-left:auto;margin-right:auto}
+@media(max-width:900px){.kprice.kprice3{grid-template-columns:1fr}}
+.kpfoot a{color:inherit;text-decoration:underline;cursor:pointer}
 @media(max-width:560px){.kprice{grid-template-columns:1fr}}
 /* faq */
-.kfaq{max-width:860px;margin:40px auto 0}
+.kfaq{max-width:860px;margin:40px auto 0;text-align:left}
 .kfq{border-bottom:1px solid #1a2230}
 .kfq summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:21px 2px;font-family:var(--font-k);font-size:clamp(15px,2vw,19px);font-weight:700;color:#e8e9ee}
 .kfq summary::-webkit-details-marker{display:none}
@@ -577,9 +580,6 @@ a{color:inherit;text-decoration:none}
 .kfoot .fcol a{display:block;font-size:13.5px;color:#9aa0ad;padding:5px 0;cursor:pointer}
 .kfoot .fcol a:hover{color:#fff}
 .kfoot .fbrand p{font-size:13px;color:#6b7180;margin:14px 0 0;max-width:30ch;line-height:1.5}
-.kfootsoc{display:flex;gap:10px;margin-top:16px}
-.kfootsoc i{width:33px;height:33px;border-radius:9px;border:1px solid #212a38;display:grid;place-items:center;color:#8b909c;font-size:13px;cursor:pointer;font-style:normal;font-family:var(--font-k);font-weight:700}
-.kfootsoc i:hover{color:#fff;border-color:#2d3a4d}
 .kfootbot{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:44px;padding-top:22px;border-top:1px solid #1a2230;font-size:12px;color:#565b68}
 .kfootbot .lg{display:flex;gap:18px;flex-wrap:wrap}
 .kfootbot .lg a{cursor:pointer}.kfootbot .lg a:hover{color:#9aa0ad}
@@ -1484,7 +1484,7 @@ html,body{background:#0b0f14}
         </div>
         <div class="ksurfc">
           <div class="ksurfprev">
-            <div style="background:#11261a;border-radius:7px;padding:6px 8px;color:#c5c9d2">@sliploop ship the P&amp;L email fix</div>
+            <div style="background:#11261a;border-radius:7px;padding:6px 8px;color:#c5c9d2">/sliploop ship the P&amp;L email fix</div>
             <div style="color:#565b68;margin-top:8px">↳ opened run #118</div>
             <div style="color:#565b68">↳ Dev at a merge gate</div>
             <div style="color:var(--violet-ink);margin-top:6px">▸ approve wi_118</div>
@@ -1541,44 +1541,36 @@ html,body{background:#0b0f14}
   <section class="ksec ctr" id="s-pricing">
     <div class="kwrap">
       <div class="kkick">Pricing</div>
-      <h2>Four ways to run — keyed to what you bring.</h2>
-      <p class="kdek">All paid usage runs off a prepaid credits wallet, with starter free credits on signup so you can self-serve a demo before you pay.</p>
-      <div class="kprice">
+      <h2>Priced per workspace, not per seat.</h2>
+      <p class="kdek">Add every approver your gates need — a PM, a reviewer, a release lead — at no extra cost. Prices in Indian rupees.</p>
+      <div class="kprice kprice3">
         <div class="kpc">
-          <div class="ptag">Freemium</div>
-          <div class="pnm">Explore</div>
-          <div class="pbrings">Your own infra <b>and</b> model</div>
-          <div class="pprice">Free<small>Limited features + daily request caps</small></div>
-          <ul><li>Full gated pipeline, capped runs/day</li><li>Runs on your cloud, your keys</li><li>Starter free credits to try a run</li></ul>
+          <div class="ptag">Start here</div>
+          <div class="pnm">Free</div>
+          <div class="pbrings">Your own model key, or our starter credits</div>
+          <div class="pprice">₹0<small>forever</small></div>
+          <ul><li>The full gated pipeline, every stage and gate</li><li>Up to 20 new work items a day, 3 steps at once</li><li>₹700 of starter credits — about 2 million tokens on our model</li></ul>
           <div class="pcta"><button class="btn sm block" data-to="@signup">Start free</button></div>
         </div>
-        <div class="kpc">
-          <div class="ptag">Paid · BYO-model</div>
-          <div class="pnm">Subscribe</div>
-          <div class="pbrings">Your infra, your model</div>
-          <div class="pprice">Fixed<small>Monthly or annual subscription</small></div>
-          <ul><li>Predictable, seat-style pricing</li><li>Per-stage model routing on your keys</li><li>No per-run usage surprises</li></ul>
-          <div class="pcta"><button class="btn sm block" data-to="@signup">Choose plan</button></div>
-        </div>
-        <div class="kpc">
-          <div class="ptag">Paid · managed-model</div>
-          <div class="pnm">Managed model</div>
-          <div class="pbrings">Your infra, our model</div>
-          <div class="pprice">Sub + usage<small>Subscription + per-credit usage</small></div>
-          <ul><li>We carry model cost + margin</li><li>Abstracted credits — no token math</li><li>Pre-run estimate + per-stage spend caps</li></ul>
-          <div class="pcta"><button class="btn sm block" data-to="@signup">Choose plan</button></div>
-        </div>
         <div class="kpc feat">
-          <span class="kpbadge">New</span>
-          <div class="ptag">Paid · managed-infra</div>
-          <div class="pnm">Fully managed</div>
-          <div class="pbrings">Just your code — run on <b>our</b> infra (Sliploop platform infra)</div>
-          <div class="pprice">Sub + credits + infra<small>Metered infra / hosting, cost-plus</small></div>
-          <ul><li>Zero cloud setup — we host compute, DB, deploy</li><li>Model ours, or bring your own</li><li>Fastest onboarding, full-stack ownership</li></ul>
-          <div class="pcta"><button class="btn pri sm block" data-to="/contact?topic=sales">Talk to us</button></div>
+          <span class="kpbadge">Most teams</span>
+          <div class="ptag">Per workspace</div>
+          <div class="pnm">Team</div>
+          <div class="pbrings">For a team shipping every day</div>
+          <div class="pprice">₹4,999<small>per 30 days · or ₹49,990 for 12 months (2 months free)</small></div>
+          <ul><li>No daily cap on work items</li><li>Up to 6 steps at once</li><li>Paid once per period — never renews by itself</li></ul>
+          <div class="pcta"><button class="btn pri sm block" data-to="@signup">Start free, upgrade in Settings</button></div>
+        </div>
+        <div class="kpc">
+          <div class="ptag">Pay as you go</div>
+          <div class="pnm">Credits</div>
+          <div class="pbrings">Run on our model — no model key needed</div>
+          <div class="pprice">₹349<small>per million tokens</small></div>
+          <ul><li>Cached input at a tenth, off-peak hours at half</li><li>Most changes use 0.3–3 million tokens — about ₹100–₹1,000</li><li>Top up ₹500, ₹2,000 or ₹10,000; credits never expire</li></ul>
+          <div class="pcta"><button class="btn sm block" data-to="@signup">Start free</button></div>
         </div>
       </div>
-      <p class="kpfoot">Credits are an abstracted unit of agent work — the estimated cost is shown <i>before</i> a run and the running cost <i>during</i> it. An admin can cap spend per stage.</p>
+      <p class="kpfoot">Self-hosted, single sign-on (SSO), a support agreement or invoicing? <a data-to="/contact?topic=sales">Talk to us</a>. With your own model key you pay your provider directly and use no credits. Payments are non-refundable — see the <a data-to="/terms">terms</a> and the <a data-to="/refunds">refund policy</a>.</p>
     </div>
   </section>
 
@@ -1588,12 +1580,12 @@ html,body{background:#0b0f14}
       <div class="kkick">Common questions</div>
       <h2>Answers before you ask.</h2>
       <div class="kfaq">
-        <details class="kfq" open><summary>What is Sliploop? <span class="pl">+</span></summary><div class="ans">A standalone platform that runs the whole software lifecycle — PRD, UX, dev, test, deploy and analytics — as a pipeline of specialist agents that stops for a human at every gate. It's not a code generator: it specifies, designs, builds, verifies, ships and measures, then proposes the next change from production signals.</div></details>
-        <details class="kfq"><summary>Does my code or data leave my cloud? <span class="pl">+</span></summary><div class="ans">Your repository is cloned into an isolated pod for the length of one step, with a short-lived token scoped to that one repository, and deleted with the pod. Your model keys are stored encrypted, decrypted only into that pod, and redacted from its logs. We keep the run record you see in the console — events, diffs and files you attach — not a copy of your repository.</div></details>
+        <details class="kfq" open><summary>What is Sliploop? <span class="pl">+</span></summary><div class="ans">A platform that runs the whole software lifecycle as a pipeline of specialist agents — PRD, design, build, test, deploy and analytics — and stops for a human at every gate. It&rsquo;s not a code generator: it specifies, designs, builds and verifies the change, deploys it through your own pipeline (GitHub Actions, Vercel, Netlify, Render, Argo CD…), checks it is healthy and offers a rollback if not, then measures it against the feature&rsquo;s success metric and proposes the next change.</div></details>
+        <details class="kfq"><summary>Does my code or data leave my cloud? <span class="pl">+</span></summary><div class="ans">Sliploop runs on its own servers, not in your cloud. Each step clones your repository into an isolated pod with a short-lived token scoped to that one repository, and the clone is deleted with the pod. To do the work, the relevant code and context are sent to the model provider the workspace uses — DeepSeek by default, or the provider of your own key — and file paths, summaries and request text go to an embeddings provider so the right code can be found. We keep the run record you see in the console (events, diffs, attachments) and a repository index (paths, summaries, symbols), not a copy of your code. The <a href="/privacy" style="color:inherit;text-decoration:underline">privacy policy</a> lists every provider. Keys you add are encrypted, decrypted only into the step that needs them, and redacted from its logs.</div></details>
         <details class="kfq"><summary>Which models can I use? <span class="pl">+</span></summary><div class="ans">Claude, DeepSeek, Qwen, GLM and other OpenAI-compatible providers — on your own keys. You can route each stage to a different model: a frontier coder for Dev, a cheap model for PRD and the critic, a specialist for Test.</div></details>
         <details class="kfq"><summary>Can I start in the middle of the lifecycle? <span class="pl">+</span></summary><div class="ans">Yes. Bring your own PRD and design and the pipeline builds, tests and ships them without re-writing your spec. Bring your own code on a branch and it verifies and ships that. Or run the full loop from an idea, and choose whether it stops once the change ships.</div></details>
-        <details class="kfq"><summary>How do humans stay in control? <span class="pl">+</span></summary><div class="ans">Auto-merge is off by default and self-approval is blocked. Each risky step routes to a named role — PRD approval, merge confirmation, RBAC deploy — and every decision is written to an append-only audit trail. Deploys are reversible by revert-PR; nothing force-pushes.</div></details>
-        <details class="kfq"><summary>How much does it cost? <span class="pl">+</span></summary><div class="ans">The Free plan runs the full pipeline with a daily cap on new work items; the Team plan removes the cap for 30 days at a time and never renews by itself. With your own model key you pay your provider directly. Without one, runs use the platform's model and debit prepaid credits by tokens used — input the provider serves from its prompt cache is charged at a tenth, and Sliploop keeps each agent's context cache-friendly so most of a long stage is charged that way.</div></details>
+        <details class="kfq"><summary>How do humans stay in control? <span class="pl">+</span></summary><div class="ans">Auto-merge is off by default and self-approval is blocked. Each risky step routes to a named role — PRD approval, pull-request approval, merge confirmation, authorizing the production deploy, and any rollback — and every decision is written to an append-only audit trail. Sliploop never holds your cloud keys: deploys run in your own pipeline, and it only ever pushes to its own work branch.</div></details>
+        <details class="kfq"><summary>How much does it cost? <span class="pl">+</span></summary><div class="ans">Free is ₹0: the full pipeline with up to 20 new work items a day and ₹700 of starter credits. Team is ₹4,999 per workspace for 30 days (or ₹49,990 for 12 months) — no daily cap, no per-seat charge, and it never renews by itself. With your own model key you pay your provider directly; without one, runs debit prepaid credits at ₹349 per million tokens, input the provider serves from its prompt cache is charged at a tenth, and off-peak hours at half.</div></details>
         <details class="kfq"><summary>How does it work with GitHub pull requests? <span class="pl">+</span></summary><div class="ans">Every change arrives as a pull request opened by the Sliploop GitHub App. Review, approve, request changes, comment, merge or close it on GitHub or in Sliploop — the other side follows. Approvals on GitHub count under the same rules as approvals in Sliploop (who may decide, no self-approval, how many approvers) once the reviewer links their GitHub account.</div></details>
         <details class="kfq"><summary>What happens when tests fail? <span class="pl">+</span></summary><div class="ans">The Testing stage runs your suite in the step's sandbox; red sends the work back to the builder with the real failures, a bounded number of times, before a person is asked. A failing CI run on a connected repository can open a gated fix by itself if you switch that on, and a failing check on a Sliploop pull request offers "Fix the CI failure" in one click.</div></details>
         <details class="kfq"><summary>Which languages and stacks does it support? <span class="pl">+</span></summary><div class="ans">Any repository the agents can read and test from the command line: TypeScript/JavaScript, Python, Go, Java/Kotlin (Gradle), Ruby and more. It detects how your project installs and tests itself. Web front-ends get real-browser tests; native mobile builds rely on your own CI for now.</div></details>
@@ -1621,12 +1613,11 @@ html,body{background:#0b0f14}
         <div class="fcol fbrand">
           <div class="brandlogo" data-to="#top"><div class="logo"><svg viewBox="8 8 48 48" width="72%" height="72%" aria-hidden="true" style="display:block"><path d="M46.05 22.36 A17 17 0 1 0 46.05 41.64" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><circle cx="49" cy="32" r="4.6" fill="currentColor"/></svg></div><b style="color:#fff">Sliploop</b></div>
           <p>Autonomous, human-gated software delivery — the whole lifecycle, on the record.</p>
-          <div class="kfootsoc"><i>⎇</i><i>in</i><i>X</i><i>▶</i></div>
         </div>
         <div class="fcol"><h6>Product</h6><a data-to="/app/tasks">Overview</a><a data-to="/app/tasks">Run console</a><a data-to="/app/prd">PRD studio</a><a data-to="/app/analytics">Analytics</a><a data-scroll="s-pricing">Pricing</a></div>
         <div class="fcol"><h6>Lifecycle</h6><a data-to="#h-packages">Packages</a><a data-to="#h-surfaces">Intake</a><a data-to="#h-gates">Governance</a><a data-to="#h-models">Models</a><a data-to="/docs#security">Security</a></div>
         <div class="fcol"><h6>Resources</h6><a data-to="/blog">Blog</a><a data-to="/docs">Docs</a><a data-to="/docs#changelog">Changelog</a><a data-to="/docs#api">API</a><a data-to="/status">Status</a><a data-to="/docs#quickstart">Guides</a></div>
-        <div class="fcol"><h6>Company</h6><a data-to="/contact">Contact</a><a data-to="/privacy">Privacy</a></div>
+        <div class="fcol"><h6>Company</h6><a data-to="/contact">Contact</a><a data-to="/privacy">Privacy</a><a data-to="/terms">Terms</a><a data-to="/refunds">Refunds</a><a data-to="/delivery">Delivery</a></div>
       </div>
       <div class="kfootbot">
         <span>© 2026 Sliploop</span>

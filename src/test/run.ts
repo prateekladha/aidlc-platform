@@ -345,6 +345,8 @@ it('getUserByEmail: global, case-insensitive, unique per tenant membership', asy
 
 // ── platform tests (HTTP surface, SSO, GitHub App, sandboxes) register themselves ──
 import './platform.test';
+import './api.test';   // the public API: REST v1, personal access tokens, MCP, OAuth for connectors
+import './release.test';   // releases: deploy, verify, roll back, measure (engine-level and unit checks)
 
 void runAll('aidlc-platform');
 

@@ -4,11 +4,14 @@
 //
 // createApp() builds the server without listening, so tests can drive the real routes on an ephemeral port.
 
+import { termsHtml, refundsHtml, deliveryHtml, businessBlock, POLICIES_UPDATED, type Business } from './legal/policies';
+import { INR_PER_MILLION_TOKENS, CREDITS_PER_TOKEN } from '../billing/razorpay';
 import { PRIVACY_HTML, PRIVACY_UPDATED } from './legal/privacy';
 import { isPeak, nextOffPeak, OFFPEAK_RATE, platformModelIsDeepseek } from '../billing/offpeak';
 import { POSTS } from './blog/posts';
 import { billableTokens, CACHED_TOKEN_RATE } from '../billing/meter';
 import { LiveHub, withLive, changeOfAudit } from './live';
+import { createPublicApi, PRE_AUTH } from './api/public';
 import { sendMail, invitationMail, mailConfigured } from '../notify/mail';
 import { docMutate, docListAll } from '../db/store';
 import { addKnowledge, allKnowledge, setKnowledgeStatus, knowledgeText, fillKnowledgeVectors, type Knowledge, type KScope } from '../memory/knowledge';
@@ -18,7 +21,10 @@ import zlib from 'node:zlib';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { resolveConfig } from '../tenancy/config';
-import { promises as dns } from 'node:dns';
+import { assertPublicUrlCore } from '../net/public-url';
+import { ReleaseEngine, RELEASE_GATES, releaseStatusOf, type ReleaseActor } from '../deploy/release';
+import { DEPLOY_DOC, cleanDeployConfig, detectSuggestions, type DeployConfig } from '../deploy/config';
+import { doraOf } from '../deploy/dora';
 import fs from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
@@ -40,15 +46,16 @@ import { redactSecrets } from '../runs/job';
 import {
     SESSION_COOKIE, SESSION_ABSOLUTE_S, CSRF_HEADER, CSRF_VALUE, issueSession, readSession, shouldRefresh, cookieHeader, clearCookieHeader,
 } from '../auth/session';
-import type { User } from '../types';
+import type { User, Run } from '../types';
 import {
     enabledProviders, newState, checkState, googleAuthorizeUrl, googleExchange,
     githubAuthorizeUrl, githubUserToken, githubProfile, githubIdentity, githubUserHasInstallation, githubUserWritableRepos, githubUserCanCreateRepos, splitName, type SsoProvider,
 } from '../auth/oauth';
 import {
     githubAppFromEnv, installUrl, getInstallation, listInstallationRepos, mintInstallationToken,
-    verifyWebhookSignature, LEAST_PRIV_PERMISSIONS,
+    verifyWebhookSignature, LEAST_PRIV_PERMISSIONS, DEPLOY_PERMISSIONS,
 } from '../onboarding/github';
+import { DeployGitHub, GithubPermissionError, grantMessage } from '../deploy/github';
 import type { SandboxProvider } from '../sandbox/provider';
 import { RunnerHub } from '../sandbox/hub';
 import { ProcessSandboxProvider } from '../sandbox/process';
@@ -63,7 +70,9 @@ export interface AppOptions {
     /** Throttle the unauthenticated auth endpoints per client address (default on). */
     rateLimit?: boolean;
 }
-export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; pingIndexNow(): Promise<{ sent: number }>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number>; pollLive(): Promise<number>; live: LiveHub }
+export interface App { server: http.Server; hub: RunnerHub; deps: DispatchDeps; sandboxKind: string; engineKind: string; reapInterruptedRuns(): Promise<number>; pingIndexNow(): Promise<{ sent: number }>; tickSchedules(now?: number, o?: { awaitPoll?: boolean }): Promise<number>; heartbeat(): Promise<void>; drain(): number; isDraining(): boolean; inflightCount(): number; pollStops(): Promise<number>; reconcilePayments(now?: number): Promise<number>; pollLive(): Promise<number>; live: LiveHub;
+    /** Progress every release in flight (deploys, verification windows, measurements) — the minute ticker calls the same. */
+    releaseTick(): Promise<number> }
 
 /** A caller mistake → 400 with the message (anything else is a 500 with a generic message). */
 const BadRequest = UserError;
@@ -175,6 +184,8 @@ export function createApp(opts: AppOptions): App {
             const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + (Number(d.data?.n) || 0), 0), mine = Number(docs.find((d) => d.key === POD)?.data?.n) || 0;
             return others + Math.max(mine, hub.proxiedTokens(rid)); },   // this instance's own count may be ahead of its last write
         prOpened: async (tid, wid, url) => { await indexPr(tid, wid, url); },   // the address the step reported, verified with GitHub before it is trusted
+        afterStep: async (tid, wid) => { await release.afterStep(tid, wid).catch((e) => console.error('[release] after step:', e?.message || e)); },   // a fresh merge starts its release (src/deploy)
+        concurrencyMax: (t) => concurrencyMax(t),
         proxiedRawTokens: async (rid) => { const docs = await store.docList<{ n: number; raw?: number }>(PLATFORM, useKind(rid), { limit: 1000 }).catch(() => []);
             const r = (d: { data: { n: number; raw?: number } }) => Number(d.data?.raw ?? d.data?.n) || 0;
             const others = docs.filter((d) => d.key !== POD).reduce((a, d) => a + r(d), 0), mine = r(docs.find((d) => d.key === POD) || { data: { n: 0 } });
@@ -214,6 +225,35 @@ export function createApp(opts: AppOptions): App {
 
     const ctxs = new Map<string, TenantContext>();
     const ctxFor = (tid: string): TenantContext => { const c = ctxs.get(tid) || new TenantContext(store, tid); ctxs.set(tid, c); return c; };
+
+    // ── releases (src/deploy): after the merge — deploy, verify, roll back, measure — run here, never in a sandbox ──
+    /** A GitHub client with the release permissions for this repository (and a GitOps repository it names). */
+    async function releaseGithub(tid: string, repoId: string, also: string[] = []): Promise<DeployGitHub> {
+        const c = ctxFor(tid), repo = await c.getRepo(repoId);
+        if (!repo) throw new Error('repository not found');
+        const inst = (await c.listInstallations()).find((i) => i.id === repo.installationId);
+        if (!inst) throw new Error('the GitHub connection for this repository was removed — reconnect it in Settings');
+        let token: string | null;
+        if (inst.kind === 'app') {
+            const cfg = ghApp(); if (!cfg) throw new Error('the GitHub App is not configured on this deployment');
+            try { token = (await mintInstallationToken(cfg, inst.installationId, { repositories: [...new Set([repo.fullName, ...also].map((n) => n.split('/').pop()!))], permissions: { ...DEPLOY_PERMISSIONS } })).token; }
+            catch (e: any) { if (/\b422\b|not granted|permission/i.test(String(e?.message || e))) throw new GithubPermissionError(grantMessage('run this release')); throw e; }
+        } else token = await secrets.get(c, 'GITHUB_TOKEN');
+        if (!token) throw new Error('no GitHub access for this repository — connect the GitHub App or save a GITHUB_TOKEN');
+        return new DeployGitHub({ api: (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, ''), token, repo: repo.fullName });
+    }
+    const release = new ReleaseEngine({
+        store, github: releaseGithub,
+        repo: async (tid, rid) => { const r = await ctxFor(tid).getRepo(rid); return r ? { id: r.id, fullName: r.fullName, defaultBranch: r.defaultBranch } : null; },
+        workItem: async (tid, wid) => { const w = await ctxFor(tid).getWorkItem(wid); return w ? { id: w.id, repoId: w.repoId, createdAt: w.createdAt, title: w.title } : null; },
+        audit: (tid, actor, action, target, detail) => audit(tid, actor as unknown as User, action, target, detail),
+        publish: (tid, wid) => live.publish(tid, 'workitem', wid),
+        busy: async (tid, wid) => (await ctxFor(tid).listRuns()).some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued')),
+        metrics: async (tid) => (await store.docList<any>(tid, METRICS_DOC, { limit: 200 })).map((x) => x.data).filter((x) => x && Array.isArray(x.points)),
+        secret: (tid, name) => secrets.get(ctxFor(tid), name),
+        changed: (tid, wid) => { void notifyStopped(tid, wid).catch(() => undefined); },
+        measureMs: () => (process.env.AIDLC_MEASURE_WINDOW_MS != null && process.env.AIDLC_MEASURE_WINDOW_MS !== '' ? Number(process.env.AIDLC_MEASURE_WINDOW_MS) : undefined),
+    });
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────────
     /** Write a body, compressed when the browser accepts it and it is worth it (pages and event trails are large text). */
@@ -300,6 +340,7 @@ export function createApp(opts: AppOptions): App {
     /** Who is calling? The session cookie (browsers) or an Authorization: Bearer token (API clients).
      *  Returns 'csrf' when a cookie-authenticated request tries to change state without the CSRF header. */
     async function authenticate(req: http.IncomingMessage, res: http.ServerResponse): Promise<Auth | 'csrf' | null> {
+        { const pre = (req as any)[PRE_AUTH] as Auth | undefined; if (pre) return pre; }   // a console route run as a person by the public API (src/http/api/public.ts)
         const bearerTok = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || '').trim())?.[1];
         if (bearerTok?.startsWith('ak.')) return authenticateKey(bearerTok);
         const via: Auth['via'] = bearerTok ? 'bearer' : 'cookie';
@@ -325,7 +366,11 @@ export function createApp(opts: AppOptions): App {
         if (!k || k.revokedAt) return null;
         const a = Buffer.from(sha256(secret)), b = Buffer.from(k.hash);
         if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-        if (!k.lastUsedAt || Date.now() - Date.parse(k.lastUsedAt) > 60_000) void store.docPut(tid, KEYS_DOC, id, { ...k, lastUsedAt: new Date().toISOString() }).catch(() => undefined);
+        // A key acts for the person who made it: it stops working when they are removed, disabled, or no longer an owner or admin.
+        const maker = (await store.listUsersByEmail(k.createdBy).catch(() => [])).find((x) => x.tenantId === tid && !x.disabled && (x.role === 'owner' || x.role === 'admin'));
+        if (!maker) return null;
+        // Compare-and-swap: a revoke that lands meanwhile is never overwritten by this bookkeeping write.
+        if (!k.lastUsedAt || Date.now() - Date.parse(k.lastUsedAt) > 60_000) void docMutate<ApiKey>(store, tid, KEYS_DOC, id, (cur) => (cur && !cur.revokedAt ? { ...cur, lastUsedAt: new Date().toISOString() } : undefined)).catch(() => undefined);
         const user = { id: `key:${id}`, tenantId: tid, email: `api-key:${k.name}`, role: 'member', createdAt: k.createdAt } as User;
         return { claims: { sub: user.id, tid, role: 'member', email: user.email, exp: Math.floor(Date.now() / 1000) + 60 }, user, via: 'bearer' };
     }
@@ -517,6 +562,10 @@ export function createApp(opts: AppOptions): App {
             res.writeHead(r.status, hdr); res.end(out);
         } catch (e: any) { end(/too large/i.test(String(e?.message)) ? 413 : 502); }
     }
+    /** The business behind the service, shown on the contact and policy pages (never invented: settings only). */
+    // Only a support email and phone are published (no legal name or address). Checked so a bad value never reaches a page.
+    const business = (): Business => { const email = String(setting('AIDLC_SUPPORT_EMAIL') || '').trim(), phone = String(setting('AIDLC_SUPPORT_PHONE') || '').trim();
+        return { name: '', address: '', jurisdiction: '', email: /^[^@\s<>"']+@[^@\s<>"']+\.[^@\s<>"']+$/.test(email) ? email.slice(0, 120) : '', phone: /^\+?[0-9 ()-]{6,24}$/.test(phone) ? phone : '' }; };
     // ── IndexNow (Bing — and through it ChatGPT search, Copilot, DuckDuckGo — Yandex, Seznam, Naver): tell them at once
     //    which public pages are new or changed, instead of waiting for a crawl. Google does not take part (the sitemap is
     //    its signal). Only pages whose content changed since the last ping are sent; one ping per change, across servers.
@@ -528,7 +577,7 @@ export function createApp(opts: AppOptions): App {
         const sig = (t: string) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
         const file = (n: string) => { try { return fs.readFileSync(path.join(htmlDir, PAGES[n]), 'utf8'); } catch { return ''; } };
         const now: Record<string, string> = { '/': sig(file('home')), '/docs': sig(file('docs')), '/contact': sig(file('contact')), '/status': sig(file('status')),
-            '/privacy': sig(PRIVACY_HTML), '/blog': sig(POSTS.map((x) => `${x.slug}|${x.title}|${x.date}`).join('\n')) };
+            '/privacy': sig(PRIVACY_HTML), '/terms': sig(termsHtml(business(), TEAM_PRICE_INR() || 4999)), '/refunds': sig(refundsHtml(business(), TEAM_PRICE_INR() || 4999)), '/delivery': sig(deliveryHtml(business())), '/blog': sig(POSTS.map((x) => `${x.slug}|${x.title}|${x.date}`).join('\n')) };
         for (const x of POSTS) now[`/blog/${x.slug}`] = sig(`${x.title}|${x.description}|${x.date}|${x.html}`);
         let changed: string[] = [];
         await docMutate<{ sigs: Record<string, string>; at: string }>(store, PLATFORM, 'indexnow', 'sent', (cur) => {
@@ -606,6 +655,14 @@ export function createApp(opts: AppOptions): App {
     }
 
     // ── routes ──────────────────────────────────────────────────────────────────────────────────────────
+    // The public API — REST v1, MCP, OAuth for connectors, personal access tokens (src/http/api/public.ts).
+    const publicApi = createPublicApi({
+        store, authenticate: (q, r) => authenticate(q, r), loadUser: (t, id) => loadUser(t, id), handle: (q, r) => handle(q, r), publicBase: (q) => publicBase(q),
+        limited: (q, b, n, w) => limited(q, b, n, w), startRun: (t, a, o) => startRun(t, a, o), runStatus: (t, w, b) => runStatus(t, w, b),
+        workItemView: (t, a, w) => workItemView(t, a, w), workItemEvents: (t, w, a) => workItemEvents(t, w, a), listRows: (t) => listRows(t),
+        listRepos: (t) => ctxFor(t).listRepos(), isRepoRemoved: (t, id) => ctxFor(t).isRepoRemoved(id), audit: (t, a, x, g, dt) => audit(t, a, x, g, dt),
+        tenant: (t) => store.getTenant(t),
+    });
     async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
         try {
             await route(req, res);
@@ -627,6 +684,7 @@ export function createApp(opts: AppOptions): App {
         const p = u.pathname.replace(/\/+$/, '') || '/';
         const seg = p.split('/').filter(Boolean);           // e.g. ['v1','tenants','<id>','work-items']
         const m = req.method || 'GET';
+        if (await publicApi.handle(req, res, u, p, seg, m)) return;
         if (m === 'OPTIONS') { res.writeHead(204); return void res.end(); }   // same-origin app: no CORS grant
         if (p === '/healthz') return send(res, 200, { ok: true, service: 'aidlc-platform', sandbox: picked.kind, engine: engineKind });
         if (p === '/version') return send(res, 200, { build: UI_BUILD });
@@ -652,7 +710,7 @@ export function createApp(opts: AppOptions): App {
         if (m === 'GET' && (p === '/robots.txt' || p === '/sitemap.xml' || p === '/llms.txt')) {
             const base = String(setting('AIDLC_PUBLIC_URL') || `https://${process.env.AIDLC_DOMAIN || 'sliploop.dev'}`).replace(/\/+$/, '');
             if (p === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }); return void res.end(`User-agent: *\nAllow: /\nDisallow: /app$\nDisallow: /app/\nDisallow: /v1/\nDisallow: /internal/\nDisallow: /webhooks/\nDisallow: /auth/\n\nSitemap: ${base}/sitemap.xml\n`); }
-            if (p === '/sitemap.xml') { res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }); return void res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog', '/docs', '/contact', '/status', '/privacy'].map((u) => `<url><loc>${base}${u}</loc></url>`).join('')}${POSTS.map((x) => `<url><loc>${base}/blog/${x.slug}</loc><lastmod>${x.date}</lastmod></url>`).join('')}</urlset>\n`); }
+            if (p === '/sitemap.xml') { res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }); return void res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog', '/docs', '/contact', '/status', '/privacy', '/terms', '/refunds', '/delivery'].map((u) => `<url><loc>${base}${u}</loc></url>`).join('')}${POSTS.map((x) => `<url><loc>${base}/blog/${x.slug}</loc><lastmod>${x.date}</lastmod></url>`).join('')}</urlset>\n`); }
             res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
             return void res.end(LLMS_TXT(base));
         }
@@ -664,6 +722,15 @@ export function createApp(opts: AppOptions): App {
             res.end(src); return;
         }
         // The blog: a list, and one page per post (rendered into the blog template, described for search and AI engines).
+        const POLICY_PAGES: Record<string, { title: string; desc: string; html: () => string }> = {
+            '/terms': { title: 'Terms of service', desc: 'The terms for using Sliploop: the service, plans and payment, acceptable use and liability.', html: () => termsHtml(business(), TEAM_PRICE_INR() || 4999) },
+            '/refunds': { title: 'Cancellation and refund policy', desc: 'Sliploop payments are non-refundable; how to reach us if something about a payment went wrong.', html: () => refundsHtml(business(), TEAM_PRICE_INR() || 4999) },
+            '/delivery': { title: 'Shipping and delivery policy', desc: 'Sliploop is an online service: how and when a plan or credits you buy become available.', html: () => deliveryHtml(business()) },
+        };
+        if (m === 'GET' && POLICY_PAGES[p]) {
+            const pg = POLICY_PAGES[p], when = new Date(`${POLICIES_UPDATED}T00:00:00Z`).toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+            return serveHtml(res, 'blog', undefined, { path: p, fill: { BLOGON: '', TITLE: `${pg.title} · Sliploop`, DESC: pg.desc, BODY: `<article class="post"><h1>${pg.title}</h1><p class="meta">Last updated ${when}</p>${pg.html()}</article>` } });
+        }
         if (m === 'GET' && p === '/privacy') {
             const when = new Date(`${PRIVACY_UPDATED}T00:00:00Z`).toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
             return serveHtml(res, 'blog', undefined, { path: '/privacy', fill: { BLOGON: '', TITLE: 'Privacy policy · Sliploop', DESC: 'What Sliploop collects, why, who processes it, and the choices you have.',
@@ -688,7 +755,8 @@ export function createApp(opts: AppOptions): App {
                     image: `${base}/assets/og.jpg`, author: { '@type': 'Organization', name: 'Sliploop' }, publisher: { '@type': 'Organization', name: 'Sliploop', logo: { '@type': 'ImageObject', url: `${base}/assets/icon-512.png` } } }] });
         }
         // Public pages.
-        if (m === 'GET' && (p === '/docs' || p === '/contact' || p === '/status')) return serveHtml(res, p.slice(1));
+        if (m === 'GET' && p === '/contact') { const b = business(); return serveHtml(res, 'contact', undefined, { path: '/contact', fill: { BUSINESS: b.email || b.phone ? businessBlock(b) : '' } }); }
+        if (m === 'GET' && (p === '/docs' || p === '/status')) return serveHtml(res, p.slice(1));
         // A walkthrough / sales request from the public site. Stored with the platform's own records.
         if (m === 'POST' && p === '/v1/contact') {
             if (limited(req, 'contact', 5, 10 * 60_000)) return send(res, 429, { error: 'too many requests — try again in a few minutes' });
@@ -944,6 +1012,7 @@ export function createApp(opts: AppOptions): App {
                 if (!u) return send(res, 404, { error: 'you are not a member of that workspace' });
                 if (u.role === 'owner' && !(await store.listUsers(tid)).some((x) => x.id !== u.id && !x.disabled && x.role === 'owner')) throw new BadRequest('you are its only owner — make someone else an owner first');
                 await store.updateUser(tid, u.id, { disabled: true, sessionVersion: (u.sessionVersion || 0) + 1 }); userCache.delete(u.id);
+                await publicApi.revokeAllFor(tid, u.id, 'left the workspace');
                 await audit(tid, u, 'member.left', u.id, { name: u.email });
                 const next = await pickMembership(store, await store.listUsersByEmail(email));
                 if (tid !== a.claims.tid) return send(res, 200, { ok: true });
@@ -1125,6 +1194,9 @@ export function createApp(opts: AppOptions): App {
             // A failing build turns into a fix: a red CI run on a connected repo opens a work item (when the
             // workspace has switched this on). It goes through the same gated pipeline as anything else.
             if (event === 'workflow_run' && String(ev.workflow_run?.head_branch || '').startsWith('aidlc/')) ciCache.clear();
+            // A deploy moved (its workflow run, its deployment status, a check): releases on that repository look again now.
+            // The event only says WHERE to look — what happened is read back from GitHub (the minute sweep does the same).
+            if (['workflow_run', 'deployment_status', 'deployment', 'check_run'].includes(event) && ev.repository?.full_name) await release.onRepoEvent(String(ev.repository.full_name)).catch((e) => console.error('[release] event failed:', e?.message || e));
             if (event === 'workflow_run' && ev.action === 'completed' && ev.workflow_run?.conclusion === 'failure' && ev.installation?.id && ev.repository?.full_name) {
                 await openCiFix(Number(ev.installation.id), String(ev.repository.full_name), ev.workflow_run).catch((e) => console.error('[ci-fix] failed:', e?.message || e));
             }
@@ -1169,6 +1241,7 @@ export function createApp(opts: AppOptions): App {
             if (!inv) throw new BadRequest('this invitation has expired or was already used');
             const r = await acceptInvite(store, inv, { password: typeof b.password === 'string' ? b.password : '', name: str(b.name, 80) || undefined }, { proven: !!inv.emailed });
             for (const x of await store.listUsersByEmail(inv.email)) userCache.delete(x.id);
+            if (r.firstProof) await endEarlierAccess(inv.email, 'the address was proven by its owner');
             if (r.firstProof) for (const x of (await store.listUsersByEmail(inv.email)).filter((y) => !y.disabled && y.tenantId !== inv.tenantId))
                 await store.docPut(x.tenantId, SETTINGS_DOC, 'security_notice', { email: inv.email, at: new Date().toISOString(), kind: 'first_proof', via: 'email' }).catch(() => undefined);
             await dropInvite(sha256(token), inv);
@@ -1178,31 +1251,88 @@ export function createApp(opts: AppOptions): App {
         }
 
         // ── Slack: `/aidlc <request>` slash command. Verified with the workspace's own signing secret. ────
+        // ── Slack: buttons in Sliploop's messages (Interactivity) and @mentions (Events API). Same signing secret. ──
+        if (m === 'POST' && seg[0] === 'integrations' && seg[1] === 'slack' && seg[2] && (seg[3] === 'interact' || seg[3] === 'events')) {
+            const tid = seg[2], raw = await readRaw(req, 256 * 1024);
+            if (!(await slackSigned(tid, req, raw))) return send(res, 401, { error: 'bad signature' });
+            if (seg[3] === 'interact') {
+                let pl: any = {}; try { pl = JSON.parse(new URLSearchParams(raw.toString('utf8')).get('payload') || '{}'); } catch { /* ignore */ }
+                const act = pl?.type === 'block_actions' ? pl.actions?.[0] : null;
+                const [wid, gKind, gAt] = String(act?.value || '').split('|'), decision = act?.action_id === 'sl_gate_approve' ? 'approve' : act?.action_id === 'sl_gate_reject' ? 'reject' : '';
+                send(res, 200, {});   // Slack wants an answer within 3 seconds; the outcome follows through response_url
+                if (!decision || !/^wi_[A-Za-z0-9_]{4,60}$/.test(wid || '') || !(await chatSeen(`slack:i:${String(pl.trigger_id || pl.action_ts || act?.action_ts || '')}:${wid}`))) return;
+                // A button decides only the gate it was posted for: yesterday's message must not decide today's gate.
+                const openGate = (await store.docGet<any>(tid, ENGINE_DOC, wid).catch(() => null))?.gate;
+                if (!openGate || openGate.kind !== gKind || String(openGate.createdAt || '') !== (gAt || '')) {
+                    const ru = String(pl.response_url || '');
+                    if (/^https:\/\/hooks\.slack\.com\//.test(ru)) await fetch(ru, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replace_original: false, response_type: 'ephemeral', text: 'That gate is no longer open — this message is out of date. Open the work item in Sliploop to see where it is now.' }) }).catch(() => undefined);
+                    return;
+                }
+                const who = { id: String(pl.user?.id || '').slice(0, 40), name: String(pl.user?.username || pl.user?.name || 'someone').slice(0, 40), team: String(pl.team?.domain || pl.team?.id || '').slice(0, 80) };
+                const text = await chatCommand(tid, 'slack', who, decision === 'approve' ? `approve ${wid}` : `reject ${wid} rejected from Slack`, publicBase(req)).catch((e) => `Could not do that: ${e?.message || e}`);
+                const ok = /^(Approved|Rejected|Approval recorded|Held)/.test(text);
+                const url = String(pl.response_url || '');
+                if (/^https:\/\/hooks\.slack\.com\//.test(url)) await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(ok ? { replace_original: true, text: `${pl.message?.text ? `${pl.message.text}\n` : ''}${decision === 'approve' ? '✓' : '✗'} ${text.split('\n')[0]} (<@${who.id}>)` } : { replace_original: false, response_type: 'ephemeral', text }) }).catch((e) => console.error('[slack] button reply failed:', e?.message || e));
+                return;
+            }
+            let ev: any = {}; try { ev = JSON.parse(raw.toString('utf8')); } catch { /* ignore */ }
+            if (ev.type === 'url_verification') return send(res, 200, { challenge: String(ev.challenge || '') });
+            send(res, 200, {});   // acknowledge at once: Slack retries an event that is not answered within 3 seconds
+            const e = ev.event || {};
+            if (ev.type !== 'event_callback' || e.type !== 'app_mention' || e.bot_id || !e.user) return;
+            if (!(await chatSeen(`slack:e:${tid}:${String(ev.event_id || e.ts)}`))) return;   // a retried delivery
+            const text = String(e.text || '').replace(/<@[A-Z0-9]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+            // A one-time link code must never be posted where others can read it (they could claim it): use the private slash command.
+            const reply = /^link$/i.test(text) ? 'To link your Slack identity, send `/sliploop link` — the link comes back only to you.'
+                : await chatCommand(tid, 'slack', { id: String(e.user).slice(0, 40), name: String(e.user).slice(0, 40), team: String(ev.team_id || '').slice(0, 80) }, text, publicBase(req)).catch((er) => `Could not do that: ${er?.message || er}`);
+            const bot = await secrets.get(ctxFor(tid), 'SLACK_BOT_TOKEN').catch(() => null);
+            if (!bot || bot === 'disconnected') { console.error(`[slack] ${tid}: an @mention arrived but no bot token is saved — cannot reply`); return; }
+            await fetch('https://slack.com/api/chat.postMessage', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${bot}` },
+                body: JSON.stringify({ channel: String(e.channel || ''), thread_ts: String(e.thread_ts || e.ts || ''), text: reply, unfurl_links: false }) })
+                .then(async (r) => { const j: any = await r.json().catch(() => ({})); if (!j.ok) console.error(`[slack] ${tid}: reply refused: ${j.error || r.status}`); }).catch((er) => console.error('[slack] reply failed:', er?.message || er));
+            return;
+        }
         if (m === 'POST' && seg[0] === 'integrations' && seg[1] === 'slack' && seg[2] && seg[3] === 'command') {
             const tid = seg[2], ctx = ctxFor(tid);
             const raw = await readRaw(req, 64 * 1024);
-            const secret = (await store.getTenant(tid)) ? await secrets.get(ctx, 'SLACK_SIGNING_SECRET') : null;
+            const saved = (await store.getTenant(tid)) ? await secrets.get(ctx, 'SLACK_SIGNING_SECRET') : null, secret = saved && saved !== 'disconnected' ? saved : null;
             const ts = String(req.headers['x-slack-request-timestamp'] || ''), sig = String(req.headers['x-slack-signature'] || '');
             const want = secret ? 'v0=' + crypto.createHmac('sha256', secret).update(`v0:${ts}:${raw.toString('utf8')}`).digest('hex') : '';
             const fresh = Math.abs(Date.now() / 1000 - Number(ts)) < 300;
             if (!secret || !fresh || !safeEq(sig, want)) return send(res, 401, { error: 'bad signature' });
             const form = new URLSearchParams(raw.toString('utf8'));
             if (form.get('ssl_check') === '1' && !form.get('command')) return send(res, 200, {});   // Slack's periodic certificate check: acknowledge, do nothing
-            const reply = await chatCommand(tid, 'slack', { id: (form.get('user_id') || '').slice(0, 40), name: (form.get('user_name') || 'someone').slice(0, 40) }, form.get('text') || '', publicBase(req));
-            return send(res, 200, { response_type: 'ephemeral', text: reply });
+            // The same signed request twice (a replay inside the 5-minute window) is answered once.
+            if (!(await chatSeen(`slack:${sig}`))) return send(res, 200, { response_type: 'ephemeral', text: 'Already received.' });
+            const work = chatCommand(tid, 'slack', { id: (form.get('user_id') || '').slice(0, 40), name: (form.get('user_name') || 'someone').slice(0, 40), team: (form.get('team_domain') || form.get('team_id') || '').slice(0, 80) }, (form.get('text') || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'), publicBase(req));
+            // Slack waits 3 seconds: answer by then, and send a slower result to the command's response_url.
+            const quick = await Promise.race([work, new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
+            if (quick !== null) return send(res, 200, { response_type: 'ephemeral', text: quick });
+            const respUrl = form.get('response_url') || '';
+            void work.then((text) => { if (/^https:\/\/hooks\.slack\.com\//.test(respUrl)) return fetch(respUrl, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', text }) }); })
+                .catch((e) => console.error('[slack] delayed reply failed:', e?.message || e));
+            return send(res, 200, { response_type: 'ephemeral', text: 'Working on it…' });
         }
 
         // ── Teams: an Outgoing Webhook (@mention the bot in a channel). Verified with its HMAC security token.
         if (m === 'POST' && seg[0] === 'integrations' && seg[1] === 'teams' && seg[2] && seg[3] === 'webhook') {
             const tid = seg[2], raw = await readRaw(req, 256 * 1024);
-            const secret = (await store.getTenant(tid)) ? await secrets.get(ctxFor(tid), 'TEAMS_WEBHOOK_SECRET') : null;
+            const saved = (await store.getTenant(tid)) ? await secrets.get(ctxFor(tid), 'TEAMS_WEBHOOK_SECRET') : null, secret = saved && saved !== 'disconnected' ? saved : null;
             const got = /^HMAC\s+(.+)$/i.exec(String(req.headers.authorization || ''))?.[1] || '';
             const want = secret ? crypto.createHmac('sha256', Buffer.from(secret, 'base64')).update(raw).digest('base64') : '';
             if (!secret || !safeEq(got, want)) return send(res, 401, { error: 'bad signature' });
             let ev: any = {}; try { ev = JSON.parse(raw.toString('utf8')); } catch { /* ignore */ }
-            const text = String(ev.text || '').replace(/<at>[\s\S]*?<\/at>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
-            const reply = await chatCommand(tid, 'teams', { id: String(ev.from?.aadObjectId || ev.from?.id || '').slice(0, 80), name: String(ev.from?.name || 'someone').slice(0, 40) }, text, publicBase(req));
-            return send(res, 200, { type: 'message', text: reply.replace(/\*/g, '**').replace(/\n/g, '\n\n') });
+            // Teams signs no timestamp: refuse old messages, and answer any one message once (a captured request replayed).
+            const sent = Date.parse(String(ev.timestamp || ev.localTimestamp || ''));
+            if (Number.isFinite(sent) && Math.abs(Date.now() - sent) > 10 * 60_000) return send(res, 200, { type: 'message', text: 'That message is too old to act on — send it again.' });
+            if (ev.id && !(await chatSeen(`teams:${tid}:${String(ev.id).slice(0, 200)}`))) return send(res, 200, { type: 'message', text: 'Already received.' });
+            const ent: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'" };
+            const text = String(ev.text || '').replace(/<at>[\s\S]*?<\/at>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&(nbsp|amp|lt|gt|quot|#39|apos);/g, (_x, n) => ent[n]).replace(/\s+/g, ' ').trim();
+            const work = chatCommand(tid, 'teams', { id: String(ev.from?.aadObjectId || ev.from?.id || '').slice(0, 80), name: String(ev.from?.name || 'someone').slice(0, 40), team: String(ev.channelData?.tenant?.id || '').slice(0, 80) }, text, publicBase(req));
+            // Teams waits 5 seconds for the answer and takes no later reply.
+            const reply = await Promise.race([work, new Promise<string>((r) => setTimeout(() => r(`Received — it is taking a moment to start. Don't send it again: it will appear in Sliploop shortly (${publicBase(req)}/app/tasks).`), 4500))]);
+            return send(res, 200, { type: 'message', text: teamsMd(reply) });
         }
 
         // ── Ticket trackers → runs. Label an issue "aidlc". ─────────────────────────────────────────────
@@ -1234,17 +1364,6 @@ export function createApp(opts: AppOptions): App {
             let site = ''; try { site = new URL(String(is.self)).origin; } catch { /* no link */ }
             const id = await ticketRun(tid, { tracker: 'Jira', id: String(is.id || is.key), key: str(is.key, 30), title: str(f.summary, 200), body: (typeof f.description === 'string' ? f.description : adfText(f.description)).slice(0, 20_000), url: site ? `${site}/browse/${is.key}` : undefined });
             return send(res, 200, { ok: true, workItemId: id });
-        }
-
-        // ── MCP (Model Context Protocol, streamable HTTP, stateless): start and follow work from any MCP client.
-        if (p === '/mcp') {
-            if (m !== 'POST') return send(res, 405, { error: 'POST JSON-RPC to this endpoint' }, { Allow: 'POST' });
-            const auth = await authenticate(req, res);
-            if (!auth || auth === 'csrf' || auth.via !== 'bearer') return send(res, 401, { error: 'send Authorization: Bearer <workspace API key>' }, { 'WWW-Authenticate': 'Bearer' });
-            const msg = await readJson(req, 256 * 1024);
-            const out = await mcpHandle(msg, auth, publicBase(req));
-            if (out === null) { res.writeHead(202); res.end(); return; }
-            return send(res, 200, out);
         }
 
         // ── /v1/signals — a monitoring daemon reports a production problem; it becomes a gated fix. ─────
@@ -1301,24 +1420,7 @@ export function createApp(opts: AppOptions): App {
             return send(res, 200, { leads: (await store.docList<any>(PLATFORM, 'leads', { limit: 200 })).map((x) => x.data) });
         }
 
-        // ── /v1/runs — the trigger API: start a run from CI, a script, a chat bot, or the CLI ─────────────
-        if (seg[0] === 'v1' && seg[1] === 'runs') {
-            const auth = await authenticate(req, res);
-            if (auth === 'csrf') return send(res, 403, { error: 'missing request header' });
-            if (!auth) return send(res, 401, { error: 'not authenticated — send Authorization: Bearer <workspace API key>' });
-            const tid = auth.claims.tid;
-            if (m === 'POST' && !seg[2]) {
-                const b = await readJson(req);
-                publicBase(req);
-                const r = await startRun(tid, auth.user, { intent: str(b.intent, 20_000), repo: str(b.repo, 200), title: str(b.title, 120), source: str(b.source, 40) || 'api' });
-                return send(res, 201, { id: r.id, status: 'queued', repo: r.repo, url: r.url });
-            }
-            if (m === 'GET' && seg[2]) {
-                const r = await runStatus(tid, seg[2], publicBase(req));
-                return r ? send(res, 200, r) : send(res, 404, { error: 'run not found' });
-            }
-
-        }
+        // /v1/runs, /v1/repos, /v1/me, /mcp and OAuth: the public API (src/http/api/public.ts), routed above.
 
         // ── /v1/tenants/:tid/... — the session's workspace must match the path ──────────────────────────
         if (seg[0] === 'v1' && seg[1] === 'tenants' && seg[2]) {
@@ -1332,6 +1434,13 @@ export function createApp(opts: AppOptions): App {
             if (claims.tid !== tid) return send(res, 403, { error: 'forbidden: this session does not have access to that workspace' });
             const ctx = ctxFor(tid);
             const sub = seg[3];
+            // An API key starts and reads work (docs: "A key can start and read work"). It does not decide gates, answer,
+            // message, revise, edit, or read the member list and settings: a CI secret is not a person.
+            if (auth.user.id.startsWith('key:')) {
+                const readable = m === 'GET' && ['work-items', 'runs', 'repos'].includes(sub);
+                const starts = m === 'POST' && sub === 'work-items' && !seg[4];
+                if (!readable && !starts) return send(res, 403, { error: 'an API key can start and read work only — sign in to Sliploop to decide gates, answer, message or change settings' });
+            }
             const canAdmin = claims.role === 'owner' || claims.role === 'admin';
             // Approvals managers look after approver groups and who decides which gate — and nothing else an admin does.
             const canGates = canAdmin || claims.role === 'manager';
@@ -1388,6 +1497,7 @@ export function createApp(opts: AppOptions): App {
                     if (target.id === auth.user.id) throw new BadRequest('you cannot remove yourself');
                     if (lastOwner) throw new BadRequest('a workspace needs at least one owner');
                     await store.updateUser(tid, target.id, { disabled: true, sessionVersion: (target.sessionVersion || 0) + 1 }); userCache.delete(target.id);
+                    await publicApi.revokeAllFor(tid, target.id, 'removed from the workspace');   // their tokens and connected apps end with them
                     await audit(tid, auth.user, 'member.removed', target.id, { name: target.email });
                     return send(res, 200, { ok: true });
                 }
@@ -1451,6 +1561,33 @@ export function createApp(opts: AppOptions): App {
                     else await docMutate<WiMeta>(store, tid, META_DOC, seg[4]!, (cur) => { const now = cur || { source: 'web' }; return { ...now, gateGroups: Object.keys(next).length ? next : undefined }; });
                     await audit(tid, auth.user, 'gate_groups.updated', seg[4], { name: `${isRepo ? (target as any).fullName : (target as any).title} — ${Object.keys(next).length ? Object.keys(next).join(', ') : 'cleared'}` });
                     return send(res, 200, { gateGroups: next });
+                }
+            }
+            // How a repository deploys (Settings → Repositories → Deploy): read by anyone, changed by owners and admins.
+            if (sub === 'repos' && seg[4] && seg[5] === 'deploy') {
+                const repo = await ctx.getRepo(seg[4]);
+                if (!repo) return send(res, 404, { error: 'repository not found' });
+                if (m === 'GET' && seg[6] === 'suggestions') {
+                    try { return send(res, 200, { suggestions: await detectSuggestions(await releaseGithub(tid, repo.id), repo.defaultBranch) }); }
+                    catch (e: any) { return send(res, 200, { suggestions: [], error: String(e?.message || e).slice(0, 400) }); }
+                }
+                if (m === 'GET' && !seg[6]) return send(res, 200, { config: (await store.docGet<DeployConfig>(tid, DEPLOY_DOC, repo.id)) || { target: 'none', environments: ['production'], smoke: [], windowMinutes: 15, measureDays: 7, approverGroups: [] }, groups: (await groupsOf(tid)).map((g) => ({ id: g.id, name: g.name })) });
+                if (m === 'PUT' && !seg[6]) {
+                    if (adminOnly()) return;
+                    let cfg: DeployConfig;
+                    try { cfg = await cleanDeployConfig(await readJson(req), (await groupsOf(tid)).map((g) => g.id)); }
+                    catch (e: any) { throw new BadRequest(String(e?.message || e)); }
+                    cfg = { ...cfg, updatedBy: auth.user.email, updatedAt: new Date().toISOString() };
+                    await store.docPut(tid, DEPLOY_DOC, repo.id, cfg);
+                    // Release approvers are this repository's deciders of the deploy-to-production and rollback gates.
+                    await mergeSetting<Record<string, GateGroups>>(tid, 'gate_groups_repo', (cur) => {
+                        const all = { ...cur }, mine: GateGroups = { ...(all[repo.id] || {}) };
+                        for (const k of RELEASE_GATES) { if (cfg.approverGroups.length) mine[k] = cfg.approverGroups; else delete mine[k]; }
+                        if (Object.keys(mine).length) all[repo.id] = mine; else delete all[repo.id];
+                        return all;
+                    });
+                    await audit(tid, auth.user, 'deploy_config.updated', repo.id, { name: repo.fullName, text: `${cfg.target}${cfg.workflow ? ` (${cfg.workflow.file})` : ''} → ${cfg.environments.join(', ')}` });
+                    return send(res, 200, { config: cfg });
                 }
             }
             if (sub === 'repos' && seg[4] && (seg[5] === 'context' || seg[5] === 'index')) {
@@ -1584,9 +1721,12 @@ export function createApp(opts: AppOptions): App {
                 if (m === 'GET') {
                     const saved = names.includes('NOTIFY_WEBHOOK_URL') ? await secrets.get(ctx, 'NOTIFY_WEBHOOK_URL') : null;
                     const url = saved && notifyUrlOk(saved) ? saved : null;
-                    return send(res, 200, { notify: url ? { host: new URL(url).host, kind: /slack\.com$/.test(new URL(url).host) ? 'slack' : 'teams' } : null,
-                        slack: { signingSecretSet: names.includes('SLACK_SIGNING_SECRET'), commandUrl: `${publicBase(req)}/integrations/slack/${tid}/command` },
-                        teams: { secretSet: names.includes('TEAMS_WEBHOOK_SECRET'), webhookUrl: `${publicBase(req)}/integrations/teams/${tid}/webhook` },
+                    const on = async (n: string) => names.includes(n) && (await secrets.get(ctx, n).catch(() => null)) !== 'disconnected';
+                    const health = await store.docGet<{ at: string; why: string }>(tid, SETTINGS_DOC, 'notify_error').catch(() => null);
+                    return send(res, 200, { notify: url ? { host: new URL(url).host, kind: /slack\.com$/.test(new URL(url).host) ? 'slack' : 'teams', lastError: health || null } : null,
+                        slack: { signingSecretSet: await on('SLACK_SIGNING_SECRET'), botTokenSet: await on('SLACK_BOT_TOKEN'), commandUrl: `${publicBase(req)}/integrations/slack/${tid}/command`,
+                            interactUrl: `${publicBase(req)}/integrations/slack/${tid}/interact`, eventsUrl: `${publicBase(req)}/integrations/slack/${tid}/events`, manifest: slackManifest(publicBase(req), tid) },
+                        teams: { secretSet: await on('TEAMS_WEBHOOK_SECRET'), webhookUrl: `${publicBase(req)}/integrations/teams/${tid}/webhook` },
                         linear: { secretSet: names.includes('LINEAR_WEBHOOK_SECRET'), webhookUrl: `${publicBase(req)}/integrations/linear/${tid}/webhook` },
                         jira: { tokenSet: names.includes('JIRA_WEBHOOK_TOKEN') },
                         mcp: { url: `${publicBase(req)}/mcp` }, signals: { url: `${publicBase(req)}/v1/signals` }, metrics: { url: `${publicBase(req)}/v1/metrics` } });
@@ -1598,16 +1738,25 @@ export function createApp(opts: AppOptions): App {
                         const v = b.notifyUrl.trim();
                         if (v && !notifyUrlOk(v)) throw new BadRequest('paste a Slack incoming-webhook URL (https://hooks.slack.com/…) or a Microsoft Teams workflow webhook URL');
                         await storeSecret(ctx, secrets, 'NOTIFY_WEBHOOK_URL', v || 'disabled');
+                        await store.docDelete(tid, SETTINGS_DOC, 'notify_error').catch(() => undefined);   // a new (or no) channel: the old failure no longer applies
                         await audit(tid, auth.user, 'integration.updated', 'notifications', { name: v ? new URL(v).host : 'off' });
                     }
                     if (typeof b.slackSigningSecret === 'string') {
                         const v = b.slackSigningSecret.trim();
+                        if (!v) { await storeSecret(ctx, secrets, 'SLACK_SIGNING_SECRET', 'disconnected'); await audit(tid, auth.user, 'integration.updated', 'slack', { name: 'slash command off' }); return send(res, 200, { ok: true }); }
                         if (!/^[a-z0-9]{16,64}$/i.test(v)) throw new BadRequest('that does not look like a Slack signing secret (Basic Information → App Credentials)');
                         await storeSecret(ctx, secrets, 'SLACK_SIGNING_SECRET', v);
                         await audit(tid, auth.user, 'integration.updated', 'slack', { name: 'slash command' });
                     }
+                    if (typeof b.slackBotToken === 'string') {
+                        const v = b.slackBotToken.trim();
+                        if (!v) { await storeSecret(ctx, secrets, 'SLACK_BOT_TOKEN', 'disconnected'); await audit(tid, auth.user, 'integration.updated', 'slack', { name: 'bot token removed' }); return send(res, 200, { ok: true }); }
+                        if (!/^xoxb-[A-Za-z0-9-]{20,200}$/.test(v)) throw new BadRequest('paste the Bot User OAuth Token (starts with xoxb-) from OAuth & Permissions');
+                        await storeSecret(ctx, secrets, 'SLACK_BOT_TOKEN', v); await audit(tid, auth.user, 'integration.updated', 'slack', { name: 'bot token' });
+                    }
                     if (typeof b.teamsSecret === 'string') {
                         const v = b.teamsSecret.trim();
+                        if (!v) { await storeSecret(ctx, secrets, 'TEAMS_WEBHOOK_SECRET', 'disconnected'); await audit(tid, auth.user, 'integration.updated', 'teams', { name: 'outgoing webhook off' }); return send(res, 200, { ok: true }); }
                         if (!/^[A-Za-z0-9+/]{20,}={0,2}$/.test(v)) throw new BadRequest('paste the security token Teams showed when you created the outgoing webhook');
                         await storeSecret(ctx, secrets, 'TEAMS_WEBHOOK_SECRET', v); await audit(tid, auth.user, 'integration.updated', 'teams', { name: 'outgoing webhook' });
                     }
@@ -1627,7 +1776,7 @@ export function createApp(opts: AppOptions): App {
                         await storeSecret(ctx, secrets, 'JIRA_WEBHOOK_TOKEN', token); await audit(tid, auth.user, 'integration.updated', 'jira', { name: 'webhook URL' });
                         return send(res, 200, { ok: true, jiraWebhookUrl: `${publicBase(req)}/integrations/jira/${tid}/webhook?token=${token}`, jiraSignedUrl: `${publicBase(req)}/integrations/jira/${tid}/webhook`, jiraSecret: token });
                     }
-                    if (b.test === true) { const r = await postNotice(tid, `✅ Sliploop is connected to this channel for *${(await store.getTenant(tid))?.name || 'your workspace'}*.`, publicBase(req) + '/app'); if (!r.ok) throw new BadRequest(`the webhook did not accept the message (${r.why})`); }
+                    if (b.test === true) { const r = await postNotice(tid, `✅ Sliploop is connected to this channel for *${(await store.getTenant(tid))?.name || 'your workspace'}*.`, publicBase(req) + '/app'); if (r.ok) await store.docDelete(tid, SETTINGS_DOC, 'notify_error').catch(() => undefined); if (!r.ok) throw new BadRequest(`the webhook did not accept the message (${r.why})`); }
                     return send(res, 200, { ok: true });
                 }
             }
@@ -1635,9 +1784,9 @@ export function createApp(opts: AppOptions): App {
             // Confirm a chat identity link (the code came from `link` in Slack or Teams).
             if (sub === 'chat-link' && seg[4]) {
                 const code = seg[4], key = /^[A-Za-z0-9_-]{16,40}$/.test(code) ? sha256(code) : '';
-                const l = key ? await store.docGet<{ tenantId: string; platform: string; extId: string; extName: string; expiresAt: string; usedAt?: string }>(PLATFORM, CHATLINKS_DOC, key) : null;
+                const l = key ? await store.docGet<{ tenantId: string; platform: string; extId: string; extName: string; extTeam?: string; expiresAt: string; usedAt?: string }>(PLATFORM, CHATLINKS_DOC, key) : null;
                 if (!l || l.usedAt || l.tenantId !== tid || Date.parse(l.expiresAt) < Date.now()) return send(res, 404, { error: 'this link has expired or was already used — send `link` again in chat' });
-                if (m === 'GET') return send(res, 200, { platform: l.platform, name: l.extName });
+                if (m === 'GET') return send(res, 200, { platform: l.platform, name: l.extName, id: l.extId, team: l.extTeam || '' });
                 if (m === 'POST') {
                     if (auth.user.id.startsWith('key:')) return send(res, 403, { error: 'sign in as yourself to link a chat identity' });
                     await store.docDelete(PLATFORM, CHATLINKS_DOC, key);
@@ -1679,19 +1828,20 @@ export function createApp(opts: AppOptions): App {
             // Plans ------------------------------------------------------------------------------------------
             if (m === 'GET' && sub === 'billing' && seg[4] === 'plans') {
                 const cur = await planOf(tid), price = TEAM_PRICE_INR(), platformKey = !!process.env.AIDLC_OPENAI_COMPAT_API_KEY, ownKey = (await ctx.listSecrets()).some((x) => x.name === 'MODEL_API_KEY');
+                const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
                 return send(res, 200, { current: cur.plan, until: cur.until, model: ownKey ? 'own' : platformKey ? 'managed' : 'none', plans: [
-                    { id: 'free', label: 'Free', price: 'Free', points: [`Up to ${FREE_RUNS_PER_DAY()} work items a day`, 'The full gated pipeline', 'Your own model key, or starter credits on ours'], action: null },
-                    { id: 'team', label: 'Team', price: price ? `₹${price.toLocaleString('en-IN')} / 30 days` : 'Contact us', points: ['No daily cap on work items', 'Per-stage model routing on your own keys', 'Renew when the period ends — nothing recurs by itself'], action: cur.plan === 'team' ? null : (price && rzp ? 'buy' : 'contact') },
-                    { id: 'managed', label: 'Managed model', price: 'Credits', points: ['Runs use our model key — no key of your own needed', 'Each run debits credits by tokens used', 'A run does not start with an empty wallet'], action: platformKey ? (ownKey ? 'remove-key' : null) : 'contact' },
-                    { id: 'hosted', label: 'Fully managed', price: 'Contact us', points: ['We host compute, database and deploy for your product', 'Cost-plus infrastructure'], action: 'contact' },
-                ] });
+                    { id: 'free', label: 'Free', price: '₹0', points: [`The full gated pipeline, up to ${FREE_RUNS_PER_DAY()} new work items a day`, 'Up to 3 steps at once', 'Starter credits (₹700, about 2 million tokens) on our model, or your own model key'], action: null },
+                    { id: 'team', label: 'Team', price: price ? `${inr(price)} / 30 days` : 'Contact us', points: [...(price ? [`Or ${inr(TEAM_YEAR_INR())} for 12 months — 2 months free`] : []), 'Per workspace, not per seat — add every approver you need', 'No daily cap on work items', 'Up to 6 steps at once', 'Paid once per period — never renews by itself'], action: cur.plan === 'team' ? (price && rzp ? 'extend' : null) : (price && rzp ? 'buy' : 'contact'), periods: price ? [{ id: 'month', label: '30 days', inr: price }, { id: 'year', label: '12 months', inr: TEAM_YEAR_INR() }] : [] },
+                    { id: 'credits', label: 'Credits', price: `${inr(INR_PER_MILLION_TOKENS)} per million tokens`, points: ['For runs on our model — no model key of your own needed', 'Cached input at a tenth, off-peak hours at half', 'Top up ₹500, ₹2,000 or ₹10,000; a run never starts on an empty wallet'], action: platformKey ? (ownKey ? 'remove-key' : null) : 'contact' },
+                ], contact: 'Self-hosted, single sign-on (SSO), a support agreement or invoicing — talk to us.' });
             }
             if (m === 'POST' && sub === 'billing' && seg[4] === 'subscribe') {
                 if (adminOnly()) return;
-                const price = TEAM_PRICE_INR();
+                const year = (await readJson(req).catch(() => ({} as any)))?.period === 'year';
+                const price = year ? TEAM_YEAR_INR() : TEAM_PRICE_INR(), days = year ? 365 : 30;   // the amount and period are decided here, never by the client
                 if (!rzp || !price) throw new BadRequest('the Team plan cannot be bought online on this deployment — contact us');
-                const order = await rzp.createCreditOrder({ amountPaise: price * 100, receipt: `plan_${tid}`.slice(0, 40), notes: { tenantId: tid, plan: 'team' } });
-                await store.docPut(tid, ORDERS_DOC, String(order.id), { orderId: order.id, amountPaise: price * 100, credits: 0, plan: 'team', days: 30, by: auth.user.email, at: new Date().toISOString() });
+                const order = await rzp.createCreditOrder({ amountPaise: price * 100, receipt: `plan_${tid}`.slice(0, 40), notes: { tenantId: tid, plan: 'team', days: String(days) } });
+                await store.docPut(tid, ORDERS_DOC, String(order.id), { orderId: order.id, amountPaise: price * 100, credits: 0, plan: 'team', days, by: auth.user.email, at: new Date().toISOString() });
                 await store.docPut(PLATFORM, PAY_PENDING_DOC, String(order.id), { tid, at: new Date().toISOString() });
                 return send(res, 201, { order, keyId: process.env.RAZORPAY_KEY_ID });
             }
@@ -1855,7 +2005,7 @@ export function createApp(opts: AppOptions): App {
                 const allowed: Record<string, unknown> = {};
                 for (const k of ['model', 'criticModel', 'modelProvider', 'modelBaseURL']) if (typeof o[k] === 'string' && o[k].length < 200) allowed[k] = o[k];
                 if (allowed.modelBaseURL && !/^https:\/\//i.test(String(allowed.modelBaseURL))) throw new BadRequest('modelBaseURL must be an https URL');
-                if (o.maxConcurrentRuns != null) allowed.maxConcurrentRuns = Math.min(3, Math.max(1, Number(o.maxConcurrentRuns) || 1));
+                if (o.maxConcurrentRuns != null) allowed.maxConcurrentRuns = Math.min(await concurrencyMax(tid), Math.max(1, Number(o.maxConcurrentRuns) || 1));
                 if (o.tokenBudgetPerRun != null) allowed.tokenBudgetPerRun = Math.min(20_000_000, Math.max(100_000, Math.round(Number(o.tokenBudgetPerRun)) || 4_000_000));
                 // A model per stage: { dev: { provider, model }, prd: {…} } — an empty model clears the override.
                 if (o.stageModels && typeof o.stageModels === 'object') {
@@ -1994,7 +2144,7 @@ export function createApp(opts: AppOptions): App {
                 if (out.state === 'mismatch') throw new BadRequest('this payment does not match the order — it was not applied. Contact us with the order id ' + orderId);
                 return send(res, 200, { ok: true, ...(out.plan ? { plan: out.plan, until: out.until } : { balance: await ledger.balance(tid) }), ...(out.already ? { alreadyCredited: true } : {}) });
             }
-            if (m === 'GET' && sub === 'billing' && seg[4] === 'balance') return send(res, 200, { balance: await ledger.balance(tid), entries: await ledger.entries(tid, 30), topUpAvailable: !!rzp, packs: rzp ? TOPUP_INR.map((inr) => ({ amountInr: inr, credits: inr * 100 })) : [] });
+            if (m === 'GET' && sub === 'billing' && seg[4] === 'balance') return send(res, 200, { balance: await ledger.balance(tid), entries: await ledger.entries(tid, 30), topUpAvailable: !!rzp, packs: rzp ? TOPUP_INR.map((inr) => ({ amountInr: inr, credits: inr * 100, tokens: Math.round((inr * 100) / CREDITS_PER_TOKEN) })) : [] });
 
             // ── team memory (design: "Sliploop — Memory and context design") ───────────────────────────────
             if (sub === 'memory') {
@@ -2178,7 +2328,7 @@ export function createApp(opts: AppOptions): App {
             // ── API keys ───────────────────────────────────────────────────────────────────────────────
             if (sub === 'api-keys') {
                 if (adminOnly()) return;
-                if (m === 'GET') return send(res, 200, { keys: (await store.docList<ApiKey>(tid, KEYS_DOC, { limit: 100 })).map((r) => r.data).filter((k) => !k.revokedAt).map(({ hash: _h, ...k }) => k) });
+                if (m === 'GET') return send(res, 200, { keys: (await docListAll<ApiKey>(store, tid, KEYS_DOC)).map((r) => r.data).filter((k) => !k.revokedAt).map(({ hash: _h, ...k }) => k) });
                 if (m === 'POST' && !seg[4]) {
                     const name = str((await readJson(req)).name, 60);
                     if (name.length < 2) throw new BadRequest('give the key a name (where it will be used)');
@@ -2215,7 +2365,7 @@ export function createApp(opts: AppOptions): App {
                     const adminGates = Array.isArray(b.adminOnlyGates) ? [...new Set<string>(b.adminOnlyGates.map(String))].filter((x) => GATE_KINDS.includes(x)) : cur.adminOnlyGates;
                     const gateGroups = cleanedGroups ?? cur.gateGroups;
                     return {
-                        autoApproveStages: auto, adminOnlyGates: adminGates, gateGroups,
+                        releaseGatesSeen: true, autoApproveStages: auto, adminOnlyGates: adminGates, gateGroups,
                         lifecyclePackage: typeof b.lifecyclePackage === 'string' && PACKAGES[b.lifecyclePackage] && !PACKAGES[b.lifecyclePackage].entry ? b.lifecyclePackage : cur.lifecyclePackage,
                         blockSelfApproval: typeof b.blockSelfApproval === 'boolean' ? b.blockSelfApproval : cur.blockSelfApproval,
                         approvalsRequired: b.approvalsRequired != null ? Math.min(3, Math.max(1, Number(b.approvalsRequired) || 1)) : cur.approvalsRequired,
@@ -2366,6 +2516,19 @@ export function createApp(opts: AppOptions): App {
                 } else await audit(tid, auth.user, 'workitem.stopped', wid, { title: wi.title, stage: (await store.docGet<any>(tid, ENGINE_DOC, wid))?.status?.stage, ...(reason ? { text: reason } : {}) });
                 return send(res, 200, { ok: true, stopped: outcomes.filter((o) => o !== 'finished').length, pending: outcomes.filter((o) => o === 'requested').length });
             }
+            // A release, after the merge: "Roll back" opens the rollback gate (decided under the gate rules, like any gate);
+            // "Retry" picks a blocked release up again (e.g. once the new GitHub permissions were granted). A production
+            // deploy always goes back through its gate — neither of these deploys anything by itself.
+            if (m === 'POST' && sub === 'work-items' && seg[4] && (seg[5] === 'rollback' || seg[5] === 'release-retry')) {
+                const wid = seg[4], wi = await ctx.getWorkItem(wid);
+                if (!wi) return send(res, 404, { error: 'work item not found' });
+                if ((await ctx.listRuns()).some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'))) return send(res, 409, { error: 'a step is running for this work item — wait for it to finish' });
+                const rule = await gateRule(tid, { id: auth.user.id, role: claims.role }, seg[5] === 'rollback' ? 'rollback' : 'deploy_approval', await governanceOf(tid), { wid, repoId: wi.repoId });
+                if (!rule.allowed) return send(res, 403, { error: `this is for ${rule.who}` });
+                const b = await readJson(req);
+                const r = seg[5] === 'rollback' ? await release.requestRollback(tid, wid, auth.user as ReleaseActor, str(b.environment, 20) || undefined) : await release.retry(tid, wid, auth.user as ReleaseActor);
+                return send(res, r.status, r.body);
+            }
             // Merge the approved pull request on GitHub from here. Only at the merge-confirmation gate — i.e. after the approval
             // rules were satisfied here — and only by whoever decides that gate. GitHub's own rules (required checks, reviews,
             // conflicts) still apply: if it refuses, its reason is shown and nothing changes.
@@ -2382,6 +2545,7 @@ export function createApp(opts: AppOptions): App {
                 const why = await mayApproveAlone(tid, auth.user, wid, 'merge_confirmation');
                 if (why) return send(res, 403, { error: `you cannot merge this from here: ${why} — merge it on GitHub, where the repository's own rules apply, or ask someone who can` });
                 if (!(await slotFree(tid))) return send(res, 409, { error: 'this workspace is running as many steps as it allows — merge once one finishes' });
+                await recordAutoApproval(tid, wid).catch(() => undefined);   // a gate the workspace auto-approved names its commit too
                 let r: { merged?: boolean } | null;
                 try { r = await prOnGithub(tid, wid, 'merge'); }
                 catch (e: any) { return send(res, 409, { error: `GitHub did not merge it: ${String(e?.message || e).slice(0, 300)}` }); }
@@ -2431,6 +2595,9 @@ export function createApp(opts: AppOptions): App {
                 if (!engine) throw new BadRequest('this work item has not produced any state yet');
                 const all = await ctx.listRuns();
                 if (all.some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'))) return send(res, 409, { error: 'a step is already running for this work item — wait for it to finish' });
+                // While its release deploys or is measured, the work item's state belongs to the release: re-running a stage
+                // now would race it. (Gates the release opens are decided as usual.)
+                if (verb !== 'gate' && releaseStatusOf(engine)) return send(res, 409, { error: releaseStatusOf(engine) === 'deploying' ? 'this change is being deployed and verified — wait for the release to finish (or roll it back from the Release tab)' : 'this release is being measured — wait for the Analytics result' });
                 const by = auth.user.email;
                 const st = String(engine.status?.state || '');
                 let action: RunAction; let detail: Record<string, unknown> = {};
@@ -2544,7 +2711,7 @@ export function createApp(opts: AppOptions): App {
                     action = { type: 'defer', reqId, reason, by }; detail = { reqId, reason: reason.slice(0, 300) };
                 }
                 const cfgRow = (await store.getConfigRow(tid))?.overrides || {};
-                const cap = Number((cfgRow as any).maxConcurrentRuns) || 2;
+                const cap = Math.min(Number((cfgRow as any).maxConcurrentRuns) || 2, await concurrencyMax(tid));
                 if (all.filter((r) => r.state === 'running' || r.state === 'queued').length >= cap) return send(res, 409, { error: `this workspace is already running ${cap} pipeline step(s) — wait for one to finish` });
                 await audit(tid, auth.user, `workitem.${verb}`, wid, { title: wi.title, ...detail });
                 // Remembered BEFORE the step starts, so the step it triggers is already given the note.
@@ -2597,6 +2764,7 @@ export function createApp(opts: AppOptions): App {
             // GET /runs/:rid/events → the run's event trail (set ?stream=1 for SSE)
             if (m === 'GET' && sub === 'runs' && seg[4] && seg[5] === 'events') {
                 const rid = seg[4];
+                if (!(await ctx.getRun(rid).catch(() => null))) return send(res, 404, { error: 'run not found' });
                 if (u.searchParams.get('stream') === '1') {
                     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
                     // ?after=<seq> — the page already has everything up to that event (it loaded a snapshot),
@@ -2735,7 +2903,7 @@ export function createApp(opts: AppOptions): App {
             const waiting = (await store.docList<{ tenantId: string; workItemId: string; at: string; notBefore?: string; action?: RunAction }>(PLATFORM, QUEUED_DOC, { limit: 1000 })).filter((x) => x.data.tenantId === tid && (!x.data.notBefore || Date.parse(x.data.notBefore) <= Date.now())).sort((a, b) => (a.data.at < b.data.at ? -1 : 1));
             if (!waiting.length) return;
             const ctx = ctxFor(tid);
-            const cap = Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2;
+            const cap = Math.min(Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2, await concurrencyMax(tid));
             if ((await ctx.listRuns()).filter((r) => r.state === 'running' || r.state === 'queued').length >= cap) return;   // still full: stay in line
             const runsNow = await ctx.listRuns();
             for (const w of waiting) {
@@ -2794,11 +2962,12 @@ export function createApp(opts: AppOptions): App {
         const wi = await openWork(tid, actor, { repo, title: o.title || intent.split('\n')[0].slice(0, 80), rawRequest: intent, source: o.source, signal: o.signal, product: o.product, workflow: o.workflow });
         return { id: wi.id, title: wi.title, repo: repo.fullName, url: `${lastBase}/app/work/${wi.id}` };
     }
-    async function runStatus(tid: string, wid: string, base: string) {
+    async function runStatus(tid: string, wid: string, base: string, allRuns?: Run[]) {
         const ctx = ctxFor(tid), wi = await ctx.getWorkItem(wid);
         if (!wi) return null;
-        const mine = (await ctx.listRuns()).filter((r) => r.workItemId === wi.id).sort((a, b2) => (a.createdAt < b2.createdAt ? 1 : -1));
+        const mine = (allRuns || await ctx.listRuns()).filter((r) => r.workItemId === wi.id).sort((a, b2) => (a.createdAt < b2.createdAt ? 1 : -1));
         const sum = summarize(await store.docGet<any>(tid, ENGINE_DOC, wi.id), mine);
+        if ((await store.docGet<WiMeta>(tid, META_DOC, wi.id).catch(() => null))?.closed && sum.status !== 'running') sum.status = 'closed';
         return { id: wi.id, title: wi.title, status: sum.status, stage: sum.stage, gate: sum.gate, prUrl: sum.prUrl, costTokens: sum.costTokens, url: `${base}/app/work/${wi.id}` };
     }
 
@@ -2818,15 +2987,12 @@ export function createApp(opts: AppOptions): App {
         const gov = await governanceOf(tid), kind = String(engine.gate.kind), by = actor.email, note = str(noteRaw, 2000) || undefined;
         const rule = await gateRule(tid, actor, kind, gov, { wid, repoId: wi.repoId });
         if (!rule.allowed) return { status: 403, body: { error: `this gate is decided by ${rule.who}` } };
-        const cap = Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2;
+        const cap = Math.min(Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2, await concurrencyMax(tid));
         const busy = all.filter((r) => r.state === 'running' || r.state === 'queued').length >= cap;
         if (decision === 'approve' && rule.restricted) {
             // Self-approval is blocked on the restricted gates once a workspace has someone else to ask. Work
             // started with an API key belongs to whoever created that key.
-            let submitter = wi.createdBy;
-            if (submitter.startsWith('key:')) submitter = (await store.docGet<ApiKey>(tid, KEYS_DOC, submitter.slice(4)))?.createdBy || submitter;
-            else submitter = (await store.docGet<WiMeta>(tid, META_DOC, wid))?.submittedBy || submitter;   // e.g. the person who set up the schedule
-            const own = submitter === actor.id || submitter === actor.email;
+            const own = await isOwnWork(tid, wi, actor);   // also: started from chat before the chat identity was linked to this person
             if (gov.blockSelfApproval && own && (await ctx.listUsers()).filter((x) => !x.disabled).length > 1) return { status: 403, body: { error: 'you submitted this work item — someone else must approve this gate' } };
             // Multi-level approval: collect distinct approvers until the required number is reached.
             if (gov.approvalsRequired > 1) {
@@ -2844,7 +3010,19 @@ export function createApp(opts: AppOptions): App {
                 }
             }
         }
+        // Release gates (deploy to production, roll back) are carried out by the control plane, not a pipeline step: the
+        // rules above (who decides, no self-approval, several approvers) have already been applied.
+        if ((RELEASE_GATES as readonly string[]).includes(kind)) {
+            await audit(tid, actor, 'workitem.gate', wid, { title: wi.title, gate: kind, stage: engine.gate.stage, decision, note: note?.slice(0, 500) });
+            return release.decide(tid, wid, kind, decision, actor as ReleaseActor, note);
+        }
         if (busy) return { status: 409, body: { error: `this workspace is already running ${cap} pipeline step(s) — wait for one to finish` } };
+        // "I merged it — confirm" is a claim about GitHub: checked there before it is recorded. Nothing unmerged goes green.
+        if (decision === 'approve' && kind === 'merge_confirmation') {
+            const st = await prOnGithub(tid, wid, 'check').catch((e: any) => ({ error: String(e?.message || e) }) as any);
+            if (!st || st.error) return { status: 409, body: { error: `Sliploop could not confirm the merge on GitHub${st?.error ? `: ${String(st.error).slice(0, 200)}` : ' (no pull request or no GitHub access for this repository)'} — merge it there, or check the connection, then confirm again` } };
+            if (!st.merged) return { status: 409, body: { error: `GitHub says pull request #${prOf(engine.deploy?.prUrl)?.number ?? ''} is not merged yet — merge it first (on GitHub, or with "Merge on GitHub now"), then confirm` } };
+        }
         await audit(tid, actor, 'workitem.gate', wid, { title: wi.title, gate: kind, stage: engine.gate.stage, decision, note: note?.slice(0, 500) });
         // Approving a pull request that was already merged on GitHub (by someone whose merge could not count as approval)
         // finishes it in one step: approved here, merged there.
@@ -2871,11 +3049,51 @@ export function createApp(opts: AppOptions): App {
     }
 
     // ── chat (Slack, Teams): one command language, one identity model ──────────────────────────────────
+    /** Text from people (titles, errors) inside a chat message: never formatting, mentions or links. */
+    function chatEsc(platform: 'slack' | 'teams', t: string): string {
+        return platform === 'slack' ? t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*/g, '\u2217')
+            : t.replace(/[\\`*_[\]()#~|<>!]/g, (c) => `\\${c}`);
+    }
+    /** Our *bold* → Teams **bold**, leaving escaped characters alone; paragraphs for line breaks. */
+    const teamsBold = (t: string): string => t.replace(/(\\*)\*/g, (all, bs: string) => (bs.length % 2 ? all : `${bs}**`));
+    const teamsMd = (t: string): string => teamsBold(t).replace(/\n/g, '\n\n');
+    /** A Slack app manifest with this workspace's URLs filled in: paste it at api.slack.com/apps → Create New App → From a manifest. */
+    function slackManifest(base: string, tid: string): string {
+        return JSON.stringify({
+            display_information: { name: 'Sliploop', description: 'Start and approve Sliploop work from Slack', background_color: '#0b0f14' },
+            features: { bot_user: { display_name: 'sliploop', always_online: true }, slash_commands: [{ command: '/sliploop', url: `${base}/integrations/slack/${tid}/command`, description: 'Start work, check status, approve or reject a gate', usage_hint: 'Add a GET /api/health endpoint · status wi_… · approve wi_…', should_escape: false }] },
+            oauth_config: { scopes: { bot: ['commands', 'app_mentions:read', 'chat:write', 'incoming-webhook'] } },
+            settings: { event_subscriptions: { request_url: `${base}/integrations/slack/${tid}/events`, bot_events: ['app_mention'] }, interactivity: { is_enabled: true, request_url: `${base}/integrations/slack/${tid}/interact` }, org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false },
+        }, null, 2);
+    }
+    /** A request really from this workspace's Slack app: v0 signature with its signing secret, within 5 minutes. */
+    async function slackSigned(tid: string, req: http.IncomingMessage, raw: Buffer): Promise<boolean> {
+        const saved = (await store.getTenant(tid)) ? await secrets.get(ctxFor(tid), 'SLACK_SIGNING_SECRET').catch(() => null) : null;
+        const secret = saved && saved !== 'disconnected' ? saved : null;
+        const ts = String(req.headers['x-slack-request-timestamp'] || ''), sig = String(req.headers['x-slack-signature'] || '');
+        if (!secret || !(Math.abs(Date.now() / 1000 - Number(ts)) < 300)) return false;
+        return safeEq(sig, 'v0=' + crypto.createHmac('sha256', secret).update(`v0:${ts}:${raw.toString('utf8')}`).digest('hex'));
+    }
+    /** First time this chat delivery is seen (kept 10 minutes)? */
+    async function chatSeen(id: string): Promise<boolean> {
+        if (Math.random() < 0.05) void (async () => { const cut = new Date(Date.now() - 10 * 60_000).toISOString(); for (const d of await docListAll<{ at: string }>(store, PLATFORM, 'chat_seen', 5000).catch(() => [])) if (d.data?.at < cut) await store.docDelete(PLATFORM, 'chat_seen', d.key).catch(() => undefined); })();
+        return store.docCreate(PLATFORM, 'chat_seen', sha256(id), { at: new Date().toISOString() }).then((ok) => ok !== false).catch(() => true);
+    }
+    /** Is this work item the actor's own — directly, through an API key they made, or through a chat identity linked to them? */
+    async function isOwnWork(tid: string, wi: { id: string; createdBy: string }, actor: { id: string; email?: string }): Promise<boolean> {
+        const submitter = await submitterOf(tid, wi);
+        if (submitter === actor.id || (actor.email && submitter === actor.email)) return true;
+        const cm = /^(slack|teams):(.+)$/.exec(submitter);
+        if (!cm) return false;
+        if ((await store.docGet<{ userId: string }>(tid, CHATUSERS_DOC, `${cm[1]}:${cm[2]}`).catch(() => null))?.userId === actor.id) return true;
+        // Work started before this fix was recorded under the chat display name.
+        return (await docListAll<{ userId: string; name?: string }>(store, tid, CHATUSERS_DOC).catch(() => [])).some((x) => x.key.startsWith(`${cm[1]}:`) && x.data?.name === cm[2] && x.data.userId === actor.id);
+    }
     // A chat user is a stranger until they LINK: `link` hands them a one-time URL; opening it while signed in
     // binds that chat identity to their Sliploop account. Only a linked identity can decide a gate, and it does
     // so with exactly that account's role.
-    async function chatCommand(tid: string, platform: 'slack' | 'teams', ext: { id: string; name: string }, textRaw: string, base: string): Promise<string> {
-        const text = textRaw.trim(), ctx = ctxFor(tid);
+    async function chatCommand(tid: string, platform: 'slack' | 'teams', ext: { id: string; name: string; team?: string }, textRaw: string, base: string): Promise<string> {
+        const text = textRaw.trim(), ctx = ctxFor(tid), e = (t: string) => chatEsc(platform, t);
         const linkedId = ext.id ? (await store.docGet<{ userId: string }>(tid, CHATUSERS_DOC, `${platform}:${ext.id}`))?.userId : undefined;
         const linkedUser = linkedId ? await store.getUser(tid, linkedId) : null;
         const user = linkedUser && !linkedUser.disabled ? linkedUser : null;
@@ -2884,25 +3102,29 @@ export function createApp(opts: AppOptions): App {
             if (!ext.id) return 'I could not tell who you are from this message.';
             if (user) return `You are already linked to ${user.email}.`;
             const code = crypto.randomBytes(18).toString('base64url');
-            await store.docPut(PLATFORM, CHATLINKS_DOC, sha256(code), { tenantId: tid, platform, extId: ext.id, extName: ext.name, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() });
+            await store.docPut(PLATFORM, CHATLINKS_DOC, sha256(code), { tenantId: tid, platform, extId: ext.id, extName: ext.name, extTeam: ext.team || '', expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() });
             return `Open this while signed in to Sliploop to link your ${platform === 'slack' ? 'Slack' : 'Teams'} identity (valid 15 minutes, works once):\n${base}/app/settings/account?link=${code}`;
         }
         if ((m = /^status\s+(wi_\S+)$/i.exec(text))) {
             const r = await runStatus(tid, m[1], base);
-            return r ? `*${r.title}* — ${r.status.replace(/_/g, ' ')}${r.stage ? ` · ${r.stage}` : ''}${r.gate ? ` · waiting at ${r.gate.kind.replace(/_/g, ' ')}` : ''}\n${r.url}` : 'No work item with that id in this workspace.';
+            return r ? `*${e(r.title)}* — ${r.status.replace(/_/g, ' ')}${r.stage ? ` · ${r.stage}` : ''}${r.gate ? ` · waiting at ${r.gate.kind.replace(/_/g, ' ')}` : ''}\n${r.url}` : 'No work item with that id in this workspace.';
         }
         if ((m = /^(approve|reject)\s+(wi_\S+)(?:\s+([\s\S]+))?$/i.exec(text))) {
             if (!user) return 'To decide a gate from chat, link your identity first: send `link`, open the URL it gives you, then try again.';
             const r = await gateDecision(tid, user, m[2], m[1].toLowerCase(), m[3]);
             if (r.status === 202) return `${m[1].toLowerCase() === 'approve' ? 'Approved' : 'Rejected'} as ${user.email}. The pipeline is continuing.\n${base}/app/work/${m[2]}`;
             if (r.body?.pending) return `Approval recorded as ${user.email} — ${r.body.pending} more approver(s) needed.`;
-            return `Not done: ${r.body?.error || 'the gate could not be decided'}.`;
+            if (r.status === 200 && r.body?.held) return `Held as ${user.email} — production is not deployed until someone authorizes it.\n${base}/app/work/${m[2]}`;
+            if (r.status === 200 && r.body?.ok) return `${m[1].toLowerCase() === 'approve' ? 'Approved' : 'Rejected'} as ${user.email}.\n${base}/app/work/${m[2]}`;
+            if (r.body?.pending) return `Approval recorded as ${user.email} — ${r.body.pending} more approver(s) needed.`;
+            return `Not done: ${e(String(r.body?.error || 'the gate could not be decided'))}.`;
         }
         if (text.length < 10) return 'Tell me what to build, e.g. `Add a GET /api/health endpoint with a regression test`. Also: `status wi_…`, `approve wi_…`, `reject wi_… <why>`, `link`.';
         try {
-            const r = await startRun(tid, user || { id: `${platform}:${ext.name}`, email: `${platform}:${ext.name}`, role: 'member' }, { intent: text, source: platform });
-            return `Started *${r.title}* on ${r.repo}. It will stop at each gate for a person.\n${r.url}`;
-        } catch (e: any) { return `Could not start that: ${e?.message || 'unknown error'}`; }
+            // A stranger's work is recorded under their stable chat id, so linking later cannot make it "someone else's" at a gate.
+            const r = await startRun(tid, user || { id: `${platform}:${ext.id || ext.name}`, email: `${platform}:${ext.name}`, role: 'member' }, { intent: text, source: platform });
+            return `Started *${e(r.title)}* on ${e(r.repo)}. It will stop at each gate for a person.\n${r.url}`;
+        } catch (err: any) { return `Could not start that: ${e(String(err?.message || 'unknown error'))}`; }
     }
 
     // ── ticket trackers: label an issue "aidlc" and it becomes a gated run ──────────────────────────────
@@ -2927,7 +3149,11 @@ export function createApp(opts: AppOptions): App {
 
     // ── plans ──────────────────────────────────────────────────────────────────────────────────────────
     const FREE_RUNS_PER_DAY = () => Math.max(1, Number(process.env.AIDLC_FREE_RUNS_PER_DAY) || 20);
-    const TEAM_PRICE_INR = () => { const n = Number(process.env.AIDLC_TEAM_PLAN_INR); return Number.isInteger(n) && n >= 1 ? n : 0; };
+    // Team plan, per workspace (not per seat): ₹4,999 for 30 days, or a 12-month pass at the price of 10. Paid once; never renews by itself.
+    const TEAM_PRICE_INR = () => { const raw = String(process.env.AIDLC_TEAM_PLAN_INR ?? '').trim(); if (!raw) return 4999; const n = Number(raw); return Number.isInteger(n) && n >= 1 ? n : 0; };
+    const TEAM_YEAR_INR = () => TEAM_PRICE_INR() * 10;
+    /** How many steps may run at once: Free up to 3, Team up to 6 (the workspace picks within that; default 2). */
+    const concurrencyMax = async (tid: string) => ((await planOf(tid)).plan === 'team' ? 6 : 3);
     async function planOf(tid: string): Promise<{ plan: 'free' | 'team'; until: string | null }> {
         const p = await store.docGet<{ plan: string; until: string }>(tid, SETTINGS_DOC, 'plan');
         return p?.plan === 'team' && Date.parse(p.until) > Date.now() ? { plan: 'team', until: p.until } : { plan: 'free', until: null };
@@ -2940,13 +3166,24 @@ export function createApp(opts: AppOptions): App {
         if (extra.includes(u.host)) return true;
         return u.protocol === 'https:' && (u.host === 'hooks.slack.com' || /(^|\.)webhook\.office\.com$/.test(u.host) || /\.logic\.azure\.com(:443)?$/.test(u.host) || /\.api\.powerplatform\.com(:443)?$/.test(u.host));
     }
-    async function postNotice(tid: string, text: string, link: string): Promise<{ ok: boolean; why?: string }> {
+    async function postNotice(tid: string, textOf: string | ((esc: (t: string) => string) => string), link: string, gate?: { wid: string; kind: string; createdAt: string }): Promise<{ ok: boolean; why?: string }> {
         const url = await secrets.get(ctxFor(tid), 'NOTIFY_WEBHOOK_URL').catch(() => null);
         if (!url || !notifyUrlOk(url)) return { ok: false, why: 'no channel is connected' };
         const slack = /slack\.com$/.test(new URL(url).host);
-        const body = slack ? { text: `${text}\n<${link}|Open in Sliploop>` }
+        const text = typeof textOf === 'string' ? textOf : textOf((t) => chatEsc(slack ? 'slack' : 'teams', t));
+        // A gate notice carries its decision: Slack buttons decide in place (for a linked person, under the same rules as
+        // the console); Teams workflow cards can only open links, so they open the gate in Sliploop ready to confirm.
+        const sep = link.includes('?') ? '&' : '?';
+        const body = slack ? { text: `${text}\n<${link}|Open in Sliploop>`, ...(gate ? { blocks: [
+                { type: 'section', text: { type: 'mrkdwn', text } },
+                { type: 'actions', elements: [
+                    { type: 'button', action_id: 'sl_gate_approve', style: 'primary', text: { type: 'plain_text', text: 'Approve' }, value: `${gate.wid}|${gate.kind}|${gate.createdAt}` },
+                    { type: 'button', action_id: 'sl_gate_reject', style: 'danger', text: { type: 'plain_text', text: 'Reject' }, value: `${gate.wid}|${gate.kind}|${gate.createdAt}`, confirm: { title: { type: 'plain_text', text: 'Reject this gate?' }, text: { type: 'plain_text', text: 'The work goes back; you can add a reason in Sliploop.' }, confirm: { type: 'plain_text', text: 'Reject' }, deny: { type: 'plain_text', text: 'Cancel' } } },
+                    { type: 'button', action_id: 'sl_open', text: { type: 'plain_text', text: 'Open in Sliploop' }, url: link }] }] } : {}) }
             : { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: { $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', type: 'AdaptiveCard', version: '1.4',
-                body: [{ type: 'TextBlock', text: text.replace(/\*/g, '**'), wrap: true }], actions: [{ type: 'Action.OpenUrl', title: 'Open in Sliploop', url: link }] } }] };
+                body: [{ type: 'TextBlock', text: teamsBold(text), wrap: true }],
+                actions: gate ? [{ type: 'Action.OpenUrl', title: 'Approve', url: `${link}${sep}gate=approve&gk=${encodeURIComponent(gate.kind)}` }, { type: 'Action.OpenUrl', title: 'Reject', url: `${link}${sep}gate=reject&gk=${encodeURIComponent(gate.kind)}` }, { type: 'Action.OpenUrl', title: 'Open in Sliploop', url: link }]
+                    : [{ type: 'Action.OpenUrl', title: 'Open in Sliploop', url: link }] } }] };
         try {
             const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000), redirect: 'error' });
             return r.ok ? { ok: true } : { ok: false, why: `HTTP ${r.status}` };
@@ -2957,11 +3194,18 @@ export function createApp(opts: AppOptions): App {
             if (!(await ctxFor(tid).listSecrets()).some((x) => x.name === 'NOTIFY_WEBHOOK_URL')) return;
             const r = await runStatus(tid, wid, lastBase);
             if (!r) return;
-            const text = r.status === 'awaiting_gate' ? `⏸ *${r.title}* is waiting for a person at the *${String(r.gate?.kind || 'gate').replace(/_/g, ' ')}* gate.`
-                : r.status === 'awaiting_input' ? `❓ *${r.title}* has questions it needs answered before it continues.`
-                : r.status === 'failed' ? `✗ *${r.title}* failed at the ${r.stage || 'current'} stage.`
-                : r.status === 'done' ? `✓ *${r.title}* is shipped.${r.prUrl ? ` ${r.prUrl}` : ''}` : '';
-            if (text) await postNotice(tid, text, r.url);
+            const textOf = (e: (t: string) => string) => r.status === 'awaiting_gate' ? `⏸ *${e(r.title)}* is waiting for a person at the *${String(r.gate?.kind || 'gate').replace(/_/g, ' ')}* gate.${r.gate?.kind === 'pr_approval' && r.prUrl ? ` ${r.prUrl}` : ''}`
+                : r.status === 'awaiting_input' ? `❓ *${e(r.title)}* has questions it needs answered before it continues.`
+                : r.status === 'failed' ? `✗ *${e(r.title)}* failed at the ${r.stage || 'current'} stage.`
+                : r.status === 'measuring' ? `🚀 *${e(r.title)}* is deployed and verified — now measuring its effect in production.`
+                : r.status === 'done' ? `✓ *${e(r.title)}* is done.${r.prUrl ? ` ${r.prUrl}` : ''}` : '';
+            if (!textOf((t) => t)) return;
+            const eng = r.status === 'awaiting_gate' ? await store.docGet<any>(tid, ENGINE_DOC, wid).catch(() => null) : null;
+            const sent = await postNotice(tid, textOf, r.url, eng?.gate?.kind ? { wid, kind: String(eng.gate.kind), createdAt: String(eng.gate.createdAt || '') } : undefined);
+            // A channel that stopped accepting notices (a revoked Slack webhook, a Teams workflow that lost its owner)
+            // is shown in Settings and logged, instead of failing quietly.
+            if (!sent.ok) { console.error(`[notify] ${tid}: the channel refused the notice (${sent.why})`); await store.docPut(tid, SETTINGS_DOC, 'notify_error', { at: new Date().toISOString(), why: sent.why || 'refused' }).catch(() => undefined); }
+            else await store.docDelete(tid, SETTINGS_DOC, 'notify_error').catch(() => undefined);
         } catch (e: any) { console.error('[notify] failed:', e?.message || e); }
     }
 
@@ -2987,6 +3231,7 @@ export function createApp(opts: AppOptions): App {
     async function tickOnce(now: number, o: { awaitPoll?: boolean }): Promise<number> {
         let fired = 0;
         await sweepQueued().catch((e) => console.error('[run] queue sweep failed:', e?.message || e));
+        await release.sweep().catch((e) => console.error('[release] sweep failed:', e?.message || e));   // deploys in progress, verification windows, measurements
         if (!polling) polling = pollSources(now).catch((e) => console.error('[metrics] poll failed:', e?.message || e)).finally(() => { polling = null; });
         if (o.awaitPoll) await polling;
         for (const { key, data: sc } of await store.docList<Schedule>(PLATFORM, SCHEDULES_DOC, { limit: 1000 })) {
@@ -3068,7 +3313,7 @@ export function createApp(opts: AppOptions): App {
      *  server. Filters: q (title or request text), status (a group: waiting | progress | done | failed | closed, or a
      *  raw status), source (web | ci | ticket | schedule | …), has=prd. Counts per status group come with every page. */
     type WiFilter = { q?: string; status?: string; source?: string; has?: string; limit?: number; offset?: number };
-    const STATUS_GROUPS: Record<string, string[]> = { waiting: ['awaiting_gate', 'awaiting_input'], progress: ['running', 'queued', 'paused'], done: ['done'], failed: ['failed'], closed: ['closed'] };
+    const STATUS_GROUPS: Record<string, string[]> = { waiting: ['awaiting_gate', 'awaiting_input'], progress: ['running', 'queued', 'paused', 'deploying', 'measuring'], done: ['done'], failed: ['failed'], closed: ['closed'] };
     async function workItemList(tid: string, f: WiFilter = {}) {
         const ctx = ctxFor(tid);
         const limit = Math.min(100, Math.max(1, Number(f.limit) || 100)), offset = Math.max(0, Number(f.offset) || 0);
@@ -3183,16 +3428,10 @@ export function createApp(opts: AppOptions): App {
         return { events: out, last: n - 1, active: mine.some((r) => r.state === 'running' || r.state === 'queued') };
     }
 
+    /** The private-address guard (src/net/public-url.ts), shared with the release verifier's health and smoke checks. */
     async function assertPublicUrl(raw: string): Promise<URL> {
-        let u2: URL; try { u2 = new URL(raw); } catch { throw new BadRequest('that is not a valid URL'); }
-        if ((process.env.AIDLC_METRICS_ALLOW_HOSTS || '').split(',').map((x) => x.trim()).filter(Boolean).includes(u2.host)) return u2;
-        if (u2.protocol !== 'https:' || u2.username || u2.password) throw new BadRequest('the metric URL must be a plain https:// address');
-        const addrs = await dns.lookup(u2.hostname, { all: true }).catch(() => []);
-        if (!addrs.length) throw new BadRequest('that host does not resolve');
-        const priv = (ip: string) => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|192\.0\.0\.|198\.1[89]\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|(22[4-9]|2[3-5]\d)\.)/.test(ip)
-            || /^(::|::1|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:|::ffff:|64:ff9b:|2002:|2001:0{0,4}:|2001::|::[0-9a-f]{1,4}:[0-9a-f]{1,4}$)/i.test(ip);
-        if (addrs.some((a) => priv(a.address))) throw new BadRequest('that host is on a private network — the metric URL must be reachable from the internet');
-        return u2;
+        try { return await assertPublicUrlCore(raw, 'the metric URL'); }
+        catch (e: any) { throw new BadRequest(String(e?.message || e)); }
     }
     async function pollSource(src: MetricSource, key: string): Promise<MetricSource> {
         const at = new Date().toISOString(); let next: MetricSource;
@@ -3281,6 +3520,16 @@ export function createApp(opts: AppOptions): App {
         return { tenantId: hit.data.tenantId, role: hit.data.role, key: hit.key };
     }
     /** Complete a provider sign-in: join by invitation if one is waiting, and record what the proof changed. */
+    /** Someone registered this address with a password and never proved it; its owner just did. Whatever was set up
+     *  before — personal tokens, connected apps, workspace API keys made under that address — may be someone else's: end it. */
+    async function endEarlierAccess(email: string, why: string): Promise<void> {
+        for (const u of await store.listUsersByEmail(email)) {
+            await publicApi.revokeAllFor(u.tenantId, u.id, why).catch(() => undefined);
+            for (const k of await docListAll<ApiKey>(store, u.tenantId, KEYS_DOC).catch(() => [])) {
+                if (k.data && !k.data.revokedAt && k.data.createdBy.toLowerCase() === email.toLowerCase()) await docMutate<ApiKey>(store, u.tenantId, KEYS_DOC, k.key, (cur) => (cur && !cur.revokedAt ? { ...cur, revokedAt: new Date().toISOString() } : undefined)).catch(() => undefined);
+            }
+        }
+    }
     async function ssoComplete(profile: { email: string; name?: string; provider: 'google' | 'github'; firstName?: string; lastName?: string; avatarUrl?: string }) {
         const inv = await pendingInviteFor(profile.email);
         const r = await ssoSignIn(store, profile, inv);
@@ -3305,6 +3554,7 @@ export function createApp(opts: AppOptions): App {
         if (r.firstProof) {
             // This address was registered with a password by someone who never proved they owned it. If that was not
             // the person who has just proved it, everything set up in the workspace before now is suspect: say so.
+            await endEarlierAccess(r.user.email, 'the address was proven by its owner');
             for (const u of (await store.listUsersByEmail(r.user.email)).filter((x) => !x.disabled)) {   // every workspace this person is in
                 await store.docPut(u.tenantId, SETTINGS_DOC, 'security_notice', { at: new Date().toISOString(), kind: 'first_proof', via: profile.provider, email: r.user.email });
                 await audit(u.tenantId, u, 'account.email_proven', u.id, { name: `${profile.provider} — earlier password and sessions were ended` });
@@ -3337,36 +3587,6 @@ export function createApp(opts: AppOptions): App {
         if (r.ok && body.full_name && String(body.full_name).split('/')[0].toLowerCase() !== inst.accountLogin.toLowerCase()) throw new BadRequest(`GitHub created the repository as ${body.full_name}, not under ${inst.accountLogin}. Connect it in Settings → Repositories if that is right, or delete it on GitHub.`);
         if (!r.ok || !body.full_name) throw new BadRequest(`GitHub refused to create the repository (${body?.message || `HTTP ${r.status}`}). ${manual}`);
         return { fullName: String(body.full_name), defaultBranch: String(body.default_branch || 'main'), url: String(body.html_url || '') };
-    }
-
-    // ── MCP: a small, stateless JSON-RPC server over the trigger API ───────────────────────────────────
-    const MCP_TOOLS = [
-        { name: 'start_run', description: 'Start an Sliploop pipeline run from a plain-English request. The pipeline specifies, builds and tests the change in an isolated sandbox and STOPS at each human gate; it never merges. Returns the work item id and a link.',
-            inputSchema: { type: 'object', properties: { intent: { type: 'string', description: 'What to build or fix, in a sentence or two.' }, repo: { type: 'string', description: 'owner/name of a connected repository. Optional: defaults to the workspace repository.' } }, required: ['intent'] } },
-        { name: 'get_run', description: 'Get the current status of a work item: its stage, whether it is waiting at a human gate, the pull request link and tokens used.',
-            inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The work item id, e.g. wi_abc123.' } }, required: ['id'] } },
-        { name: 'list_runs', description: 'List the most recent work items in the workspace with their status.', inputSchema: { type: 'object', properties: { limit: { type: 'number', description: 'How many to return (default 10, max 30).' } } } },
-    ];
-    async function mcpHandle(msg: any, auth: Auth, base: string): Promise<unknown | null> {
-        const id = msg?.id, tid = auth.claims.tid;
-        const ok = (result: unknown) => ({ jsonrpc: '2.0', id, result });
-        const fail = (code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
-        if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'invalid request');
-        if (id === undefined) return null;                                   // a notification (e.g. notifications/initialized)
-        if (msg.method === 'initialize') return ok({ protocolVersion: ['2025-06-18', '2025-03-26', '2024-11-05'].includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'sliploop', version: '1.0.0' }, instructions: 'Start and follow gated software-delivery runs. Runs stop for a human at every gate; this server cannot approve gates.' });
-        if (msg.method === 'ping') return ok({});
-        if (msg.method === 'tools/list') return ok({ tools: MCP_TOOLS });
-        if (msg.method !== 'tools/call') return fail(-32601, `method not found: ${msg.method}`);
-        const args = msg.params?.arguments || {}, text = (o: unknown, isError = false) => ok({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }], isError });
-        try {
-            if (msg.params?.name === 'start_run') { const r = await startRun(tid, auth.user, { intent: str(args.intent, 20_000), repo: str(args.repo, 200), source: 'mcp' }); return text({ id: r.id, repo: r.repo, status: 'queued', url: r.url, note: 'The run stops at each human gate. Approve gates in the Sliploop console.' }); }
-            if (msg.params?.name === 'get_run') { const r = await runStatus(tid, str(args.id, 80), base); return r ? text(r) : text('No work item with that id in this workspace.', true); }
-            if (msg.params?.name === 'list_runs') {
-                const { items } = await ctxFor(tid).listWorkItems({ limit: Math.min(30, Math.max(1, Number(args.limit) || 10)) });
-                return text(await Promise.all(items.map(async (w) => { const r = await runStatus(tid, w.id, base); return { id: w.id, title: w.title, status: r?.status, stage: r?.stage, url: r?.url }; })));
-            }
-            return fail(-32602, `unknown tool: ${msg.params?.name}`);
-        } catch (e: any) { return text(e instanceof UserError ? e.message : 'the request failed', true); }
     }
 
     // ── analytics & observability ──────────────────────────────────────────────────────────────────────
@@ -3423,9 +3643,16 @@ export function createApp(opts: AppOptions): App {
                 why: `${n} work items are stopped with a failure at ${st}.`, evidence: failed.slice(0, 5).map((r) => `“${r.wi.title}”`).join(', '),
                 request: `${n} recent work items failed at the ${st} stage of our delivery pipeline: ${failed.slice(0, 5).map((r) => `"${r.wi.title}"`).join(', ')}.\nLook for what in THIS repository makes that stage fail repeatedly (missing test tooling, a broken script, undocumented setup) and fix the root cause so the stage can pass.` });
         }
+        // A released feature that regressed or missed its target (Analytics & Observability) proposes the follow-up — accepted
+        // like any proposal: a new, gated work item.
+        for (const rp of await release.proposals(tid).catch(() => [])) if (rp?.id && rp.title && rp.request) proposals.push({ id: String(rp.id), basis: String(rp.basis || ''), kind: 'metric', title: String(rp.title), why: String(rp.why || ''), evidence: String(rp.evidence || ''), request: String(rp.request) });
         const open = proposals.filter((x) => { const s2 = state.get(x.id); return !s2 || s2.basis !== x.basis; });   // a dismissed proposal returns only when its numbers change
         return {
-            delivery: { workItems: rows.length, shipped: done.length, inFlight: rows.filter((r) => ['running', 'awaiting_gate', 'awaiting_input', 'paused', 'queued'].includes(r.sum.status)).length, failed: rows.filter((r) => r.sum.status === 'failed').length,
+            // DORA's four keys, from the release records (what Sliploop deployed and observed itself).
+            dora: doraOf(rows.flatMap((r) => [r.engine?.release, ...(r.engine?.pastReleases || [])].filter(Boolean).map((rel: any) => ({ createdAt: r.wi.createdAt, release: rel })))),
+            releases: rows.filter((r) => r.engine?.release && r.engine.release.state !== 'not_deployed').sort((a, b) => (String(a.engine.release.createdAt) < String(b.engine.release.createdAt) ? 1 : -1)).slice(0, 10)
+                .map((r) => ({ id: r.wi.id, title: r.wi.title, state: r.engine.release.state, at: r.engine.release.createdAt, sha: String(r.engine.release.mergeSha || '').slice(0, 7), verdict: r.engine.analyticsResult?.verdict || null })),
+            delivery: { workItems: rows.length, shipped: done.length, inFlight: rows.filter((r) => ['running', 'awaiting_gate', 'awaiting_input', 'paused', 'queued', 'deploying', 'measuring'].includes(r.sum.status)).length, failed: rows.filter((r) => r.sum.status === 'failed').length,
                 waitingOnHuman: rows.filter((r) => r.sum.status === 'awaiting_gate' || r.sum.status === 'awaiting_input').length,
                 leadTimeHours: median(done.map(hours)), autonomyRate: done.length ? Math.round((done.filter((r) => !reworked(r)).length / done.length) * 100) : null,
                 tokens, tokensPerStep: steps.length ? Math.round(tokens / steps.length) : null,
@@ -3444,7 +3671,7 @@ export function createApp(opts: AppOptions): App {
     interface Profile { accountType?: 'organisation' | 'individual'; company?: string; teamSize?: string; useCase?: string; titles?: Record<string, string>;
         /** Each person's name as first + last. `from` = where it came from; `confirmed` = they have saved it themselves. */
         names?: Record<string, { first: string; last: string; from?: string; confirmed?: boolean }> }
-    interface Governance { autoApproveStages: string[]; adminOnlyGates: string[]; lifecyclePackage: string; blockSelfApproval: boolean; approvalsRequired: number; autoFixCi: boolean; /** automatic work (CI fixes, schedules, signals) runs when the model is cheapest */ cheapAuto: boolean;
+    interface Governance { /** saved after the deploy_approval and rollback gates existed */ releaseGatesSeen?: boolean; autoApproveStages: string[]; adminOnlyGates: string[]; lifecyclePackage: string; blockSelfApproval: boolean; approvalsRequired: number; autoFixCi: boolean; /** automatic work (CI fixes, schedules, signals) runs when the model is cheapest */ cheapAuto: boolean;
         /** Gate kind → the approver groups (ids) that decide it. A gate listed here is decided by those people, whatever their role. */
         gateGroups: Record<string, string[]> }
     interface Group { id: string; name: string; members: string[] }
@@ -3488,8 +3715,11 @@ export function createApp(opts: AppOptions): App {
     }
     async function governanceOf(tid: string): Promise<Governance> {
         const g = (await store.docGet<Partial<Governance>>(tid, SETTINGS_DOC, 'governance')) || {};
+        // A workspace that saved its restricted gates before the release gates existed gets them restricted too (a production
+        // deploy is never decided by anyone at all by accident). Saving governance again records the choice as made.
+        const adminOnlyGates = g.adminOnlyGates ? (g.releaseGatesSeen ? g.adminOnlyGates : [...new Set([...g.adminOnlyGates, ...RELEASE_GATES])]) : DEFAULT_ADMIN_GATES;
         return {
-            autoApproveStages: g.autoApproveStages || [], adminOnlyGates: g.adminOnlyGates || DEFAULT_ADMIN_GATES, gateGroups: g.gateGroups && typeof g.gateGroups === 'object' ? g.gateGroups : {},
+            autoApproveStages: g.autoApproveStages || [], adminOnlyGates, gateGroups: g.gateGroups && typeof g.gateGroups === 'object' ? g.gateGroups : {},
             lifecyclePackage: g.lifecyclePackage && PACKAGES[g.lifecyclePackage] && !PACKAGES[g.lifecyclePackage].entry ? g.lifecyclePackage : 'full',
             blockSelfApproval: g.blockSelfApproval !== false, approvalsRequired: Math.min(3, Math.max(1, Number(g.approvalsRequired) || 1)), autoFixCi: g.autoFixCi === true, cheapAuto: g.cheapAuto === true,
         };
@@ -3716,7 +3946,7 @@ export function createApp(opts: AppOptions): App {
     }
     /** The workspace has room for one more step now (the same limit every action here respects). */
     async function slotFree(tid: string): Promise<boolean> {
-        const cap = Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2;
+        const cap = Math.min(Number(((await store.getConfigRow(tid))?.overrides as any)?.maxConcurrentRuns) || 2, await concurrencyMax(tid));
         return (await ctxFor(tid).listRuns()).filter((r) => r.state === 'running' || r.state === 'queued').length < cap;
     }
     /** May this person, alone, approve this gate under the workspace's rules — the deciders, no self-approval, and the
@@ -3726,10 +3956,7 @@ export function createApp(opts: AppOptions): App {
         const gov = await governanceOf(tid), rule = await gateRule(tid, actor, kind, gov, { wid, repoId: wi.repoId });
         if (!rule.allowed) return `this gate is decided by ${rule.who}`;
         if (!rule.restricted) return null;
-        let submitter = wi.createdBy;
-        if (submitter.startsWith('key:')) submitter = (await store.docGet<ApiKey>(tid, KEYS_DOC, submitter.slice(4)))?.createdBy || submitter;
-        else submitter = (await store.docGet<WiMeta>(tid, META_DOC, wid))?.submittedBy || submitter;
-        if (gov.blockSelfApproval && (submitter === actor.id || submitter === actor.email) && (await ctxFor(tid).listUsers()).filter((x) => !x.disabled).length > 1) return 'they submitted this work item, and someone else must approve it';
+        if (gov.blockSelfApproval && (await isOwnWork(tid, wi, actor)) && (await ctxFor(tid).listUsers()).filter((x) => !x.disabled).length > 1) return 'they submitted this work item, and someone else must approve it';
         if (gov.approvalsRequired > 1) return `this workspace needs ${gov.approvalsRequired} approvals`;
         return null;
     }
@@ -3877,7 +4104,7 @@ export function createApp(opts: AppOptions): App {
         const branch = workBranch(engine);
         if (!branch || cur.head?.ref !== branch) throw new Error(`pull request #${p.number} is not from this work item's branch`);
         if (inst.kind === 'app') { const slug = ghApp()?.slug; if (!slug || String(cur.user?.type) !== 'Bot' || String(cur.user?.login || '').toLowerCase() !== `${slug.toLowerCase()}[bot]`) throw new Error(`pull request #${p.number} was not opened by Sliploop`); }
-        if (what === 'check' || what === 'head') return { ok: true, sha: cur.head?.sha, baseSha: cur.base?.sha, baseRef: cur.base?.ref };
+        if (what === 'check' || what === 'head') return { ok: true, sha: cur.head?.sha, baseSha: cur.base?.sha, baseRef: cur.base?.ref, merged: !!cur.merged };
         // Bring the branch up to date with its base (GitHub's "Update branch"): only the base's commits come in.
         if (what === 'updateBranch') {
             if (cur.merged || cur.state !== 'open') throw new Error('the pull request is not open');
@@ -3942,6 +4169,8 @@ export function createApp(opts: AppOptions): App {
     /** Delivery ids are only needed while GitHub might redeliver (it retries for a few days at most). */
     async function pruneDeliveries(): Promise<void> {
         const cutoff = new Date(Date.now() - 4 * 86400e3).toISOString();
+        const chatCut = new Date(Date.now() - 10 * 60_000).toISOString();
+        for (const d of await docListAll<{ at: string }>(store, PLATFORM, 'chat_seen', 20_000).catch(() => [])) if (d.data?.at < chatCut) await store.docDelete(PLATFORM, 'chat_seen', d.key).catch(() => undefined);
         for (const d of await docListAll<{ at: string }>(store, PLATFORM, 'gh_delivery', 20_000).catch(() => [])) if (d.data?.at < cutoff) await store.docDelete(PLATFORM, 'gh_delivery', d.key).catch(() => undefined);
     }
     /** Index a work item's pull request — only once GitHub confirms it is in the item's repository AND from its own branch. */
@@ -3971,6 +4200,17 @@ export function createApp(opts: AppOptions): App {
     async function afterStepGithub(tid: string, wid: string): Promise<void> {
         try { await indexPr(tid, wid); await drainGithubPr(tid, wid); }
         catch (e: any) { console.error('[github-pr] after step:', e?.message || e); }
+        await recordAutoApproval(tid, wid).catch((e) => console.error('[github-pr] auto-approval record:', e?.message || e));
+    }
+    /** A pull-request gate the workspace's governance approved automatically still names the commit it approved — the PR's
+     *  head when it was approved — so "Merge on GitHub now" merges exactly that (and refuses if more was pushed). */
+    async function recordAutoApproval(tid: string, wid: string): Promise<void> {
+        const e = await store.docGet<any>(tid, ENGINE_DOC, wid);
+        if (!(e?.status?.state === 'awaiting_gate' && e.gate?.kind === 'merge_confirmation' && /^auto/.test(String(e.deploy?.approvedBy || '')) && e.deploy?.prUrl)) return;
+        const cur = await store.docGet<{ prUrl?: string }>(tid, PR_APPROVED_DOC, wid);
+        if (cur?.prUrl === e.deploy.prUrl) return;
+        const head = await prOnGithub(tid, wid, 'head').catch(() => null);
+        if (head?.sha && head.baseRef) await store.docPut(tid, PR_APPROVED_DOC, wid, { sha: head.sha, prUrl: e.deploy.prUrl, baseRef: head.baseRef, baseSha: head.baseSha, at: new Date().toISOString(), auto: true });
     }
     /** Fire-and-forget: a note on the pull request about what happened here (never blocks or fails the action itself). */
     const tellPr = (tid: string, wid: string, what: 'comment' | 'ready' | 'close' | 'reopen', text?: string) => {
@@ -4325,7 +4565,7 @@ export function createApp(opts: AppOptions): App {
         return reaped;
     }
 
-    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, pingIndexNow, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments, pollLive: () => live.poll(), live };
+    return { server, hub, deps, sandboxKind: picked.kind, engineKind, reapInterruptedRuns, pingIndexNow, tickSchedules, heartbeat, drain, isDraining: () => shuttingDown, inflightCount, pollStops, reconcilePayments, pollLive: () => live.poll(), live, releaseTick: () => release.sweep() };
 }
 
 /** Browsers get the session as an HttpOnly cookie and never see the token. An API client that wants the
@@ -4354,8 +4594,9 @@ const AUDIT_DOC = 'audit';
 interface AuditEntry { at: string; actor: string; actorId: string; role: string; action: string; target: string; detail?: Record<string, unknown> }
 /** Stages that open a human gate, and the gate kinds a workspace can restrict to owners/admins. */
 const GATE_STAGES = ['prd', 'ux', 'deploy', 'analytics', 'gtm', 'infra_plan', 'infra_apply'];
-const GATE_KINDS = ['prd_approval', 'design_approval', 'metrics_approval', 'gtm_approval', 'pr_approval', 'infra_plan_approval', 'coverage_review', 'merge_confirmation'];
-const DEFAULT_ADMIN_GATES = ['pr_approval', 'merge_confirmation', 'infra_plan_approval'];
+const GATE_KINDS = ['prd_approval', 'design_approval', 'metrics_approval', 'gtm_approval', 'pr_approval', 'infra_plan_approval', 'coverage_review', 'merge_confirmation', 'deploy_approval', 'rollback'];
+/** Deploying to production and rolling back are owner/admin decisions by default (or a repository's release approvers). */
+const DEFAULT_ADMIN_GATES = ['pr_approval', 'merge_confirmation', 'infra_plan_approval', 'deploy_approval', 'rollback'];
 function canDecideGate(role: string, kind: string, gov: { adminOnlyGates: string[] }): boolean {
     return role === 'owner' || role === 'admin' || !gov.adminOnlyGates.includes(kind);
 }
@@ -4376,7 +4617,14 @@ function pathOf(engine: any): string[] {
     if (k === 'infra' || k === 'data-migration') return ['triage', 'infra_plan', 'infra_change', 'infra_verify', 'infra_apply'];
     // Light path: a bug/chore, or a small feature — straight to the Fix builder, no PRD.
     if (k === 'bug' || k === 'chore' || ((k === 'feature' || k === 'change') && small && !forcedFull)) return ['triage', 'fix', ...infra, 'testing', 'deploy'];
-    const after = engine.workflow?.skipGtm ? [] : ['gtm'];
+    // Analytics & Observability is the terminal stage of a full feature: it measures a VERIFIED production release. It is
+    // left off when the package stops at Deploy, or once it is clear nothing will be measured (merged without a deploy
+    // target, a release that failed or could not be verified). GTM only when explicitly enabled.
+    // (skipGtm is how packages said "end at Deploy" before this stage existed; an item merged before releases existed has no release.)
+    const rel = engine.release, measured = !!engine.analyticsResult;
+    const noMeasure = engine.workflow?.skipAnalytics || engine.workflow?.skipGtm || (!rel && engine.deploy?.mergedAt) || (!measured && rel && ['not_deployed', 'failed', 'rolled_back', 'unverified', 'blocked'].includes(rel.state));
+    const gtm = (engine.workflow?.enableGtm === true && !engine.workflow?.skipGtm) || !!engine.gtm || engine.status?.stage === 'gtm';   // explicitly enabled, or an older item that ran it
+    const after = [...(noMeasure ? [] : ['analytics']), ...(gtm ? ['gtm'] : [])];
     return ['triage', ...(k === 'spike' ? ['research'] : []), 'prd', ...ux, 'dev', ...infra, 'testing', 'deploy', ...after];
 }
 /** Stages that have produced something (so they can be inspected, revised, re-run). */
@@ -4391,10 +4639,12 @@ function summarize(engine: any, runsNewestFirst: Array<{ state: string; costToke
     const es = String(engine?.status?.state || '');
     const path = pathOf(engine), cur = String(engine?.status?.stage || '');
     const done = !!engine && es === 'passed' && path.indexOf(cur) === path.length - 1;
-    const status = active ? 'running' : es === 'awaiting_gate' ? 'awaiting_gate' : es === 'awaiting_input' ? 'awaiting_input' : es === 'failed' ? 'failed' : done ? 'done'
+    const rel = releaseStatusOf(engine);   // past the merge: being deployed + verified, or measured
+    const status = active ? 'running' : es === 'awaiting_gate' ? 'awaiting_gate' : es === 'awaiting_input' ? 'awaiting_input' : es === 'failed' ? 'failed' : rel ? rel : done ? 'done'
         : runsNewestFirst[0]?.state === 'failed' ? 'failed' : engine ? 'paused' : 'queued';
     return {
-        status,                                   // running | awaiting_gate | awaiting_input | failed | done | paused | queued
+        status,                                   // running | awaiting_gate | awaiting_input | failed | done | paused | queued | deploying | measuring
+        release: engine?.release ? { state: engine.release.state, target: engine.release.target, note: engine.release.note || null } : null,
         stage: cur || null,
         gate: engine?.gate ? { kind: engine.gate.kind, stage: engine.gate.stage, summary: engine.gate.summary } : null,
         kind: engine?.triage?.kind || null,

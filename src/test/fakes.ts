@@ -23,6 +23,12 @@ export interface FakeIdp {
     ci?: { conclusion: string | null; log?: string };
     lastGoogleNonce?: string;
     appCallback?: string;      // where the fake 'install the app' page sends the browser back to
+    /** Releases: workflow dispatches and their runs, deployments + statuses (key 'owner/name'), commit parents, file
+     *  contents ('owner/name:path'), revert pull requests. deny = the installation has not granted the release permissions
+     *  (API answers 403); denyMint = minting a token with them is refused (422). autoComplete = the conclusion a dispatched
+     *  run gets at once (null = it stays queued until a test completes it). */
+    deploy: { dispatches: Array<{ repo: string; file: string; ref: string; inputs: Record<string, string>; at: string }>; runs: Record<number, any>; nextRunId: number; returnRunDetails: boolean; autoComplete: 'success' | 'failure' | null; deny: boolean; denyMint: boolean;
+        deployments: Record<string, Array<{ id: number; sha: string; environment: string; created_at: string; statuses: Array<{ state: string; environment_url?: string; log_url?: string; created_at: string }> }>>; commits: Record<string, { parents: string[] }>; files: Record<string, string>; reverts: string[] };
 }
 export async function startFakeIdp(port = 0): Promise<FakeIdp> {
     const st: FakeIdp = {
@@ -31,6 +37,7 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         github: { login: 'ada', emails: [{ email: 'ada@example.test', primary: true, verified: true }], installations: [4242] },
         app: { installations: { 4242: { account: 'acme', repos: [{ full_name: 'acme/app', default_branch: 'trunk' }, { full_name: 'acme/site', default_branch: 'main' }] } } },
         tokenRequests: [], createdRepos: [], denyRepoCreate: false, pulls: {}, prCalls: [], reviewComments: {}, compareFiles: {},
+        deploy: { dispatches: [], runs: {}, nextRunId: 5000, returnRunDetails: true, autoComplete: null, deny: false, denyMint: false, deployments: {}, commits: {}, files: {}, reverts: [] },
     };
     const json = (res: http.ServerResponse, code: number, o: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     const srv = http.createServer(async (req, res) => {
@@ -47,6 +54,37 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
         if (p === '/login/oauth/access_token') return json(res, 200, JSON.parse(raw).code === 'bad' ? { error: 'bad_verification_code' } : { access_token: 'ghu_usertoken' });
         if (p === '/user') return json(res, 200, { login: st.github.login, name: st.github.name === undefined ? 'Ada L' : st.github.name, id: (st.github as any).id ?? 1 });
         if (p === '/user/emails') return json(res, 200, st.github.emails);
+        // Releases: workflow_dispatch, workflow runs, deployments + statuses, commits, contents, revert pull requests.
+        const dp = st.deploy;
+        const denied = () => json(res, 403, { message: 'Resource not accessible by integration' });
+        const wfd = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/dispatches$/.exec(p);
+        if (wfd && req.method === 'POST') {
+            if (dp.deny) return denied();
+            const b = JSON.parse(raw || '{}'), id = dp.nextRunId++, file = decodeURIComponent(wfd[2]);
+            dp.dispatches.push({ repo: wfd[1], file, ref: b.ref, inputs: b.inputs || {}, at: new Date().toISOString() });
+            dp.runs[id] = { id, file, repo: wfd[1], event: 'workflow_dispatch', status: dp.autoComplete ? 'completed' : 'queued', conclusion: dp.autoComplete || null, html_url: `https://github.com/${wfd[1]}/actions/runs/${id}`, head_sha: 'branchhead', created_at: new Date().toISOString(), display_title: `deploy ${String(Object.values(b.inputs || {})[0] || '')}` };
+            if (dp.returnRunDetails) return json(res, 200, { workflow_run_id: id, run_url: `/repos/${wfd[1]}/actions/runs/${id}`, html_url: dp.runs[id].html_url });
+            res.writeHead(204); return res.end();
+        }
+        const wfr = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs$/.exec(p);
+        if (wfr) { if (dp.deny) return denied(); const file = decodeURIComponent(wfr[2]); return json(res, 200, { workflow_runs: Object.values(dp.runs).filter((r: any) => r.repo === wfr[1] && r.file === file) }); }
+        const one = /^\/repos\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)$/.exec(p);
+        if (one && dp.runs[Number(one[2])]) { if (dp.deny) return denied(); return json(res, 200, dp.runs[Number(one[2])]); }
+        const dep = /^\/repos\/([^/]+\/[^/]+)\/deployments$/.exec(p);
+        if (dep && req.method === 'GET') { if (dp.deny) return denied(); return json(res, 200, (dp.deployments[dep[1]] || []).filter((d: any) => d.sha === u.searchParams.get('sha') && d.environment === u.searchParams.get('environment')).map((d: any) => ({ id: d.id, sha: d.sha, environment: d.environment, created_at: d.created_at, url: `x/${d.id}` }))); }
+        const dst = /^\/repos\/([^/]+\/[^/]+)\/deployments\/(\d+)\/statuses$/.exec(p);
+        if (dst) { const d = (dp.deployments[dst[1]] || []).find((x: any) => x.id === Number(dst[2])); return json(res, 200, d ? d.statuses : []); }
+        const cm = /^\/repos\/([^/]+\/[^/]+)\/commits\/([^/]+)$/.exec(p);
+        if (cm) return json(res, 200, { sha: cm[2], parents: (dp.commits[cm[2]]?.parents || ['parent0']).map((sha: string) => ({ sha })) });
+        const ct = /^\/repos\/([^/]+\/[^/]+)\/contents\/?(.*)$/.exec(p);
+        if (ct && req.method === 'GET') {
+            const dir = decodeURIComponent(ct[2] || '').replace(/\/+$/, ''), key = `${ct[1]}:${dir}`;
+            if (dp.files[key] !== undefined) return json(res, 200, { type: 'file', path: dir, sha: `blob-${dir}`, content: Buffer.from(dp.files[key]).toString('base64') });
+            const kids = Object.keys(dp.files).filter((k) => k.startsWith(`${ct[1]}:${dir ? `${dir}/` : ''}`)).map((k) => k.slice(ct[1].length + 1 + (dir ? dir.length + 1 : 0)));
+            if (!kids.length) return json(res, 404, { message: 'Not Found' });
+            return json(res, 200, [...new Set(kids.map((k) => k.split('/')[0]))].map((name) => ({ name, path: dir ? `${dir}/${name}` : name, type: kids.some((k) => k.startsWith(`${name}/`)) ? 'dir' : 'file' })));
+        }
+        if (p === '/graphql' && /revertPullRequest/.test(raw)) { if (dp.deny) return denied(); const b = JSON.parse(raw); const n = 900 + dp.reverts.length; dp.reverts.push(String(b.variables?.id)); return json(res, 200, { data: { revertPullRequest: { revertPullRequest: { url: `https://github.com/acme/app/pull/${n}`, number: n } } } }); }
         // Pull requests and their CI (Actions API)
         const pr = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(p);
         if (pr && req.method === 'GET' && !st.pulls[`${pr[1]}#${pr[2]}`]) return json(res, 200, { number: Number(pr[2]), head: { sha: 'abc123def4567890' }, base: { ref: 'main' } });
@@ -87,9 +125,11 @@ export async function startFakeIdp(port = 0): Promise<FakeIdp> {
                 cur.merged = true; cur.state = 'closed'; cur.mergedSha = body.sha; return json(res, 200, { merged: true, sha: 'm3rg3' });
             }
             if (req.method === 'PATCH') { if (body.state) cur.state = body.state; return json(res, 200, { state: cur.state }); }
-            return json(res, 200, { number: Number(prm![3]), draft: cur.draft, merged: cur.merged, state: cur.state, node_id: cur.node_id, head: { sha: cur.headSha || 'h3ad', ref: cur.headRef }, base: { sha: cur.baseSha || 'base-now', ref: cur.baseRef || 'main' }, user: cur.author });
+            return json(res, 200, { number: Number(prm![3]), html_url: `https://github.com/${prm![1]}/pull/${prm![3]}`, draft: cur.draft, merged: cur.merged, state: cur.state, node_id: cur.node_id, head: { sha: cur.headSha || 'h3ad', ref: cur.headRef }, base: { sha: cur.baseSha || 'base-now', ref: cur.baseRef || 'main' }, user: cur.author,
+                merge_commit_sha: cur.merged ? ((cur as any).mergeCommitSha || 'm3rg3c0mm1t5ha') : null, merged_by: cur.merged ? { login: (cur as any).mergedByLogin || 'rev' } : null });
         }
         const tok = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(p);
+        if (tok && st.deploy.denyMint && JSON.parse(raw || '{}').permissions?.actions === 'write') return json(res, 422, { message: 'The permissions requested are not granted to this installation.' });
         if (tok) { st.tokenRequests.push({ installationId: Number(tok[1]), body: JSON.parse(raw || '{}') }); return json(res, 201, { token: `ghs_installation_${tok[1]}_SECRET`, expires_at: new Date(Date.now() + 3600e3).toISOString() }); }
         if (p === '/installation/repositories') {
             const id = Number(/ghs_installation_(\d+)_/.exec(String(req.headers.authorization))?.[1]);

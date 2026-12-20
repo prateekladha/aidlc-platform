@@ -7,6 +7,10 @@
 // Markers in the request steer it:  [ask:prd]  ask a clarifying question at PRD
 //                                   [hold:dev] stop at a requirements-coverage gate after Dev
 //                                   [fail:<stage>] fail that stage
+//                                   [pushfail] the work branch cannot be pushed: Deploy fails with the reason
+//                                   [metric:<name>] the PRD's success metric names that metric
+// Like the real engine it stops once the pull request is merged: the release (deploy → verify → rollback) and the
+// Analytics & Observability stage are run by the control plane (src/deploy/release.ts), for both engines alike.
 
 import { pickForStage, DEFAULT_MEMORY_BUDGET } from '../memory/pick';
 import { putArtifact } from '../engine/orchestrator/artifacts';
@@ -33,7 +37,7 @@ function newItem(job: RunJob): any {
         status: { stage: 'triage', state: 'pending' }, targetRepo: job.repo.fullName,
         origin: { requester: job.workItem.createdBy, channel: 'api', rawRequest: job.workItem.rawRequest },
         trace: { perStageCost: {} }, artifacts: { gcsRefs: [] }, conversation: [], questions: [], requirements: [], quality: {}, coverage: {}, gate: null,
-        workflow: { skipGtm: true, ...(job.workflow || {}) }, rulesApplied: job.rules || [], knowledgeSeen: job.knowledge || null, attachmentsSeen: (job.attachments || []).map((a) => a.name), startBranch: job.startBranch || null, contextSeen: ((given) => ({ hadIndex: !!job.spine, map: given.map.split('\n')[0] || '', relevant: given.hits.map((h) => h.path) }))(briefFor(job.spine || null, `${job.workItem.title}\n${job.workItem.rawRequest}`, 5, job.semanticPaths || [])),
+        workflow: { ...(job.workflow || {}) }, rulesApplied: job.rules || [], knowledgeSeen: job.knowledge || null, attachmentsSeen: (job.attachments || []).map((a) => a.name), startBranch: job.startBranch || null, contextSeen: ((given) => ({ hadIndex: !!job.spine, map: given.map.split('\n')[0] || '', relevant: given.hits.map((h) => h.path) }))(briefFor(job.spine || null, `${job.workItem.title}\n${job.workItem.rawRequest}`, 5, job.semanticPaths || [])),
     };
 }
 
@@ -183,7 +187,9 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
                 problem: 'Uptime monitors have no cheap, unauthenticated way to check the API is alive.',
                 acceptanceCriteria: ['WHEN a client sends GET /api/health, THE SYSTEM SHALL respond 200 with {"status":"ok"}.', 'THE endpoint SHALL require no authentication.', ...notes.map((n: string) => `Human revision: ${n}`), ...(job.rules || []).map((r) => `Workspace rule: ${r}`)],
                 outOfScope: ['Deep dependency checks (database, broker).'], designNeed: 'none', riskTier: 'standard',
+                successMetric: marker('metric') ? `${marker('metric')} goes up after the release` : 'Uptime monitors report the API healthy', featureKey: 'health-check', featureName: 'Health check',
             };
+            wi.featureId = 'health-check';
         }
         if (stage === 'dev') {
             await obs(stage, 'file.written', { path: 'server/routers/health.py', bytes: 131, lines: 9, added: 8, removed: 0, diff: HEALTH_DIFF, files: [{ path: 'server/routers/health.py', added: 8, removed: 0 }] });
@@ -226,6 +232,13 @@ export async function runFakeJob(job: RunJob, emit: JobEmit): Promise<JobOutput>
                 await obs(stage, 'test.a11y', { viewport: 'desktop', journey: 'home', violations: 1, serious: 1, top: [{ id: 'image-alt', impact: 'critical', help: 'Images must have alternative text', nodes: 1 }] }, 'warn');
                 await obs(stage, 'test.perf', { viewport: 'desktop', journey: 'home', loadMs: 412, domContentLoadedMs: 280, ttfbMs: 31, fcpMs: 190, requests: 7, transferKb: 86 });
             }
+        }
+        if (stage === 'deploy' && /\[pushfail\]/.test(raw)) {   // like the real engine: a failed push fails the stage with its reason — no gate over a link that leads nowhere
+            const error = `the pull request could not be opened: could not push the work branch aidlc/sbx_${wi.id}: remote rejected (protected branch)`;
+            await emit('error', { type: 'error', stage, workItemId: wi.id, error });
+            await obs(stage, 'stage.failed', { error }, 'error');
+            wi.status = { stage, state: 'failed' }; await save();
+            return out();
         }
         if (stage === 'deploy') {
             wi.deploy = { ...wi.deploy, prUrl: wi.deploy?.prUrl || `https://github.com/${job.repo.fullName}/pull/1` };   // like the real engine: a DRAFT PR is opened (or the open one on the branch reused), then the gate reviews it

@@ -35,15 +35,15 @@ import { finishRun } from '../runs/dispatch';
 import { startFakeIdp, listen, readBody as body, type FakeIdp } from './fakes';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function until<T>(fn: () => Promise<T | null | undefined | false>, ms = 15_000, label = 'condition'): Promise<T> {
+export async function until<T>(fn: () => Promise<T | null | undefined | false>, ms = 15_000, label = 'condition'): Promise<T> {
     const end = Date.now() + ms;
     for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${label}`); await sleep(100); }
 }
 
 // ── the app under test ──────────────────────────────────────────────────────────────────────────────────
-interface Harness { app: App; base: string; store: InMemoryDataStore; idp: FakeIdp }
+export interface Harness { app: App; base: string; store: InMemoryDataStore; idp: FakeIdp }
 let shared: Promise<Harness> | null = null;
-function harness(): Promise<Harness> {
+export function harness(): Promise<Harness> {
     shared ??= (async () => {
         const idp = await startFakeIdp();
         const key = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
@@ -71,7 +71,7 @@ function harness(): Promise<Harness> {
 }
 
 interface Resp { status: number; json: any; text: string; headers: Headers; cookies: Record<string, string>; setCookie: string[] }
-async function call(base: string, method: string, p: string, o: { token?: string; body?: unknown; cookie?: string; headers?: Record<string, string>; raw?: string } = {}): Promise<Resp> {
+export async function call(base: string, method: string, p: string, o: { token?: string; body?: unknown; cookie?: string; headers?: Record<string, string>; raw?: string } = {}): Promise<Resp> {
     const r = await fetch(base + p, {
         method, redirect: 'manual',
         headers: { ...(o.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}), ...(o.cookie ? { Cookie: o.cookie } : {}), ...(o.headers || {}) },
@@ -83,14 +83,14 @@ async function call(base: string, method: string, p: string, o: { token?: string
     return { status: r.status, json, text, headers: r.headers, cookies, setCookie: r.headers.getSetCookie?.() || [] };
 }
 let n = 0;
-async function newWorkspace(h: Harness, name = 'Acme'): Promise<{ token: string; tid: string; uid: string; email: string }> {
+export async function newWorkspace(h: Harness, name = 'Acme'): Promise<{ token: string; tid: string; uid: string; email: string }> {
     const email = `owner${++n}@ws${n}.test`;
     // An API client asks for the token itself; a browser would only get the HttpOnly cookie.
     const r = await call(h.base, 'POST', '/v1/auth/signup', { body: { email, password: 'correct-horse-1', workspaceName: name }, headers: { 'X-Auth-Mode': 'token' } });
     assert.strictEqual(r.status, 201, r.text);
     return { token: r.json.token, tid: r.json.tenant.id, uid: r.json.user.id, email };
 }
-async function connectTokenRepo(h: Harness, w: { token: string; tid: string }, fullName = 'acme/app') {
+export async function connectTokenRepo(h: Harness, w: { token: string; tid: string }, fullName = 'acme/app') {
     const inst = await call(h.base, 'POST', `/v1/tenants/${w.tid}/installations`, { token: w.token, body: { accountLogin: fullName.split('/')[0] } });
     const repo = await call(h.base, 'POST', `/v1/tenants/${w.tid}/repos`, { token: w.token, body: { installationId: inst.json.id, fullName, defaultBranch: 'main' } });
     assert.strictEqual(repo.status, 201, repo.text);
@@ -1045,6 +1045,12 @@ it('workspaces (attacks): an unproven sign-up cannot take an invitation; an old 
     assert.strictEqual(list.json.invites.length, 0, 'an unproven session does not even see the invitation');
     const id = (await h.store.docList<any>('_platform', 'invites', { limit: 1000 })).find((x) => x.data.email === victim)!.key.slice(0, 24);
     assert.strictEqual((await call(h.base, 'POST', `/v1/me/invites/${id}/accept`, { token: att.json.token, body: {} })).status, 403, 'and cannot accept it');
+    // Before the owner proves the address, the squatter mints API access: a personal token and a workspace API key.
+    const sqPat = await call(h.base, 'POST', '/v1/me/tokens', { token: att.json.token, body: { name: 'mine', scopes: ['runs:read', 'runs:write', 'gates:decide'] } });
+    assert.strictEqual(sqPat.status, 201, sqPat.text);
+    const sqKey = await call(h.base, 'POST', `/v1/tenants/${att.json.tenant.id}/api-keys`, { token: att.json.token, body: { name: 'ci' } });
+    assert.strictEqual(sqKey.status, 201, sqKey.text);
+    assert.strictEqual((await call(h.base, 'GET', '/v1/me', { token: sqPat.json.token })).status, 200);
     // The real owner gets the EMAILED link. (Here: mark it emailed, as the mail step does.) Their new password takes the
     // address over; the attacker's password stops working everywhere; the attacker's workspace is warned.
     const t = new URL(inv.json.link).searchParams.get('invite')!;
@@ -1055,6 +1061,8 @@ it('workspaces (attacks): an unproven sign-up cannot take an invitation; an old 
     assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: victim, password: 'attacker-pass-1' }, headers: tok })).status, 400, "the attacker's password is dead");
     assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${att.json.tenant.id}/work-items`, { token: att.json.token })).status, 401, "the attacker's session ended");
     assert.ok(await h.store.docGet(att.json.tenant.id, 'settings', 'security_notice'), 'the workspace set up before the proof is warned');
+    assert.strictEqual((await call(h.base, 'GET', '/v1/me', { token: sqPat.json.token })).status, 401, "the squatter's personal token ended with the proof");
+    assert.strictEqual((await call(h.base, 'GET', '/v1/runs', { token: sqKey.json.token })).status, 401, "and so did the API key made under that address");
     assert.strictEqual((await call(h.base, 'POST', '/v1/auth/login', { body: { email: victim, password: 'victims-own-pass' }, headers: tok })).status, 200);
     // A copied (not emailed) link proves nothing: it cannot reset an account's password.
     const p2 = `p2${Date.now()}@corp.test`;
@@ -1217,7 +1225,7 @@ it('gates: the pipeline HOLDS at each human gate and resumes in a fresh sandbox 
     let v = await settled(h, w, wid);
     assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'prd_approval'); assert.strictEqual(v.stage, 'prd');
     assert.ok(v.engine.prd.acceptanceCriteria.length >= 2, 'the PRD is there to review'); assert.strictEqual(v.engine.dev, undefined, 'nothing was built before approval');
-    assert.deepStrictEqual(v.path, ['triage', 'prd', 'dev', 'testing', 'deploy']); assert.strictEqual(v.runs.length, 1); assert.strictEqual(v.canDecide, true);
+    assert.deepStrictEqual(v.path, ['triage', 'prd', 'dev', 'testing', 'deploy', 'analytics'], 'a full feature ends at Analytics & Observability (not GTM)'); assert.strictEqual(v.runs.length, 1); assert.strictEqual(v.canDecide, true);
     assert.deepStrictEqual(fs.readdirSync(process.env.AIDLC_SANDBOX_BASE!), [], 'the step\'s sandbox is gone while the gate waits');
     // Approve → a NEW step picks the saved work item up and runs Dev → Testing → the PR gate.
     v = await act(h, w, wid, 'gate', { decision: 'approve', note: 'scope is right' });
@@ -1228,8 +1236,22 @@ it('gates: the pipeline HOLDS at each human gate and resumes in a fresh sandbox 
     assert.strictEqual(v.gate.kind, 'merge_confirmation'); assert.strictEqual(v.prUrl, 'https://github.com/acme/app/pull/1'); assert.strictEqual(v.status, 'awaiting_gate');
     v = await act(h, w, wid, 'gate', { decision: 'reject' });   // "not merged yet" — it must keep holding, not fail
     assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'merge_confirmation');
+    // "I merged it — confirm" is a claim about GitHub, checked there: no way to check, or not merged → refused, nothing recorded.
+    const confirm = () => call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${wid}/gate`, { token: w.token, body: { decision: 'approve' } });
+    let refused = await confirm();
+    assert.strictEqual(refused.status, 409); assert.match(refused.json.error, /could not confirm the merge on GitHub/);
+    await call(h.base, 'POST', `/v1/tenants/${w.tid}/secrets`, { token: w.token, body: { name: 'GITHUB_TOKEN', value: 'github_pat_gates_test_1234' } });
+    h.idp.pulls['acme/app#1'] = { draft: false, merged: false, state: 'open', node_id: 'PR_gates1', headRef: v.engine.dev.branch };
+    refused = await confirm();
+    assert.strictEqual(refused.status, 409); assert.match(refused.json.error, /GitHub says pull request #1 is not merged yet/);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}`, { token: w.token })).json.gate.kind, 'merge_confirmation', 'still waiting');
+    h.idp.pulls['acme/app#1'].merged = true;
     v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    delete h.idp.pulls['acme/app#1'];
     assert.strictEqual(v.status, 'done'); assert.strictEqual(v.gate, null); assert.strictEqual(v.engine.deploy.mergedBy, w.email);
+    // No deploy target for this repository: honestly "merged — not deployed by Sliploop", and nothing is measured.
+    assert.strictEqual(v.engine.release.state, 'not_deployed'); assert.match(v.engine.release.note, /Merged — not deployed by Sliploop/);
+    assert.deepStrictEqual(v.path, ['triage', 'prd', 'dev', 'testing', 'deploy']);
     assert.strictEqual(v.costTokens, 48213, 'cost adds up across the steps');
     // One trail across all five steps, with a single gapless cursor; and it can be read from any point.
     const ev = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${wid}/events`, { token: w.token })).json;
@@ -1407,7 +1429,11 @@ it('api keys: start and follow a run from CI with a workspace key; the key is ha
     assert.strictEqual(run.status, 201); assert.strictEqual(run.json.repo, 'acme/checkout'); assert.match(run.json.url, /\/app\/work\/wi_/);
     const got = await until(async () => { const r = await call(h.base, 'GET', `/v1/runs/${run.json.id}`, { token: key }); return r.json.status === 'awaiting_gate' ? r.json : null; }, 20_000, 'the run to reach its gate');
     assert.strictEqual(got.gate.kind, 'prd_approval');
-    // A key is a member: it can approve an unrestricted gate, not a restricted one, and cannot touch settings.
+    // A key starts and reads work only: it cannot decide even an unrestricted gate, read the members, or touch settings.
+    const kg = await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items/${run.json.id}/gate`, { token: key, body: { decision: 'approve' } });
+    assert.strictEqual(kg.status, 403); assert.match(kg.json.error, /start and read work only/);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/members`, { token: key })).status, 403);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/work-items/${run.json.id}`, { token: key })).status, 200, 'reading work still works');
     assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/governance`, { token: key, body: { autoApproveStages: ['deploy'] } })).status, 403);
     assert.strictEqual((await call(h.base, 'GET', `/v1/tenants/${w.tid}/api-keys`, { token: key })).status, 403);
     // It works only for its own workspace, a tampered secret fails, and revoking it is immediate.
@@ -1597,7 +1623,7 @@ it('chat approvals: a linked Slack or Teams identity decides gates with its own 
     const slackSecret = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
     assert.strictEqual((await integ({ slackSigningSecret: slackSecret })).status, 200);
     const slack = async (text: string, uid = 'U_ADA') => {
-        const raw = new URLSearchParams({ command: '/aidlc', text, user_name: 'ada', user_id: uid }).toString(), ts = String(Math.floor(Date.now() / 1000));
+        const raw = new URLSearchParams({ command: '/aidlc', text, user_name: 'ada', user_id: uid, trigger_id: crypto.randomUUID() }).toString(), ts = String(Math.floor(Date.now() / 1000));
         const sig = 'v0=' + crypto.createHmac('sha256', slackSecret).update(`v0:${ts}:${raw}`).digest('hex');
         return (await call(h.base, 'POST', `/integrations/slack/${w.tid}/command`, { raw, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig } })).json.text as string;
     };
@@ -1737,16 +1763,16 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         assert.strictEqual(orders[0].amount, 50000); assert.strictEqual(o.credits, 50000, 'the client cannot name its own credits');
         assert.strictEqual((await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1', 'forged') })).status, 400);
         assert.strictEqual((await post('/billing/verify', { orderId: 'order_unknown', paymentId: 'pay_1', signature: sign('order_unknown', 'pay_1') })).status, 400);
-        assert.strictEqual((await bal()).balance, 50000, 'nothing credited yet');
+        assert.strictEqual((await bal()).balance, 70000, 'nothing credited yet');
         // A correctly signed callback is NOT proof of payment: until Razorpay's API shows it captured, nothing is applied.
         const early = await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1') });
-        assert.strictEqual(early.status, 202); assert.strictEqual(early.json.pending, true); assert.strictEqual((await bal()).balance, 50000, 'not captured yet — nothing credited');
+        assert.strictEqual(early.status, 202); assert.strictEqual(early.json.pending, true); assert.strictEqual((await bal()).balance, 70000, 'not captured yet — nothing credited');
         captured(o.order.id, 'pay_1', 50000);
         const burst = await Promise.all(Array.from({ length: 6 }, () => post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1'), credits: 99999999 })));
         assert.strictEqual(burst.filter((r) => !r.json.alreadyCredited).length, 1, 'six confirmations at once credit exactly once');
-        assert.ok(burst.every((r) => r.json.balance === 100000));
+        assert.ok(burst.every((r) => r.json.balance === 120000));
         assert.strictEqual((await post('/billing/verify', { orderId: o.order.id, paymentId: 'pay_1', signature: sign(o.order.id, 'pay_1') })).json.alreadyCredited, true);
-        assert.strictEqual((await bal()).balance, 100000, 'a replayed confirmation credits nothing');
+        assert.strictEqual((await bal()).balance, 120000, 'a replayed confirmation credits nothing');
         // Free plan cap, then the Team plan lifts it.
         const start = () => post('/work-items', { repoId: repo.id, rawRequest: 'Add a GET /api/health endpoint with a regression test' });
         const first = await start(); assert.strictEqual(first.status, 202); assert.strictEqual((await start()).status, 202);
@@ -1758,22 +1784,28 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         captured(sub.order.id, 'pay_2', 499900);
         const paid = await post('/billing/verify', { orderId: sub.order.id, paymentId: 'pay_2', signature: sign(sub.order.id, 'pay_2') });
         assert.strictEqual(paid.json.plan, 'team'); assert.ok(Date.parse(paid.json.until) > Date.now() + 29 * 86400e3);
-        assert.strictEqual((await bal()).balance, 100000, 'a plan payment is not credits');
+        assert.strictEqual((await bal()).balance, 120000, 'a plan payment is not credits');
         plans = (await call(base, 'GET', `/v1/tenants/${w.tid}/billing/plans`, { token: w.token })).json; assert.strictEqual(plans.current, 'team');
+        // A 12-month pass: priced by the server at ten months, extends the current period by a year.
+        const yr = (await post('/billing/subscribe', { period: 'year' })).json;
+        assert.strictEqual(orders.at(-1).amount, 4999000);
+        captured(yr.order.id, 'pay_year', 4999000);
+        const paidYr = await post('/billing/verify', { orderId: yr.order.id, paymentId: 'pay_year', signature: sign(yr.order.id, 'pay_year') });
+        assert.ok(Date.parse(paidYr.json.until) > Date.now() + (29 + 364) * 86400e3, 'a year on top of the month already bought');
         // An order paid with a SHORT amount is refused even when Razorpay reports it captured.
         const short = (await post('/billing/order', { amountInr: 2000 })).json; captured(short.order.id, 'pay_short', 100);
         assert.strictEqual((await post('/billing/verify', { orderId: short.order.id, paymentId: 'pay_short', signature: sign(short.order.id, 'pay_short') })).status, 400);
-        assert.strictEqual((await bal()).balance, 100000, 'a mismatched amount credits nothing');
+        assert.strictEqual((await bal()).balance, 120000, 'a mismatched amount credits nothing');
         // Webhook: unsigned / forged → 401. Signed, but its body lies about the amount → the API decides (still pending → nothing).
         process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test';
         const hook = (o: unknown, secret = 'whsec_test') => { const raw = JSON.stringify(o); return fetch(`${base}/webhooks/razorpay`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Razorpay-Signature': crypto.createHmac('sha256', secret).update(raw).digest('hex') }, body: raw }); };
         const wh = (await post('/billing/order', { amountInr: 2000 })).json;
         const lie = { event: 'payment.captured', payload: { payment: { entity: { id: 'pay_wh', order_id: wh.order.id, amount: 200000, currency: 'INR', status: 'captured' } } } };
         assert.strictEqual((await hook(lie, 'wrong')).status, 401);
-        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 100000, 'the webhook body alone grants nothing');
+        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 120000, 'the webhook body alone grants nothing');
         captured(wh.order.id, 'pay_wh', 200000);
-        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 300000, 'once the API confirms it, the webhook applies it');
-        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 300000, 'a redelivered webhook applies nothing');
+        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 320000, 'once the API confirms it, the webhook applies it');
+        assert.strictEqual((await hook(lie)).status, 200); assert.strictEqual((await bal()).balance, 320000, 'a redelivered webhook applies nothing');
         // Crash after the credit but before the order was marked: retrying finds the payment already in the wallet — no second credit.
         const crash = (await post('/billing/order', { amountInr: 500 })).json; captured(crash.order.id, 'pay_crash', 50000);
         await post('/billing/verify', { orderId: crash.order.id, paymentId: 'pay_crash', signature: sign(crash.order.id, 'pay_crash') });
@@ -1791,7 +1823,7 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         // Reconciliation: no callback, no webhook — the sweep still finds it.
         const lost = (await post('/billing/order', { amountInr: 500 })).json; captured(lost.order.id, 'pay_lost', 50000);
         assert.strictEqual(await app.reconcilePayments(), 0, 'not due yet: the first check is 30 s after the order');
-        assert.strictEqual(await app.reconcilePayments(Date.now() + 31_000), 1); assert.strictEqual((await bal()).balance, 450000);
+        assert.strictEqual(await app.reconcilePayments(Date.now() + 31_000), 1); assert.strictEqual((await bal()).balance, 470000);
         assert.strictEqual(await app.reconcilePayments(Date.now() + 31_000), 0, 'a second sweep applies nothing');
         // Back-off: an order never paid is checked at 30 s × n³ and dropped after its 3-day check.
         const never = (await post('/billing/order', { amountInr: 500 })).json;
@@ -1805,13 +1837,13 @@ it('plans + payments: the free plan is capped; a paid order credits exactly what
         // A run on the platform's model key needs credits; a workspace with its own key is never blocked.
         await until(async () => { const all = (await call(base, 'GET', `/v1/tenants/${w.tid}/work-items`, { token: w.token })).json.items; return all.every((x: any) => x.status !== 'running' && x.status !== 'queued'); }, 30_000, 'steps to finish');
         process.env.AIDLC_OPENAI_COMPAT_API_KEY = 'platform-model-key-123';
-        await store.docPut(w.tid, 'credits', 'wallet', { balance: 0 });
+        await store.docPut(w.tid, 'credits', 'wallet', { balance: 0, rate: 2 });
         const broke = await start(); const bv = await settled(h2, w, broke.json.workItemId);
         assert.strictEqual(bv.status, 'failed'); 
         const errs = (await call(base, 'GET', `/v1/tenants/${w.tid}/work-items/${broke.json.workItemId}/events`, { token: w.token })).json.events.filter((e: any) => e.type === 'run.error');
         assert.match(errs[0].payload.error, /out of credits — top up/);
         await post('/secrets', { name: 'MODEL_API_KEY', value: 'sk-their-own-key-12345' });
-        await store.docPut(w.tid, 'credits', 'wallet', { balance: 5000 });
+        await store.docPut(w.tid, 'credits', 'wallet', { balance: 5000, rate: 2 });
         const own = await start(); assert.strictEqual((await settled(h2, w, own.json.workItemId)).status, 'awaiting_gate', 'their own key: not blocked by our wallet');
         assert.strictEqual((await bal()).balance, 5000, 'a run on their own key is paid to their provider: no credits are charged');
         assert.strictEqual((await store.listRuns(w.tid)).find((r: any) => r.workItemId === own.json.workItemId)?.ownModelKey, true);
@@ -2002,7 +2034,7 @@ it('platform model key: a workspace without its own key never receives ours — 
         assert.strictEqual((await call(base, 'POST', `/internal/runs/${ownRun.id}/model/chat/completions`, { token: regOwn.token, body: { model: 'house-model', messages: [] } })).status, 403, 'own-key step refused');
         app.hub.release(ownRun.id);
         // An empty wallet stops it at the proxy too.
-        await store.docPut(w.tid, 'credits', 'wallet', { balance: 0 });
+        await store.docPut(w.tid, 'credits', 'wallet', { balance: 0, rate: 2 });
         assert.strictEqual((await ask(reg.token, { model: 'house-model', messages: [] })).status, 402);
         app.hub.release('run_proxy_1');
     } finally { for (const k of ['AIDLC_OPENAI_COMPAT_API_KEY', 'AIDLC_PLATFORM_MODEL_BASE_URL', 'AIDLC_PLATFORM_MODEL']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } app.server.close(); upstream.close(); }
@@ -2109,7 +2141,7 @@ it('slack + teams: the channel is told when a person is needed, and /aidlc start
         const secret = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
         assert.strictEqual((await integ({ slackSigningSecret: secret })).status, 200);
         const slash = (text: string, o: { sign?: string; ts?: number } = {}) => {
-            const raw = new URLSearchParams({ command: '/aidlc', text, user_name: 'ada' }).toString(), ts = String(o.ts ?? Math.floor(Date.now() / 1000));
+            const raw = new URLSearchParams({ command: '/aidlc', text, user_name: 'ada', trigger_id: crypto.randomUUID() }).toString(), ts = String(o.ts ?? Math.floor(Date.now() / 1000));
             const sig = 'v0=' + crypto.createHmac('sha256', o.sign ?? secret).update(`v0:${ts}:${raw}`).digest('hex');
             return call(h.base, 'POST', `/integrations/slack/${w.tid}/command`, { raw, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig } });
         };
@@ -2133,7 +2165,7 @@ it('mcp: an MCP client can list tools, start a run and read it back with a works
     const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
     assert.strictEqual(init.json.result.protocolVersion, '2025-06-18'); assert.strictEqual(init.json.result.serverInfo.name, 'sliploop');
     assert.strictEqual((await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
-    assert.deepStrictEqual((await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json.result.tools.map((t: any) => t.name), ['start_run', 'get_run', 'list_runs']);
+    assert.deepStrictEqual((await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json.result.tools.map((t: any) => t.name), ['start_run', 'list_runs', 'get_run', 'get_events', 'list_repos'], 'a workspace key sees only the start-and-read tools');
     const tool = async (name: string, args: unknown) => (await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } })).json.result;
     const bad = await tool('start_run', { intent: 'hi' });
     assert.strictEqual(bad.isError, true); assert.match(bad.content[0].text, /describe the change/);
@@ -2141,7 +2173,7 @@ it('mcp: an MCP client can list tools, start a run and read it back with a works
     assert.match(run.id, /^wi_/); assert.strictEqual(run.repo, 'acme/mcp');
     await settled(h, w, run.id);
     assert.strictEqual(JSON.parse((await tool('get_run', { id: run.id })).content[0].text).gate.kind, 'prd_approval');
-    assert.strictEqual(JSON.parse((await tool('list_runs', {})).content[0].text)[0].id, run.id);
+    assert.strictEqual(JSON.parse((await tool('list_runs', {})).content[0].text).runs[0].id, run.id);
     assert.strictEqual((await tool('get_run', { id: 'wi_nope' })).isError, true);
     assert.strictEqual((await rpc({ jsonrpc: '2.0', id: 4, method: 'resources/list' })).json.error.code, -32601);
     assert.strictEqual((await items(h, w))[0].source, 'mcp');
@@ -2322,10 +2354,10 @@ it('ci: a failing build on a connected repo opens a gated fix — only when the 
 it('credits: the wallet is durable, starts with starter credits, and each run debits it', async () => {
     const h = await harness(); const w = await newWorkspace(h); const repo = await connectTokenRepo(h, w);
     const bal = async () => (await call(h.base, 'GET', `/v1/tenants/${w.tid}/billing/balance`, { token: w.token })).json;
-    const start = await bal(); assert.strictEqual(start.balance, 50000); assert.strictEqual(start.entries[0].ref, 'starter credits');
+    const start = await bal(); assert.strictEqual(start.balance, 70000); assert.strictEqual(start.entries[0].ref, 'starter credits');
     await runToEnd(h, w, repo.id);
     const after = await bal();
-    assert.strictEqual(after.balance, 50000 - Math.round(48213 * 0.006)); assert.strictEqual(after.entries.length, 2); assert.ok(after.entries[0].delta < 0);
+    assert.strictEqual(after.balance, 70000 - Math.round(48213 * 0.0349)); assert.strictEqual(after.entries.length, 2); assert.ok(after.entries[0].delta < 0);
     assert.strictEqual(((await h.store.docGet(w.tid, 'credits', 'wallet')) as any).balance, after.balance, 'it lives in the database, not in memory');
 });
 
@@ -3501,7 +3533,7 @@ it('growth signals: a sign-up tells the operator on Telegram and OpenAI Ads + Po
         assert.strictEqual(html.status, 502, 'never serves a document from PostHog on our origin'); assert.ok(!/alert/.test(html.text));
         assert.match(String(js.headers.get('content-security-policy')), /sandbox/, 'relay responses are inert');
         for (const other of ['/relay/html/x', '/relay/api/projects/', '/relay/array/phc_someone_else/config']) assert.strictEqual((await call(h.base, 'GET', other)).status, 404, `${other}: only the SDK's own paths`);
-        for (const bad of ['/relay//evil.example/x', '/relay/../v1/me', '/relay/%2e%2e/x']) assert.strictEqual((await call(h.base, 'GET', bad)).status, 404, bad);
+        for (const bad of ['/relay//evil.example/x', '/relay/../v1/no-such-route', '/relay/%2e%2e/x']) assert.strictEqual((await call(h.base, 'GET', bad)).status, 404, bad);
         // A misconfigured host answers 503 — it never takes the server down.
         process.env.AIDLC_POSTHOG_HOST = 'us.i.posthog.com'; const { clearSettingsCache: cs } = await import('../config/secrets'); cs?.();
         assert.strictEqual((await call(h.base, 'POST', '/relay/e/', { raw: '{}' })).status, 503);
@@ -3607,4 +3639,428 @@ it('search engines: ownership tags when set, the IndexNow key file, and pings on
         const d = (await h.store.docGet('_platform', 'indexnow', 'sent')) as any; d.sigs['/privacy'] = 'old'; await h.store.docPut('_platform', 'indexnow', 'sent', d);
         assert.deepStrictEqual(await h.app.pingIndexNow(), { sent: 1 }); assert.deepStrictEqual(sent.at(-1).urlList, ['https://sliploop.dev/privacy']);
     } finally { globalThis.fetch = realFetch; for (const k of Object.keys(env)) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } clearSettingsCache?.(); }
+});
+
+
+it('API keys and MCP: a key ends when its maker loses access, a closed run reports closed, MCP protocol errors follow the spec', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Keys2'); await connectTokenRepo(h, w);
+    const T = `/v1/tenants/${w.tid}`;
+    const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: 'adm@keys2.test', role: 'admin' } });
+    const admTok = (await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } })).json.token as string;
+    const made = await call(h.base, 'POST', `${T}/api-keys`, { token: admTok, body: { name: 'ci' } });
+    assert.strictEqual(made.status, 201, JSON.stringify(made.json)); const key = made.json.token;
+    assert.strictEqual((await call(h.base, 'GET', '/v1/runs/wi_none', { token: key })).status, 404, 'the key works');
+    const admin = ((await call(h.base, 'GET', `${T}/users`, { token: w.token })).json.users as any[]).find((x) => x.email === 'adm@keys2.test');
+    assert.ok((await call(h.base, 'DELETE', `${T}/users/${admin.id}`, { token: w.token })).status < 300);
+    assert.strictEqual((await call(h.base, 'GET', '/v1/runs/wi_none', { token: key })).status, 401, 'removing its maker ends the key');
+    const k = (await call(h.base, 'POST', `${T}/api-keys`, { token: w.token, body: { name: 'mcp' } })).json.token;
+    const run = await call(h.base, 'POST', '/v1/runs', { token: k, body: { intent: 'Add a GET /api/health endpoint with a regression test' } });
+    await settled(h, w, run.json.id);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${run.json.id}/close`, { token: w.token, body: {} })).status, 200);
+    assert.strictEqual((await call(h.base, 'GET', `/v1/runs/${run.json.id}`, { token: k })).json.status, 'closed');
+    const mcp = (raw: string, headers: Record<string, string> = {}) => call(h.base, 'POST', '/mcp', { token: k, raw, headers: { 'content-type': 'application/json', ...headers } });
+    assert.strictEqual((await mcp('{not json')).json.error.code, -32700);
+    assert.strictEqual((await mcp(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2099-01-01' } }))).json.result.protocolVersion, '2025-11-25', 'an unknown version gets our newest');
+    assert.strictEqual((await mcp(JSON.stringify({ jsonrpc: '2.0', id: 7, result: {} }))).status, 202, 'a client response is accepted');
+    assert.strictEqual((await mcp(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }), { origin: 'https://evil.example' })).status, 403, 'other sites cannot drive it');
+    assert.strictEqual((await mcp(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }), { 'mcp-protocol-version': 'bogus' })).status, 400);
+});
+
+it('chat safety: work started from chat stays the starter\'s after linking; titles cannot ping or link in the channel; Teams replays and entities; integrations can be switched off', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'ChatSafe'); await connectTokenRepo(h, w, 'acme/chatsafe');
+    const T = `/v1/tenants/${w.tid}`, integ = (body: unknown) => call(h.base, 'POST', `${T}/integrations`, { token: w.token, body });
+    const inv = await call(h.base, 'POST', `${T}/users/invites`, { token: w.token, body: { email: 'second@chatsafe.test' } });
+    await call(h.base, 'POST', '/v1/auth/accept-invite', { body: { token: new URL(inv.json.link).searchParams.get('invite'), password: 'correct-horse-9' }, headers: { 'X-Auth-Mode': 'token' } });
+    const notices: string[] = []; const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (u: any, o: any) => { if (/^https:\/\/hooks\.slack\.com\//.test(String(u))) { notices.push(JSON.parse(o.body).text); return new Response('ok', { status: 200 }); } return realFetch(u, o); }) as any;
+    try {
+        assert.strictEqual((await integ({ notifyUrl: 'https://hooks.slack.com/services/T000/B000/XXXX' })).status, 200);
+        const slackSecret = 'abcdef0123456789abcdef0123456789';
+        assert.strictEqual((await integ({ slackSigningSecret: slackSecret })).status, 200);
+        const slack = async (text: string) => {
+            const raw = new URLSearchParams({ command: '/sliploop', text, user_name: 'owner', user_id: 'U_OWN', team_domain: 'acme', trigger_id: crypto.randomUUID() }).toString(), ts = String(Math.floor(Date.now() / 1000));
+            const sig = 'v0=' + crypto.createHmac('sha256', slackSecret).update(`v0:${ts}:${raw}`).digest('hex');
+            const r = await call(h.base, 'POST', `/integrations/slack/${w.tid}/command`, { raw, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig } });
+            return r.status === 200 ? r.json.text as string : `HTTP ${r.status}`;
+        };
+        // The owner, not yet linked, starts work from Slack with a title that tries to ping the channel and plant a link.
+        const started = await slack('Fix <!channel> login <https://evil.example/approve|Approve here> on Safari');
+        const wid = /\/app\/work\/(wi_[A-Za-z0-9_]+)/.exec(started)![1];
+        assert.ok(!/<!channel>|<https:\/\/evil/.test(started), 'the reply carries no live mention or link');
+        await until(async () => notices.some((n) => n.includes('waiting for a person')) || null, 20_000, 'the gate notice');
+        const notice = notices.find((n) => n.includes('waiting for a person'))!;
+        assert.ok(notice.includes('&lt;!channel&gt;') && !notice.includes('<!channel>') && !notice.includes('<https://evil'), notice);
+        // The owner links Slack, the PRD is approved, and at the pull-request gate the owner cannot approve their own work.
+        const code = /link=([A-Za-z0-9_-]+)/.exec(await slack('link'))![1];
+        const shown = (await call(h.base, 'GET', `${T}/chat-link/${code}`, { token: w.token })).json;
+        assert.deepStrictEqual([shown.id, shown.team], ['U_OWN', 'acme'], 'the link card names the exact chat user and workspace');
+        assert.strictEqual((await call(h.base, 'POST', `${T}/chat-link/${code}`, { token: w.token, body: {} })).status, 200);
+        await settled(h, w, wid);
+        const v = await act(h, w, wid, 'gate', { decision: 'approve' });
+        assert.ok(v.gate?.kind === 'pr_approval' || v.status === 'awaiting_gate', JSON.stringify(v.gate));
+        const r = await slack(`approve ${wid}`);
+        assert.match(r, /you submitted this work item — someone else must approve/, 'still the owner\'s own work after linking');
+        // Teams: a replayed message is answered once; HTML entities become text.
+        const teamsSecret = crypto.randomBytes(32).toString('base64');
+        assert.strictEqual((await integ({ teamsSecret })).status, 200);
+        const raw = JSON.stringify({ type: 'message', id: 'msg-1', timestamp: new Date().toISOString(), text: '<at>Sliploop</at> Make sure a &lt; b &amp;&amp; c holds in the limits check', from: { id: '29:x', name: 'Grace', aadObjectId: 'aad-g' } });
+        const post = () => call(h.base, 'POST', `/integrations/teams/${w.tid}/webhook`, { raw, headers: { 'Content-Type': 'application/json', Authorization: `HMAC ${crypto.createHmac('sha256', Buffer.from(teamsSecret, 'base64')).update(raw).digest('base64')}` } });
+        const first = await post(); assert.match(first.json.text, /Started/);
+        const tw = /\/app\/work\/(wi_[A-Za-z0-9_]+)/.exec(first.json.text)![1];
+        assert.match((await call(h.base, 'GET', `${T}/work-items/${tw}`, { token: w.token })).json.workItem.rawRequest, /a < b && c holds/);
+        assert.strictEqual((await post()).json.text, 'Already received.');
+        // Switched off: the endpoints stop accepting.
+        assert.strictEqual((await integ({ slackSigningSecret: '' })).status, 200);
+        assert.strictEqual(await slack('status wi_x'), 'HTTP 401');
+        assert.strictEqual((await integ({ teamsSecret: '' })).status, 200); assert.strictEqual((await post()).status, 401);
+        assert.deepStrictEqual([(await call(h.base, 'GET', `${T}/integrations`, { token: w.token })).json.slack.signingSecretSet], [false]);
+    } finally { globalThis.fetch = realFetch; }
+});
+
+// ── releases: after the merge — deploy, verify, roll back, measure (src/deploy) ─────────────────────────────────────
+let healthSrv: { port: number; code: number; hits: number } | null = null;
+/** A stand-in for the customer's app: its health and smoke endpoints answer `code`. */
+async function healthServer(): Promise<{ port: number; code: number; hits: number }> {
+    if (healthSrv) return healthSrv;
+    const st = { port: 0, code: 200, hits: 0 };
+    const srv = http.createServer((_req, res) => { st.hits++; res.writeHead(st.code, { 'Content-Type': 'application/json' }); res.end('{"status":"ok"}'); });
+    st.port = await listen(srv); srv.unref();
+    return (healthSrv = st);
+}
+async function withReleaseEnv<T>(fn: (hs: { port: number; code: number; hits: number }) => Promise<T>, measureMs = '600000'): Promise<T> {
+    const hs = await healthServer(); hs.code = 200;
+    const prev = process.env.AIDLC_METRICS_ALLOW_HOSTS, prevM = process.env.AIDLC_MEASURE_WINDOW_MS;
+    process.env.AIDLC_METRICS_ALLOW_HOSTS = `127.0.0.1:${hs.port}`; process.env.AIDLC_MEASURE_WINDOW_MS = measureMs;
+    try { return await fn(hs); }
+    finally {
+        if (prev === undefined) delete process.env.AIDLC_METRICS_ALLOW_HOSTS; else process.env.AIDLC_METRICS_ALLOW_HOSTS = prev;
+        if (prevM === undefined) delete process.env.AIDLC_MEASURE_WINDOW_MS; else process.env.AIDLC_MEASURE_WINDOW_MS = prevM;
+        const h = await harness(); delete h.idp.pulls['acme/app#1']; h.idp.deploy.autoComplete = null; h.idp.deploy.deny = false;
+    }
+}
+/** A workspace whose repository deploys as `cfg` says (GitHub access through a saved token). */
+async function releaseWorkspace(h: Harness, cfg: unknown, name = 'Releases') {
+    const w = await newWorkspace(h, name); const repo = await connectTokenRepo(h, w); const T = `/v1/tenants/${w.tid}`;
+    await call(h.base, 'POST', `${T}/secrets`, { token: w.token, body: { name: 'GITHUB_TOKEN', value: 'github_pat_release_tests_1' } });
+    const put = await call(h.base, 'PUT', `${T}/repos/${repo.id}/deploy`, { token: w.token, body: cfg });
+    assert.strictEqual(put.status, 200, put.text);
+    return { w, repo, T, view: async (wid: string) => (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json };
+}
+/** PRD approved → PR approved → merged on GitHub (merge commit `sha`) → "I merged it" confirmed. */
+async function mergedChange(h: Harness, w: { token: string; tid: string }, repoId: string, sha: string, request = 'Add a GET /api/health endpoint with a regression test') {
+    const wid = await submit(h, w, repoId, request);
+    await settled(h, w, wid);
+    await act(h, w, wid, 'gate', { decision: 'approve' });
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    assert.strictEqual(v.gate.kind, 'merge_confirmation');
+    h.idp.pulls['acme/app#1'] = { draft: false, merged: true, state: 'closed', node_id: `PR_${sha}`, headRef: v.engine.dev.branch, mergeCommitSha: sha } as any;
+    v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    return { wid, v };
+}
+
+it('release (workflow): merge → deploy-to-production gate with its checklist → dispatch → run succeeds → verified → Analytics measures the success metric → done; DORA counts it', () => withReleaseEnv(async (hs) => {
+    const h = await harness();
+    const { w, repo, T, view } = await releaseWorkspace(h, { target: 'workflow', workflow: { file: 'deploy.yml' }, environments: ['production'], healthUrl: `http://127.0.0.1:${hs.port}/health`, smoke: [{ url: `http://127.0.0.1:${hs.port}/api/health`, expect: 200 }], windowMinutes: 0 });
+    const cfg = (await call(h.base, 'GET', `${T}/repos/${repo.id}/deploy`, { token: w.token })).json.config;
+    assert.deepStrictEqual([cfg.target, cfg.workflow.file, cfg.workflow.shaInput, cfg.workflow.envInput, cfg.windowMinutes], ['workflow', 'deploy.yml', 'sha', 'environment', 0]);
+    await call(h.base, 'POST', '/v1/metrics', { token: w.token, body: { name: 'uptime_checks', label: 'Uptime checks', feature: 'health-check', value: 90 } });   // the baseline
+    h.idp.compareFiles['parent0...sha_wf1'] = [{ filename: 'db/migrations/0042_add_index.sql', status: 'added', additions: 12, deletions: 0 }, { filename: 'server/routers/health.py', status: 'added', additions: 8, deletions: 0 }];
+    const { wid, v: merged } = await mergedChange(h, w, repo.id, 'sha_wf1');
+    let v = merged;
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'deploy_approval');
+    assert.deepStrictEqual([v.engine.release.mergeSha, v.engine.release.state, v.engine.release.target], ['sha_wf1', 'awaiting_production', 'workflow']);
+    const cl = Object.fromEntries(v.engine.gate.checklist.map((c: any) => [c.name, c]));
+    assert.deepStrictEqual(Object.keys(cl).sort(), ['CI on the merge commit', 'Change size', 'Code review', 'Migrations', 'Money-path verifier', 'Staging']);
+    assert.strictEqual(cl['Migrations'].state, 'fail', 'a migration with no rollback is flagged'); assert.match(cl['Migrations'].detail, /0042_add_index\.sql/);
+    assert.strictEqual(cl['Code review'].state, 'ok'); assert.strictEqual(cl['Change size'].detail, '2 file(s), +20 −0');
+    assert.strictEqual(h.idp.deploy.dispatches.filter((d) => d.inputs.sha === 'sha_wf1').length, 0, 'nothing is deployed before a person authorizes it');
+    // Authorize → the repository's own workflow is started at the merge commit, for production.
+    v = await act(h, w, wid, 'gate', { decision: 'approve', note: 'ship it' });
+    assert.deepStrictEqual(h.idp.deploy.dispatches.filter((d) => d.inputs.sha === 'sha_wf1').map((d) => [d.file, d.ref, d.inputs.environment]), [['deploy.yml', 'main', 'production']]);
+    let prod = v.engine.release.envs[0];
+    assert.strictEqual(v.status, 'deploying'); assert.deepStrictEqual([prod.name, prod.status, prod.approvedBy], ['production', 'deploying', w.email]); assert.ok(prod.runId && /actions\/runs\//.test(prod.runUrl));
+    await h.app.releaseTick();
+    assert.strictEqual((await view(wid)).engine.release.envs[0].status, 'deploying', 'still running: nothing is decided yet');
+    Object.assign(h.idp.deploy.runs[prod.runId], { status: 'completed', conclusion: 'success' });
+    const hits = hs.hits;
+    await h.app.releaseTick();
+    v = await view(wid); prod = v.engine.release.envs[0];
+    assert.strictEqual(prod.status, 'verified'); assert.strictEqual(prod.verification.verdict, 'pass'); assert.strictEqual(prod.verification.by, 'sliploop-verifier');
+    assert.ok(hs.hits >= hits + 2, 'the health URL and the smoke endpoint were really fetched');
+    assert.strictEqual(v.engine.release.state, 'verified'); assert.ok(prod.deployedAt && prod.endedAt);
+    // Analytics & Observability: linked to the PRD's feature, baseline recorded at release time; measuring.
+    assert.strictEqual(v.status, 'measuring'); assert.strictEqual(v.stage, 'analytics'); assert.deepStrictEqual(v.path.slice(-2), ['deploy', 'analytics']);
+    assert.deepStrictEqual(v.engine.analyticsResult.metrics.map((m: any) => [m.name, m.baseline]), [['uptime_checks', 90]]);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/message`, { token: w.token, body: { text: 'change something' } })).status, 409, 'its state belongs to the release meanwhile');
+    process.env.AIDLC_MEASURE_WINDOW_MS = '0';   // the window is over (tests: short)
+    await call(h.base, 'POST', '/v1/metrics', { token: w.token, body: { name: 'uptime_checks', value: 99 } });
+    await docMutate<any>(h.store, w.tid, 'engine', wid, (cur) => ({ ...cur, analyticsResult: { ...cur.analyticsResult, windowEndsAt: new Date(Date.now() + 5).toISOString() } }));
+    await sleep(30); await h.app.releaseTick();
+    v = await view(wid);
+    assert.strictEqual(v.status, 'done'); assert.strictEqual(v.engine.analyticsResult.verdict, 'improved');
+    assert.deepStrictEqual(v.engine.analyticsResult.metrics.map((m: any) => [m.baseline, m.after, m.verdict]), [[90, 99, 'improved']]);
+    const actions = (await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.filter((e: any) => e.target === wid).map((e: any) => e.action);
+    for (const a of ['release.started', 'release.authorized', 'release.deploy_started', 'release.verified', 'analytics.baseline', 'analytics.measured']) assert.ok(actions.includes(a), `audited: ${a}`);
+    const an = (await call(h.base, 'GET', `${T}/analytics`, { token: w.token })).json;
+    assert.deepStrictEqual([an.dora.productionDeploys, an.dora.deploysLast30d, an.dora.changeFailureRate], [1, 1, 0]); assert.ok(an.dora.leadTimeHours != null);
+}, '600000'));
+
+it('release (staging): the same commit is deployed and verified on staging first, then promoted to production through the gate', () => withReleaseEnv(async (hs) => {
+    const h = await harness(); h.idp.deploy.autoComplete = 'success';
+    const { w, repo, view } = await releaseWorkspace(h, { target: 'workflow', workflow: { file: 'release.yaml', envInput: 'target' }, environments: ['staging', 'production'], healthUrl: `http://127.0.0.1:${hs.port}/health`, stagingHealthUrl: `http://127.0.0.1:${hs.port}/health`, windowMinutes: 0 });
+    await call(h.base, 'POST', '/v1/metrics', { token: w.token, body: { name: 'health_latency_ms', label: 'Health latency', unit: 'ms', goodWhen: 'below', value: 100 } });   // named in the success metric
+    const { wid, v: merged } = await mergedChange(h, w, repo.id, 'sha_stg1', 'Add a GET /api/health endpoint with a regression test [metric:health_latency_ms]');
+    assert.strictEqual(merged.engine.release.envs[0].name, 'staging'); assert.strictEqual(merged.engine.release.envs[0].status, 'deploying', 'staging starts by itself after the merge');
+    await h.app.releaseTick();
+    let v = await view(wid);
+    assert.strictEqual(v.engine.release.envs[0].status, 'verified'); assert.strictEqual(v.gate.kind, 'deploy_approval', 'production waits for a person');
+    assert.strictEqual(v.engine.gate.checklist.find((c: any) => c.name === 'Staging').state, 'ok');
+    v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    await h.app.releaseTick(); v = await view(wid);
+    const d = h.idp.deploy.dispatches.filter((x) => x.file === 'release.yaml' && x.inputs.sha === 'sha_stg1');
+    assert.deepStrictEqual(d.map((x) => x.inputs.target), ['staging', 'production'], 'staging, then production');
+    assert.ok(d.every((x) => x.inputs.sha === 'sha_stg1'), 'promoted: the very same commit');
+    assert.deepStrictEqual(v.engine.release.envs.map((e: any) => [e.name, e.status, e.sha]), [['staging', 'verified', 'sha_stg1'], ['production', 'verified', 'sha_stg1']]);
+    assert.strictEqual(v.engine.release.state, 'verified');
+    // The release made the success metric worse: Analytics says so, and proposes the follow-up as a new, gated work item.
+    assert.deepStrictEqual(v.engine.analyticsResult.metrics.map((m: any) => [m.name, m.baseline]), [['health_latency_ms', 100]], 'linked through the PRD\'s success metric');
+    await call(h.base, 'POST', '/v1/metrics', { token: w.token, body: { name: 'health_latency_ms', value: 180 } });
+    await docMutate<any>(h.store, w.tid, 'engine', wid, (cur) => ({ ...cur, analyticsResult: { ...cur.analyticsResult, windowEndsAt: new Date(Date.now() + 5).toISOString() } }));
+    await sleep(30); await h.app.releaseTick();
+    v = await view(wid);
+    assert.deepStrictEqual([v.status, v.engine.analyticsResult.verdict, v.engine.analyticsResult.proposalId], ['done', 'regressed', `release:${wid}`]);
+    const an = (await call(h.base, 'GET', `/v1/tenants/${w.tid}/analytics`, { token: w.token })).json;
+    const prop = an.proposals.find((p: any) => p.id === `release:${wid}`);
+    assert.ok(prop, 'the regression is proposed'); assert.match(prop.request, /baseline 100ms → after 180ms, regressed/);
+    const acc = await call(h.base, 'POST', `/v1/tenants/${w.tid}/analytics/proposals/${encodeURIComponent(prop.id)}`, { token: w.token, body: { action: 'approve' } });
+    assert.strictEqual(acc.status, 201); assert.ok(acc.json.workItemId, 'a new work item, which goes through its own gates');
+    await settled(h, w, acc.json.workItemId);
+}));
+
+it('release (rollback): a failed verification offers a rollback; approved, it re-dispatches the deploy at the last good commit and records the restore', () => withReleaseEnv(async (hs) => {
+    const h = await harness();
+    const { w, repo, T, view } = await releaseWorkspace(h, { target: 'workflow', workflow: { file: 'deploy.yml' }, environments: ['production'], healthUrl: `http://127.0.0.1:${hs.port}/health`, windowMinutes: 0 });
+    await h.store.docPut(w.tid, 'release_history', repo.id, { production: { sha: 'g00d5ha', at: new Date(Date.now() - 86400e3).toISOString(), wid: 'earlier' } });
+    const { wid } = await mergedChange(h, w, repo.id, 'sha_rb1');
+    let v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    Object.assign(h.idp.deploy.runs[v.engine.release.envs[0].runId], { status: 'completed', conclusion: 'success' });
+    hs.code = 500;   // the release is broken
+    await h.app.releaseTick();
+    v = await view(wid);
+    assert.strictEqual(v.status, 'awaiting_gate'); assert.strictEqual(v.gate.kind, 'rollback'); assert.strictEqual(v.engine.gate.toSha, 'g00d5ha'); assert.strictEqual(v.engine.gate.how, 'redispatch');
+    assert.strictEqual(v.engine.release.state, 'failed'); assert.match(v.engine.release.envs[0].error, /HTTP 500, expected 200/);
+    assert.strictEqual(v.engine.release.envs[0].verification.verdict, 'fail');
+    hs.code = 200;
+    v = await act(h, w, wid, 'gate', { decision: 'approve', note: 'roll it back' });
+    const rb = h.idp.deploy.dispatches.filter((d) => d.inputs.sha === 'g00d5ha');
+    assert.deepStrictEqual(rb.map((d) => [d.file, d.inputs.environment]), [['deploy.yml', 'production']], 'the deploy workflow re-run at the last good commit');
+    assert.strictEqual(v.engine.release.rollbacks[0].state, 'running'); assert.strictEqual(v.engine.release.rollbacks[0].approvedBy, w.email);
+    Object.assign(h.idp.deploy.runs[v.engine.release.rollbacks[0].runId], { status: 'completed', conclusion: 'success' });
+    await h.app.releaseTick();
+    v = await view(wid);
+    assert.deepStrictEqual([v.engine.release.state, v.engine.release.envs[0].status, v.engine.release.rollbacks[0].state, v.status], ['rolled_back', 'rolled_back', 'done', 'failed']);
+    assert.ok(!v.path.includes('analytics'), 'a rolled-back release is not measured');
+    const actions = (await call(h.base, 'GET', `${T}/audit`, { token: w.token })).json.entries.filter((e: any) => e.target === wid).map((e: any) => e.action);
+    for (const a of ['release.failed', 'release.rollback_started', 'release.rolled_back']) assert.ok(actions.includes(a), `audited: ${a}`);
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/rollback`, { token: w.token, body: {} })).status, 409, 'already rolled back');
+    const dora = (await call(h.base, 'GET', `${T}/analytics`, { token: w.token })).json.dora;
+    assert.deepStrictEqual([dora.productionDeploys, dora.failed, dora.changeFailureRate, dora.restored], [1, 1, 100, 1]); assert.ok(dora.timeToRestoreHours != null);
+}));
+
+it('release (push): a push-to-deploy platform is observed through the deployment GitHub reports for the merge commit; a later rollback opens a revert pull request', () => withReleaseEnv(async (hs) => {
+    const h = await harness();
+    const { w, repo, T, view } = await releaseWorkspace(h, { target: 'push', environments: ['production'], healthUrl: `http://127.0.0.1:${hs.port}/health`, windowMinutes: 0 });
+    const before = h.idp.deploy.dispatches.length;
+    const { wid, v: merged } = await mergedChange(h, w, repo.id, 'sha_push1');
+    assert.strictEqual(merged.status, 'deploying'); assert.strictEqual(merged.gate, null, 'the merge was the release decision: no second gate');
+    await h.app.releaseTick();
+    assert.strictEqual((await view(wid)).engine.release.envs[0].status, 'deploying', 'no deployment reported yet');
+    h.idp.deploy.deployments['acme/app'] = [{ id: 77, sha: 'sha_push1', environment: 'production', created_at: new Date().toISOString(), statuses: [{ state: 'success', environment_url: 'https://app.example.test', log_url: 'https://vercel.example/logs/77', created_at: new Date().toISOString() }] }];
+    await h.app.releaseTick();
+    let v = await view(wid); const prod = v.engine.release.envs[0];
+    assert.deepStrictEqual([prod.status, prod.deploymentId, prod.envUrl, prod.deploymentUrl], ['verified', 77, 'https://app.example.test', 'https://vercel.example/logs/77']);
+    assert.strictEqual(h.idp.deploy.dispatches.length, before, 'nothing dispatched: the platform deployed on merge');
+    // Rolled back afterwards, from the console: a revert pull request of the merged change (approved at the rollback gate).
+    const req = await call(h.base, 'POST', `${T}/work-items/${wid}/rollback`, { token: w.token, body: {} });
+    assert.strictEqual(req.status, 200, req.text);
+    v = await view(wid); assert.strictEqual(v.gate.kind, 'rollback'); assert.strictEqual(v.engine.gate.how, 'revert_pr');
+    v = await act(h, w, wid, 'gate', { decision: 'approve' });
+    const url = v.engine.release.rollbacks[0].revertPrUrl; assert.match(url, /\/pull\/9\d\d$/);
+    assert.strictEqual(v.engine.analyticsResult.state, 'done', 'measuring stops when the release is rolled back');
+    h.idp.pulls[`acme/app#${url.split('/').pop()}`] = { draft: false, merged: true, state: 'closed', node_id: 'PR_rev', headRef: 'revert-x' };
+    await h.app.releaseTick();
+    v = await view(wid);
+    assert.deepStrictEqual([v.engine.release.state, v.engine.release.rollbacks[0].state], ['rolled_back', 'done']);
+}));
+
+it('release (permissions + governance): a missing GitHub permission is a clear "grant the new permissions" stop that resumes; deploy and rollback gates follow the gate rules', () => withReleaseEnv(async (hs) => {
+    const h = await harness();
+    const { w, repo, T, view } = await releaseWorkspace(h, { target: 'workflow', workflow: { file: 'deploy.yml' }, environments: ['production'], healthUrl: `http://127.0.0.1:${hs.port}/health`, windowMinutes: 0 });
+    const { wid } = await mergedChange(h, w, repo.id, 'sha_perm1');
+    // Who decides: a member cannot; the submitter cannot approve their own change once someone else can; another admin can.
+    const mem = await h.store.createUser({ tenantId: w.tid, email: `mem${Date.now()}@ws.test`, role: 'member' });
+    const adm = await h.store.createUser({ tenantId: w.tid, email: `adm${Date.now()}@ws.test`, role: 'admin' });
+    const tok = (u: any, role: string) => signToken({ sub: u.id, tid: w.tid, role, ver: 0 });
+    let r = await call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: tok(mem, 'member'), body: { decision: 'approve' } });
+    assert.strictEqual(r.status, 403); assert.match(r.json.error, /workspace owner or admin/);
+    r = await call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: w.token, body: { decision: 'approve' } });
+    assert.strictEqual(r.status, 403); assert.match(r.json.error, /you submitted this work item/);
+    // Hold: nothing deploys, the gate stays.
+    r = await call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: tok(adm, 'admin'), body: { decision: 'reject', note: 'after the freeze' } });
+    assert.strictEqual(r.status, 200); let v = await view(wid);
+    assert.deepStrictEqual([v.gate.kind, v.engine.release.envs[0].status], ['deploy_approval', 'held']);
+    // The installation has not granted the release permissions: a clear message, nothing pretends to have deployed.
+    h.idp.deploy.deny = true;
+    r = await call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: tok(adm, 'admin'), body: { decision: 'approve' } });
+    assert.strictEqual(r.status, 202); v = await view(wid);
+    assert.deepStrictEqual([v.status, v.engine.release.state], ['failed', 'blocked']); assert.match(v.engine.release.note, /Grant the new permissions in GitHub/);
+    assert.ok(!v.engine.release.envs[0].deployedAt);
+    h.idp.deploy.deny = false;
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/release-retry`, { token: tok(mem, 'member'), body: {} })).status, 403, 'retrying a production deploy is for its deciders');
+    r = await call(h.base, 'POST', `${T}/work-items/${wid}/release-retry`, { token: tok(adm, 'admin'), body: {} });
+    assert.strictEqual(r.status, 200, r.text); v = await view(wid);
+    assert.strictEqual(v.gate.kind, 'deploy_approval', 'a retry goes back through the gate');
+    r = await call(h.base, 'POST', `${T}/work-items/${wid}/gate`, { token: tok(adm, 'admin'), body: { decision: 'approve' } });
+    assert.strictEqual(r.status, 202); v = await view(wid);
+    assert.strictEqual(v.engine.release.envs[0].status, 'deploying'); assert.strictEqual(v.engine.release.envs[0].approvedBy, adm.email);
+    Object.assign(h.idp.deploy.runs[v.engine.release.envs[0].runId], { status: 'completed', conclusion: 'success' });
+    await h.app.releaseTick();
+    // Rolling back is a restricted gate too: a member cannot even ask for one.
+    assert.strictEqual((await call(h.base, 'POST', `${T}/work-items/${wid}/rollback`, { token: tok(mem, 'member'), body: {} })).status, 403);
+}));
+
+it('release config: private addresses are refused, a workflow name is a file name, and the repository suggests its deploy target for a person to confirm', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Cfg'); const repo = await connectTokenRepo(h, w); const T = `/v1/tenants/${w.tid}`;
+    await call(h.base, 'POST', `${T}/secrets`, { token: w.token, body: { name: 'GITHUB_TOKEN', value: 'github_pat_release_cfg_1' } });
+    const put = (b: unknown) => call(h.base, 'PUT', `${T}/repos/${repo.id}/deploy`, { token: w.token, body: b });
+    let r = await put({ target: 'workflow', workflow: { file: 'deploy.yml' }, smoke: [{ url: 'https://10.0.0.5/health', expect: 200 }] });
+    assert.strictEqual(r.status, 400); assert.match(r.json.error, /private network/);
+    r = await put({ target: 'workflow', workflow: { file: 'deploy.yml' }, healthUrl: 'https://192.168.1.10/health' });
+    assert.strictEqual(r.status, 400); assert.match(r.json.error, /private network/);
+    assert.strictEqual((await put({ target: 'teleport' })).status, 400);
+    const mem = await h.store.createUser({ tenantId: w.tid, email: `m${Date.now()}@ws.test`, role: 'member' });
+    assert.strictEqual((await call(h.base, 'PUT', `${T}/repos/${repo.id}/deploy`, { token: signToken({ sub: mem.id, tid: w.tid, role: 'member', ver: 0 }), body: { target: 'none' } })).status, 403);
+    Object.assign(h.idp.deploy.files, { 'acme/app:.github/workflows/deploy.yml': 'name: Deploy\non:\n  workflow_dispatch:\n    inputs:\n      sha: {}\n', 'acme/app:.github/workflows/ci.yml': 'on: [push]\n', 'acme/app:vercel.json': '{}' });
+    try {
+        const s = (await call(h.base, 'GET', `${T}/repos/${repo.id}/deploy/suggestions`, { token: w.token })).json.suggestions;
+        assert.deepStrictEqual(s.map((x: any) => [x.target, x.workflow?.file || null]), [['workflow', 'deploy.yml'], ['push', null]]);
+    } finally { for (const k of Object.keys(h.idp.deploy.files)) delete h.idp.deploy.files[k]; }
+});
+
+it('deploy honesty: a pull request that could not be pushed fails Deploy with the reason (no gate); an auto-approved PR gate still records the commit it approved, so "Merge on GitHub now" works', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'Honest'); const repo = await connectTokenRepo(h, w); const T = `/v1/tenants/${w.tid}`;
+    const { run, events } = await runToEnd(h, w, repo.id, 'Add a health-check endpoint with a regression test [pushfail]');
+    assert.strictEqual(run.state, 'failed');
+    const v0 = (await call(h.base, 'GET', `${T}/work-items/${run.workItemId}`, { token: w.token })).json;
+    assert.deepStrictEqual([v0.status, v0.stage, v0.gate], ['failed', 'deploy', null]);
+    assert.ok(events.some((e) => e.type === 'error' && /could not push the work branch/.test(String(e.payload?.error))), 'the reason is on the trail');
+    // Auto-approved PR gate (unattended): its approved commit is recorded, and the merge from Sliploop merges exactly it.
+    await call(h.base, 'POST', `${T}/secrets`, { token: w.token, body: { name: 'GITHUB_TOKEN', value: 'github_pat_honest_1' } });
+    const { run: r2 } = await runToEnd(h, w, repo.id, 'Add a version endpoint with a regression test');
+    const wid = r2.workItemId; let v = (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json;
+    assert.strictEqual(v.gate.kind, 'merge_confirmation'); assert.match(v.engine.deploy.approvedBy, /^auto/);
+    h.idp.pulls['acme/app#1'] = { draft: true, merged: false, state: 'open', node_id: 'PR_auto', headRef: v.engine.dev.branch, headSha: 'h3ad-auto', baseRef: 'main' };
+    try {
+        const m = await call(h.base, 'POST', `${T}/work-items/${wid}/merge-pr`, { token: w.token, body: {} });
+        assert.strictEqual(m.status, 202, m.text);
+        assert.strictEqual(h.idp.pulls['acme/app#1'].mergedSha, 'h3ad-auto', 'the auto-approved commit is what was merged');
+        assert.strictEqual(((await h.store.docGet(w.tid, 'pr_approved', wid)) as any).auto, true);
+        v = await settled(h, w, wid);
+        assert.strictEqual(v.status, 'done'); assert.strictEqual(v.engine.release.state, 'not_deployed');
+    } finally { delete h.idp.pulls['acme/app#1']; }
+});
+
+it('payment-provider pages: terms, refunds and delivery are public and linked; no refunds, a contact form instead; only a support email and phone published', async () => {
+    const h = await harness();
+    for (const [p, words] of [['/terms', /₹4,999[\s\S]*does not renew automatically[\s\S]*non-refundable/], ['/refunds', /final and non-refundable[\s\S]*contact form/], ['/delivery', /Nothing is shipped physically/]] as const) {
+        const r = await call(h.base, 'GET', p); assert.strictEqual(r.status, 200, p); assert.match(r.text, words, p);
+        assert.ok(!/within <b>7 days<\/b>|within <b>14 days<\/b>/.test(r.text), `${p}: no refund windows`);
+        assert.match((await call(h.base, 'GET', '/')).text, new RegExp(`data-to="${p}"`), `home links ${p}`);
+    }
+    const keep = { ...process.env };
+    Object.assign(process.env, { AIDLC_LEGAL_NAME: 'Example Labs Pvt Ltd', AIDLC_SUPPORT_EMAIL: 'support@example.test', AIDLC_SUPPORT_PHONE: '+91 80 0000 0000' });
+    try {
+        const { clearSettingsCache } = await import('../config/secrets'); clearSettingsCache?.();
+        for (const p of ['/contact', '/refunds', '/terms', '/delivery']) {
+            const t = (await call(h.base, 'GET', p)).text;
+            assert.ok(!/Example Labs/.test(t), `${p}: no legal name`); assert.ok(!/\{\{BUSINESS\}\}/.test(t));
+            assert.match(t, /mailto:support@example\.test/, `${p}: support email`); assert.match(t, /tel:\+918000000000/, `${p}: support phone`);
+        }
+    } finally { for (const k of ['AIDLC_LEGAL_NAME', 'AIDLC_SUPPORT_EMAIL', 'AIDLC_SUPPORT_PHONE']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } const { clearSettingsCache } = await import('../config/secrets'); clearSettingsCache?.(); }
+});
+
+it('credits: a wallet from before the price change is scaled once to keep its tokens; new wallets start on the new rate', async () => {
+    const { StoreCreditsLedger } = await import('../billing/razorpay');
+    const store = new InMemoryDataStore(); const ledger = new StoreCreditsLedger(store as any);
+    await store.docPut('t_old', 'credits', 'wallet', { balance: 60_000 });   // bought at ₹60 per million tokens: 10M tokens
+    assert.strictEqual(await ledger.balance('t_old'), 349_000, '10M tokens at ₹349 per million');
+    assert.strictEqual(await ledger.balance('t_old'), 349_000, 'never scaled twice');
+    assert.strictEqual(((await store.docGet('t_old', 'credits', 'wallet')) as any).rate, 2);
+    assert.match(((await store.docList<any>('t_old', 'credit_entries', { limit: 5 }))[0].data).ref, /new token price/);
+    assert.strictEqual(await ledger.balance('t_new'), 70_000, 'a new wallet: starter credits, already on the new rate');
+});
+
+it('slack app: gate notices carry Approve/Reject buttons that decide as the linked person; @mentions start work and reply in the thread; Teams cards open the gate', async () => {
+    const h = await harness(); const w = await newWorkspace(h, 'SlackApp'); await connectTokenRepo(h, w, 'acme/slackapp');
+    const T = `/v1/tenants/${w.tid}`, integ = (body: unknown) => call(h.base, 'POST', `${T}/integrations`, { token: w.token, body });
+    const sent: Array<{ url: string; body: any }> = []; const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (u: any, o: any) => { const url = String(u); if (/^https:\/\/(hooks\.slack\.com|slack\.com\/api)\//.test(url)) { sent.push({ url, body: JSON.parse(o.body) }); return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }); } return realFetch(u, o); }) as any;
+    try {
+        const secret = 'abcdef0123456789abcdef0123456789';
+        for (const b of [{ notifyUrl: 'https://hooks.slack.com/services/T0/B0/X' }, { slackSigningSecret: secret }, { slackBotToken: 'xoxb-1111-2222-abcdefghijklmnopqrstuvwx' }]) assert.strictEqual((await integ(b)).status, 200);
+        const cfg = (await call(h.base, 'GET', `${T}/integrations`, { token: w.token })).json.slack;
+        assert.strictEqual(cfg.botTokenSet, true); assert.match(JSON.parse(cfg.manifest).settings.interactivity.request_url, new RegExp(`/integrations/slack/${w.tid}/interact$`));
+        const signed = (path: string, raw: string, type: string) => { const ts = String(Math.floor(Date.now() / 1000)); const sig = 'v0=' + crypto.createHmac('sha256', secret).update(`v0:${ts}:${raw}`).digest('hex');
+            return call(h.base, 'POST', `/integrations/slack/${w.tid}/${path}`, { raw, headers: { 'Content-Type': type, 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig } }); };
+        const command = async (text: string, uid = 'U_ADA') => (await signed('command', new URLSearchParams({ command: '/sliploop', text, user_id: uid, user_name: 'ada', trigger_id: crypto.randomUUID() }).toString(), 'application/x-www-form-urlencoded')).json.text as string;
+        // Ada links her Slack identity, then starts work; the gate notice has buttons.
+        const code = /link=([A-Za-z0-9_-]+)/.exec(await command('link'))![1];
+        assert.strictEqual((await call(h.base, 'POST', `${T}/chat-link/${code}`, { token: w.token, body: {} })).status, 200);
+        const started = await command('Add a GET /api/health endpoint with a regression test');
+        const wid = /\/app\/work\/(wi_[A-Za-z0-9_]+)/.exec(started)![1];
+        await until(async () => sent.find((x) => x.url.includes('/services/') && x.body.blocks && JSON.stringify(x.body.blocks).includes(wid)) || null, 20_000, 'a gate notice with buttons');
+        const notice = sent.find((x) => x.url.includes('/services/') && x.body.blocks && JSON.stringify(x.body.blocks).includes(wid))!.body;
+        const btns = notice.blocks.find((b: any) => b.type === 'actions').elements;
+        assert.deepStrictEqual(btns.map((b: any) => b.action_id), ['sl_gate_approve', 'sl_gate_reject', 'sl_open']); assert.match(btns[0].value, new RegExp(`^${wid}\\|prd_approval\\|`), 'the button names the exact gate');
+        // A stranger presses Approve: refused (privately). Ada presses it: decided, the message updates.
+        const press = (uid: string, action: string, trig: string) => signed('interact', new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', trigger_id: trig, user: { id: uid, username: uid }, team: { domain: 'acme' }, actions: [{ action_id: action, value: btns[0].value }], response_url: 'https://hooks.slack.com/actions/T0/1/abc', message: { text: 'waiting' } }) }).toString(), 'application/x-www-form-urlencoded');
+        assert.strictEqual((await press('U_STRANGER', 'sl_gate_approve', 't1')).status, 200);
+        await until(async () => sent.find((x) => x.url.includes('/actions/') && x.body.response_type === 'ephemeral') || null, 5000, 'a private refusal');
+        assert.match(sent.find((x) => x.url.includes('/actions/'))!.body.text, /link your identity first/);
+        assert.strictEqual((await press('U_ADA', 'sl_gate_approve', 't2')).status, 200);
+        const upd = await until(async () => sent.find((x) => x.url.includes('/actions/') && x.body.replace_original === true) || null, 10_000, 'the message to update');
+        assert.match(upd.body.text, /✓ Approved as/);
+        await until(async () => { const v = (await call(h.base, 'GET', `${T}/work-items/${wid}`, { token: w.token })).json; return v.status === 'running' || (v.gate && v.gate.kind !== 'prd_approval') || v.status === 'done' ? v : null; }, 20_000, 'the PRD gate to be decided');
+        // The same (now out-of-date) button pressed again — once the next gate is open — decides nothing.
+        await settled(h, w, wid);
+        const before = sent.length;
+        assert.strictEqual((await press('U_ADA', 'sl_gate_approve', 't3')).status, 200);
+        const stale = await until(async () => sent.slice(before).find((x) => x.url.includes('/actions/')) || null, 5000, 'the out-of-date reply');
+        assert.match(stale.body.text, /no longer open/); assert.strictEqual(stale.body.response_type, 'ephemeral');
+        assert.strictEqual((await signed('interact', 'payload=%7B%7D', 'application/x-www-form-urlencoded')).status, 200);
+        assert.strictEqual((await call(h.base, 'POST', `/integrations/slack/${w.tid}/interact`, { raw: 'payload={}', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Slack-Request-Timestamp': String(Math.floor(Date.now() / 1000)), 'X-Slack-Signature': 'v0=bad' } })).status, 401);
+        // Events: Slack's URL check, then an @mention that starts work and replies in the thread; a retry is ignored.
+        assert.strictEqual((await signed('events', JSON.stringify({ type: 'url_verification', challenge: 'ch4llenge' }), 'application/json')).json.challenge, 'ch4llenge');
+        const ev = JSON.stringify({ type: 'event_callback', team_id: 'T0', event_id: 'Ev1', event: { type: 'app_mention', user: 'U_ADA', channel: 'C1', ts: '171.001', text: '<@UBOT> Add a GET /api/version endpoint with a regression test' } });
+        assert.strictEqual((await signed('events', ev, 'application/json')).status, 200);
+        const post = await until(async () => sent.find((x) => x.url === 'https://slack.com/api/chat.postMessage') || null, 10_000, 'a threaded reply');
+        assert.deepStrictEqual([post.body.channel, post.body.thread_ts], ['C1', '171.001']); assert.match(post.body.text, /Started/);
+        await signed('events', ev, 'application/json'); await new Promise((r) => setTimeout(r, 300));
+        assert.strictEqual(sent.filter((x) => x.url === 'https://slack.com/api/chat.postMessage').length, 1, 'a retried delivery does nothing');
+    } finally { globalThis.fetch = realFetch; }
+});
+
+it('teams notices: a gate card offers Approve and Reject that open the gate in Sliploop, ready to confirm', async () => {
+    const http = await import('node:http'); const got: any[] = [];
+    const hook = http.createServer(async (req, res) => { const c: Buffer[] = []; for await (const x of req) c.push(x as Buffer); got.push(JSON.parse(Buffer.concat(c).toString())); res.writeHead(200); res.end('ok'); });
+    await new Promise<void>((r) => hook.listen(0, '127.0.0.1', () => r())); const port = (hook.address() as any).port;
+    process.env.AIDLC_NOTIFY_ALLOW_HOSTS = `127.0.0.1:${port}`;
+    try {
+        const h = await harness(); const w = await newWorkspace(h, 'TeamsCard'); const repo = await connectTokenRepo(h, w, 'acme/teamscard');
+        assert.strictEqual((await call(h.base, 'POST', `/v1/tenants/${w.tid}/integrations`, { token: w.token, body: { notifyUrl: `http://127.0.0.1:${port}/hook` } })).status, 200);
+        const wid = (await call(h.base, 'POST', `/v1/tenants/${w.tid}/work-items`, { token: w.token, body: { repoId: repo.id, rawRequest: 'Add a GET /api/health endpoint with a regression test' } })).json.workItemId;
+        const card = await until(async () => got.find((x) => JSON.stringify(x).includes(wid) && JSON.stringify(x).includes('gate=approve')) || null, 20_000, 'a gate card');
+        const acts = card.attachments[0].content.actions.map((a: any) => [a.title, a.url.replace(/^.*\/app\/work\//, '')]);
+        assert.deepStrictEqual(acts, [['Approve', `${wid}?gate=approve&gk=prd_approval`], ['Reject', `${wid}?gate=reject&gk=prd_approval`], ['Open in Sliploop', wid]]);
+    } finally { delete process.env.AIDLC_NOTIFY_ALLOW_HOSTS; hook.close(); }
 });

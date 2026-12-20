@@ -53,6 +53,8 @@ jobs:
           POSTHOG_HOST: ${{ vars.AIDLC_POSTHOG_HOST }}
           OFFPEAK_DATES: ${{ vars.AIDLC_OFFPEAK_DATES }}
           INDEXNOW_KEY: ${{ vars.AIDLC_INDEXNOW_KEY }}
+          SUPPORT_EMAIL: ${{ vars.AIDLC_SUPPORT_EMAIL }}
+          SUPPORT_PHONE: ${{ vars.AIDLC_SUPPORT_PHONE }}
           GOOGLE_SITE_VERIFICATION: ${{ vars.AIDLC_GOOGLE_SITE_VERIFICATION }}
           BING_SITE_VERIFICATION: ${{ vars.AIDLC_BING_SITE_VERIFICATION }}
           YANDEX_VERIFICATION: ${{ vars.AIDLC_YANDEX_VERIFICATION }}
@@ -92,6 +94,8 @@ jobs:
             --set-string "app.extraEnv.AIDLC_OFFPEAK_DATES=${OFFPEAK_DATES//,/\\,}" \
             --set-string "app.extraEnv.AIDLC_OFFPEAK_RATE=${OFFPEAK_RATE//,/}" \
             --set-string "app.extraEnv.AIDLC_INDEXNOW_KEY=${INDEXNOW_KEY//,/}" \
+            --set-string "app.extraEnv.AIDLC_SUPPORT_EMAIL=${SUPPORT_EMAIL//,/}" \
+            --set-string "app.extraEnv.AIDLC_SUPPORT_PHONE=${SUPPORT_PHONE//,/}" \
             --set-string "app.extraEnv.AIDLC_GOOGLE_SITE_VERIFICATION=${GOOGLE_SITE_VERIFICATION//,/}" \
             --set-string "app.extraEnv.AIDLC_BING_SITE_VERIFICATION=${BING_SITE_VERIFICATION//,/}" \
             --set-string "app.extraEnv.AIDLC_YANDEX_VERIFICATION=${YANDEX_VERIFICATION//,/}" \

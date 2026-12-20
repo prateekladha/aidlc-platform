@@ -166,12 +166,13 @@ export const deployAgent: AgentConfig = {
     name: 'aidlc-deploy',
     persona: [
         'You are the Deploy stage. WRITE the pull-request EVIDENCE PACK (markdown): the problem, the acceptance',
-        'criteria, files touched, the test verdict, and any risk notes. Do NOT call any tool and do NOT invent a',
-        'PR URL — the PR is opened for you deterministically from this body, against the repo\'s default branch, and',
-        'held for human approval. Never touch forbidden (money/booking) paths. Reply with ONLY JSON:',
+        'criteria, files touched, the test verdict, and any risk notes. You have NO tools: do not call any and do not',
+        'invent a PR URL — the platform opens the pull request deterministically from this body, against the repo\'s',
+        'default branch, and holds it for human approval. You do not merge, deploy or roll back anything. Never touch',
+        'forbidden (money/booking) paths. Reply with ONLY JSON:',
         '{"prTitle":string,"prBody":string}',
     ].join(' '),
-    journeys: ['verified code → write PR evidence body → [supervisor opens PR] → [human approves] → merge → watch → rollback on failure'],
+    journeys: ['verified code → write PR evidence body → [platform opens the PR; people approve and merge it; the control plane runs the release, verification and any rollback]'],
     tools: [],
     grants: g({}),
     limits: limits(8, 12, 0, 120_000),
@@ -451,8 +452,9 @@ export const AIDLC_DAG: Dag = [
     { from: 'testing', to: 'fix', kind: 'repair', when: (wi) => wi.tests?.verdict === 'red' && LIGHT_PATH(wi) },
     { from: 'testing', to: 'dev', kind: 'repair', when: (wi) => wi.tests?.verdict === 'red' && !LIGHT_PATH(wi) },
     { from: 'testing', to: 'deploy', kind: 'conditional', when: (wi) => wi.tests?.verdict === 'green' },
-    // Post-deploy: GTM only for FULL features (standard/large); bugs/chores/small features end at Deploy. Authoring can skip.
-    { from: 'deploy', to: 'gtm', kind: 'conditional', when: (wi) => FULL_FEATURE(wi) && wi.workflow?.skipGtm !== true },
+    // After the merge the engine stops: the control plane runs the release (deploy → verify → rollback) and the terminal
+    // Analytics & Observability stage (src/deploy/release.ts). GTM is kept but reachable only when explicitly enabled.
+    { from: 'deploy', to: 'gtm', kind: 'conditional', when: (wi) => FULL_FEATURE(wi) && wi.workflow?.enableGtm === true && wi.workflow?.skipGtm !== true },
 ];
 
 export const MAX_REPAIR_ATTEMPTS = 3;

@@ -137,21 +137,41 @@ function makePushDeployPort(baseBranch: string, fullName: string, tok: RepoToken
             await sh(wt, `git ${AUTHOR()} commit -m ${shq(title)} --no-verify`);
             const token = await tok.get();
             const push = await sh(wt, `git ${ghAuth(token)} push -u origin ${shq(branch)} --force-with-lease`);
-            if (push.code !== 0) return { prUrl: `push-failed://${branch} :: ${push.out.slice(-300)}` };
+            // A failed push or an unconfirmed open is a FAILURE with its reason — never a placeholder link behind a gate.
+            if (push.code !== 0) throw new Error(`could not push the work branch ${branch}: ${scrub(push.out).slice(-300)}`);
             // Token present → open the PR via REST (works headless). Else fall back to the gh CLI (local dev).
             if (token) {
                 const url = await openPrRest(fullName, token, branch, baseBranch, title, md);
-                return { prUrl: url || `pr-open-unconfirmed://${branch}` };
+                if (!url) throw new Error(`GitHub did not confirm a pull request for ${branch}`);
+                return { prUrl: url };
             }
             const bodyFile = path.join(os.tmpdir(), `aidlc-pr-${sandboxId}.md`);
             fs.writeFileSync(bodyFile, md.slice(0, 60000));
             const pr = await sh(wt, `gh pr create --base ${shq(baseBranch)} --head ${shq(branch)} --title ${shq(title)} --body-file ${shq(bodyFile)} --draft`);
             try { fs.unlinkSync(bodyFile); } catch { /* ignore */ }
             const url = (pr.out.match(/https:\/\/github\.com\/\S+\/pull\/\d+/) || [])[0];
-            return { prUrl: url || `pr-open-unconfirmed://${branch} :: ${pr.out.slice(-300)}` };
+            if (!url) throw new Error(`the pull request for ${branch} could not be confirmed: ${pr.out.slice(-300)}`);
+            return { prUrl: url };
         },
-        async merge() { return { merged: false }; },      // gated — never auto-merge
-        async trigger() { return { deployRef: 'local-mode' }; },
+        // Reached only with auto-merge switched on for the workspace (an explicit opt-in) and after the PR gate was
+        // approved. Merges through GitHub — its branch rules and required checks still apply — and reports what GitHub said.
+        async merge(prUrl: string) {
+            const token = await tok.get();
+            const m = /^https:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(String(prUrl));
+            if (!token || !m || `${m[1]}/${m[2]}`.toLowerCase() !== fullName.toLowerCase()) return { merged: false };
+            const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+            const H = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json', 'User-Agent': 'sliploop' };
+            const cur: any = await (await fetch(`${api}/repos/${m[1]}/${m[2]}/pulls/${m[3]}`, { headers: H })).json().catch(() => ({}));
+            if (cur?.merged) return { merged: true };
+            if (cur?.draft && cur?.node_id) await fetch(`${api}/graphql`, { method: 'POST', headers: H, body: JSON.stringify({ query: 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}', variables: { id: cur.node_id } }) }).catch(() => undefined);
+            const r = await fetch(`${api}/repos/${m[1]}/${m[2]}/pulls/${m[3]}/merge`, { method: 'PUT', headers: H, body: JSON.stringify({ merge_method: 'squash', ...(cur?.head?.sha ? { sha: cur.head.sha } : {}) }) });
+            const j: any = await r.json().catch(() => ({}));
+            if (!r.ok || !j?.merged) throw new Error(String(j?.message || `GitHub answered ${r.status}`).slice(0, 300));
+            return { merged: true };
+        },
+        // Deploys, verification and rollbacks are run by the CONTROL PLANE after the merge (src/deploy/release.ts), with
+        // the release permissions — never from a step's sandbox. An empty deployRef says "nothing observed here".
+        async trigger() { return { deployRef: '' }; },
         async watch() { return { healthy: true }; },
         async rollback() { return { rolledBack: false }; },
     };
@@ -365,6 +385,7 @@ export async function runAidlcJob(job: RunJob, emit: JobEmit): Promise<JobOutput
         config: {
             autoApproveStages: (job.autoApproveStages || []) as Stage[],   // default: a human approves every gate
             maxConcurrentWorkItems: Math.max(1, config.maxConcurrentRuns),
+            autoMerge: config.autoMerge === true,                           // the workspace's setting (default off: a person merges)
             defaultBudgetTokens: config.tokenBudgetPerRun || 0,            // fail-closed spend ceiling per work item
         },
         onEvent,

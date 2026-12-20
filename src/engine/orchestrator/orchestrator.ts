@@ -328,15 +328,14 @@ export class Supervisor implements Orchestrator {
         const tracer = await this.tracerFor(workItemId);
         tracer.emit(ev.gateDecided(gate.stage, decision, by));
 
-        // MERGE-CONFIRMATION gate (deploy/infra_apply, auto-merge OFF): "has the PR been merged + deployed?"
-        // This is the honest hold — the PR is OPEN, awaiting a human merge on GitHub. Approve = "yes, it's
-        // live" → Deploy finally goes green and the pipeline continues (GTM for full features). Reject = "not
-        // yet" → stay holding (Deploy is NOT done); we never fabricate a green deploy.
+        // MERGE-CONFIRMATION gate (deploy/infra_apply): "has the PR been merged?" The PR is OPEN, awaiting a merge on
+        // GitHub. Approve = "yes, it is merged" (the control plane checks GitHub before it sends this) → Deploy is
+        // recorded as merged, and the control plane takes the release from there (deploy → verify → measure). Reject =
+        // "not yet" → stay holding; we never fabricate a merge. A confirmation never merges or deploys anything itself.
         if (gate.kind === 'merge_confirmation') {
             if (decision !== 'approve') return wi; // still awaiting the merge — hold, do not fail
-            // Optionally watch the real merge-commit CI + auto-rollback if we can (no-op locally).
-            if (this.deps.config.autoMerge || process.env.AIDLC_AUTO_MERGE === '1') await this.runDeploySequence(workItemId).catch(() => undefined);
-            await this.deps.store.update(workItemId, { deploy: { ...(wi.deploy || ({} as DeployRecord)), mergedBy: by || 'human', mergedAt: new Date().toISOString() }, gate: null, status: { stage: gate.stage, state: 'passed' } });
+            const fresh = await this.must(workItemId);   // never write back a stale copy of the deploy record
+            await this.deps.store.update(workItemId, { deploy: { ...(fresh.deploy || ({} as DeployRecord)), mergedBy: by || 'human', mergedAt: new Date().toISOString() }, gate: null, status: { stage: gate.stage, state: 'passed' } });
             tracer.emit(ev.stagePassed(gate.stage, `${workItemId}:${gate.stage}:merged`));
             const nx = await this.toNextStage(await this.must(workItemId), gate.stage);
             if (this.isDone(nx)) { await this.cleanup(nx); return nx; }
@@ -361,8 +360,23 @@ export class Supervisor implements Orchestrator {
         // PR-approval gate (deploy / infra_apply). Two honest paths:
         if (gate.stage === 'deploy' || gate.stage === 'infra_apply') {
             if (this.deps.config.autoMerge || process.env.AIDLC_AUTO_MERGE === '1') {
-                // Auto-merge ON: actually merge → trigger → watch → rollback-on-failure, THEN go green.
-                await this.runDeploySequence(workItemId);
+                // Auto-merge ON: merge for real. Deploy goes green ONLY when GitHub says it merged; a merge that did not
+                // happen holds at the merge gate (honest), and a red post-merge check fails the stage — never a green.
+                const r = await this.runDeploySequence(workItemId);
+                if (!r.merged) {
+                    const cur = await this.must(workItemId);
+                    const mgate = { ...this.makeMergeGate(cur, gate.stage), summary: `Auto-merge did not merge the pull request (${r.reason || 'not merged'}). Merge it on GitHub, then confirm here.${cur.deploy?.prUrl ? ` ${cur.deploy.prUrl}` : ''}` };
+                    await this.deps.store.update(workItemId, { gate: mgate, status: { stage: gate.stage, state: 'awaiting_gate' } });
+                    this.emit({ type: 'gate_open', stage: gate.stage, workItemId, gate: mgate });
+                    tracer.emit(ev.gateOpened(gate.stage, 'merge_confirmation', mgate.summary));
+                    return this.must(workItemId);
+                }
+                if (r.healthy === false) {
+                    const why = `the merged change failed its post-merge checks${r.rolledBack ? ' — a revert pull request was opened' : ' — it could not be rolled back automatically'}`;
+                    this.emit({ type: 'error', stage: gate.stage, workItemId, error: why });
+                    tracer.emit(ev.stageFailed(gate.stage, why));
+                    return this.deps.store.update(workItemId, { status: { stage: gate.stage, state: 'failed' } });
+                }
                 await this.deps.store.update(workItemId, { status: { stage: gate.stage, state: 'passed' } });
                 const nx = await this.toNextStage(await this.must(workItemId), gate.stage);
                 if (this.isDone(nx)) { await this.cleanup(nx); return nx; }
@@ -651,11 +665,14 @@ export class Supervisor implements Orchestrator {
             const titled = artifact?.prTitle ? `${artifact.prTitle}\n\n${body}` : body;
             try {
                 const { prUrl } = await this.portsFor(wi).deploy.openPr(wi.dev.branch, titled);
+                // Only a real pull request on GitHub opens the gate: a failed push or an unconfirmed open fails the stage
+                // with its reason, instead of a gate over a link that leads nowhere.
+                if (!isRealPrUrl(prUrl)) throw new Error(String(prUrl || '').replace(/^[a-z-]+:\/\/\S*\s*(::\s*)?/, '').slice(0, 300) || 'no pull request was opened');
                 wi = await this.deps.store.update(wi.id, { deploy: { ...(wi.deploy || ({} as DeployRecord)), prUrl } });
                 tracer?.emit({ type: 'pr.opened', level: 'info', actor: 'orchestrator', stage, payload: { prUrl } });
             } catch (e: any) {
-                this.emit({ type: 'error', stage, workItemId: wi.id, error: `openPr failed: ${e?.message || e}` });
-                tracer?.emit(ev.error(stage, `openPr failed: ${e?.message || e}`));
+                this.emit({ type: 'error', stage, workItemId: wi.id, error: `the pull request could not be opened: ${e?.message || e}` });
+                tracer?.emit(ev.stageFailed(stage, `the pull request could not be opened: ${e?.message || e}`));
                 return this.deps.store.update(wi.id, { status: { stage, state: 'failed' } });
             }
         }
@@ -965,7 +982,7 @@ export class Supervisor implements Orchestrator {
             case 'testing':
                 return `${sandboxLine}\nSurface: ${wi.triage?.surface || 'be'} · Kind: ${wi.triage?.kind || 'change'} · Risk: ${(wi.triage?.risk || ['standard']).join(',')} · Files: ${(wi.dev?.filesTouched || []).join(', ') || '(see sandbox)'}\nChanges summary: ${wi.dev?.diffSummary || '(see sandbox)'}\nVerify what THIS change dictates: typecheck (testing.verify), then RUN the dev's new/related test(s) with sandbox.run (a test that isn't executed proves nothing), and exercise the affected behaviour — API/DB/query/cache as applicable.${(wi.triage?.surface === 'fe' || wi.triage?.surface === 'cross') ? ` This is a FRONTEND change — ALSO run testing.browserSession ONCE against the affected route(s)${wi.preview?.url ? `, with previewUrl ${wi.preview.url}` : ' — pass sandboxId, startCommand (how this repository serves the app) and port, and the app is started in the sandbox for the test'}.` : ''}\n${clarifyBlock}Name exactly what you verified in the summary, then output the verdict JSON.`;
             case 'deploy':
-                return `Changes verified green. Branch: ${wi.dev?.branch}. Diff summary: ${wi.dev?.diffSummary}. Prepare the PR with deploy.openPr (body = an evidence pack: problem, acceptance criteria, files touched, test verdict).\n${clarifyBlock}Output the PR JSON.`;
+                return `Changes verified green. Branch: ${wi.dev?.branch}. Diff summary: ${wi.dev?.diffSummary}. Files: ${(wi.dev?.filesTouched || []).join(', ') || '(see the branch)'}. Test verdict: ${wi.tests?.verdict || 'n/a'}.\nWrite the pull-request evidence pack: the problem, the acceptance criteria, files touched, the test verdict and any risk notes. You have no tools — the platform opens the pull request from your text.\n${clarifyBlock}Output ONLY {"prTitle":string,"prBody":string}.`;
             case 'analytics':
                 return `Feature:\n${J(wi.prd)}\n${clarifyBlock}Define the success metric + events to instrument. Output the JSON.`;
             case 'gtm':
@@ -981,7 +998,7 @@ export class Supervisor implements Orchestrator {
             case 'infra_verify':
                 return `${sandboxLine}\nInfra change: ${wi.dev?.diffSummary || '(see sandbox)'}\nIndependently verify (a SEPARATE check, §8): run security.scanDeps, security.scanSecrets and migration.dryRun. Confirm the change is reversible, has a rollback, and causes no data loss. Output the verdict JSON {"verdict":"green"|"red","summary":string,"failures":string}.`;
             case 'infra_apply':
-                return `Infra change verified green. Branch: ${wi.dev?.branch}. Plan: ${wi.infra?.change}. Rollback: ${wi.infra?.rollbackPlan}. Prepare the PR with deploy.openPr (body = evidence pack: change, blast radius, rollback, dry-run + scan results). Output the PR JSON.`;
+                return `Infra change verified green. Branch: ${wi.dev?.branch}. Plan: ${wi.infra?.change}. Rollback: ${wi.infra?.rollbackPlan}. Write the pull-request evidence pack: change, blast radius, rollback, dry-run + scan results. You have no tools — the platform opens the pull request from your text. Output ONLY {"prTitle":string,"prBody":string}.`;
         }
     }
 
@@ -1069,18 +1086,27 @@ export class Supervisor implements Orchestrator {
         await this.deps.store.update(wi.id, { preview: null }).catch(() => undefined);
     }
 
-    private async runDeploySequence(workItemId: string): Promise<void> {
+    /** Auto-merge (opt-in): merge the PR, then — only where the deploy port can observe one — watch the merge commit and
+     *  open a revert on a red result. Reports what REALLY happened; the caller never marks Deploy green on a merge that
+     *  did not happen. Written onto a fresh copy of the item (never a stale one read before the merge). */
+    private async runDeploySequence(workItemId: string): Promise<{ merged: boolean; healthy?: boolean; rolledBack?: boolean; reason?: string }> {
         const wi = await this.must(workItemId);
         const ports = this.portsFor(wi);
-        const pr = wi.deploy?.prUrl || 'pr-ready://local';
-        const merged = await ports.deploy.merge(pr);
-        if (!merged.merged) { await this.deps.store.update(workItemId, { deploy: { ...(wi.deploy as DeployRecord), mergedBy: 'merge-skipped' } }); return; }
-        const dep = await ports.deploy.trigger(pr);
-        // Honest post-deploy gate: watch the merge commit's CI. Unhealthy → open a revert PR (auto-rollback).
-        const health = await ports.deploy.watch(dep.deployRef);
-        const ok = health.healthy;
-        const rb = ok ? { rolledBack: false } : await ports.deploy.rollback(dep.deployRef);
-        await this.deps.store.update(workItemId, { deploy: { ...(wi.deploy as DeployRecord), mergedBy: 'aidlc', deployRef: dep.deployRef, postDeploy: { verdict: ok ? 'green' : 'red', logsRef: health.logsRef }, rolledBack: rb.rolledBack } });
+        const pr = wi.deploy?.prUrl;
+        if (!isRealPrUrl(pr)) return { merged: false, reason: 'there is no pull request on GitHub to merge' };
+        const merged: { merged: boolean; error?: string } = await ports.deploy.merge(pr!).catch((e: any) => ({ merged: false, error: String(e?.message || e) }));
+        if (!merged.merged) return { merged: false, reason: merged.error || 'GitHub did not merge it' };
+        const at = new Date().toISOString();
+        const dep = await ports.deploy.trigger(pr!).catch(() => ({ deployRef: '' }));
+        let healthy: boolean | undefined, rolledBack = false, logsRef: string | undefined;
+        if (dep.deployRef) {
+            const h = await ports.deploy.watch(dep.deployRef).catch(() => ({ healthy: false, logsRef: undefined as string | undefined }));
+            healthy = h.healthy; logsRef = h.logsRef;
+            if (!healthy) rolledBack = (await ports.deploy.rollback(dep.deployRef).catch(() => ({ rolledBack: false }))).rolledBack;
+        }
+        const fresh = await this.must(workItemId);
+        await this.deps.store.update(workItemId, { deploy: { ...(fresh.deploy || ({} as DeployRecord)), mergedBy: 'aidlc (auto-merge)', mergedAt: at, ...(dep.deployRef ? { deployRef: dep.deployRef, postDeploy: { verdict: healthy ? 'green' : 'red', logsRef }, rolledBack } : {}) } });
+        return { merged: true, healthy, rolledBack };
     }
 
     private async toNextStage(wi: WorkItem, from: Stage): Promise<WorkItem> {
@@ -1110,8 +1136,8 @@ export class Supervisor implements Orchestrator {
     private makeMergeGate(wi: WorkItem, stage: Stage): Gate {
         const pr = wi.deploy?.prUrl;
         const summary = pr
-            ? `PR opened for "${wi.title}" — review + MERGE it on GitHub, then confirm here. Nothing is deployed and GTM does not run until you do. ${pr}`
-            : `PR opened for "${wi.title}" — merge + deploy it, then confirm here. Nothing is deployed until you do.`;
+            ? `PR opened for "${wi.title}" — review + MERGE it on GitHub, then confirm here. Nothing is deployed until it is merged. ${pr}`
+            : `PR opened for "${wi.title}" — merge it, then confirm here. Nothing is deployed until it is merged.`;
         return { workItemId: wi.id, stage, kind: 'merge_confirmation', summary, createdAt: new Date().toISOString() };
     }
 
@@ -1163,6 +1189,9 @@ export class Supervisor implements Orchestrator {
 
     private emit(e: AidlcEvent): void { this.deps.onEvent?.(e); }
 }
+
+/** A pull request on GitHub (or GitHub Enterprise) — not one of the "push-failed://…" / "pr-open-unconfirmed://…" markers. */
+export function isRealPrUrl(u: unknown): boolean { return typeof u === 'string' && /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/.test(u.trim()); }
 
 /** wi:stage:rN (a quality redo wi:stage:rN:qM folds into its attempt; wi:stage:worker stays its own). */
 function evidenceKey(stageRunId?: string): string { return String(stageRunId || '').split(':').slice(0, 3).join(':'); }

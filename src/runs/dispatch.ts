@@ -61,8 +61,12 @@ export interface DispatchDeps {
     /** Tokens a run spent through the control plane's model proxy. */
     proxiedTokens?(runId: string): number | Promise<number>;   // billable (cached input at its rate)
     proxiedRawTokens?(runId: string): number | Promise<number>; // every token, for usage figures
+    /** The most steps a workspace's plan allows at once (its own setting is capped by this). */
+    concurrencyMax?(tenantId: string): Promise<number>;
     /** A step opened a pull request (so GitHub events about it find the work item at once, not when the step ends). */
     prOpened?(tenantId: string, workItemId: string, prUrl: string): Promise<void>;
+    /** A step's final state was saved (before the run is marked finished): a freshly merged change starts its release. */
+    afterStep?(tenantId: string, workItemId: string): Promise<void>;
     /** Prepaid wallet check for runs that use the platform's model key. */
     credits?: { balance(tenantId: string): Promise<number>; platformKey(): boolean };
     /** Which embeddings endpoint this workspace's index uses: the platform's, its own, or none (null). Absent = the platform's. */
@@ -102,16 +106,19 @@ export const RUN_DONE_DOC = 'run_done';      // a run's finish claim (see finish
 /** Lifecycle packages — "start anywhere, stop anywhere". Each is a window over the pipeline, expressed as
  *  the engine's own workflow overrides. Only windows the engine can genuinely honour are offered. */
 export const PACKAGES: Record<string, { label: string; window: string; about: string; workflow: Record<string, unknown>; entry?: 'prd' | 'code'; brief?: string }> = {
-    full: { label: 'Full lifecycle', window: 'Idea → measured', about: 'Every stage and every gate, including the post-ship stage that proposes what to build next.', workflow: {} },
-    idea_to_production: { label: 'Idea → production', window: 'Idea → Deploy', about: 'Stops once the change is shipped. You measure and decide what is next yourselves.', workflow: { skipGtm: true } },
+    // The terminal stage is Analytics & Observability: a verified production release is measured against the success
+    // metric its PRD named, and a regression comes back as a proposal. The other packages end at Deploy — deployed and
+    // verified when the repository has a deploy target, otherwise merged.
+    full: { label: 'Full lifecycle', window: 'Idea → measured', about: 'Every stage and every gate, through deploy and verification to Analytics & Observability, which measures the release and proposes what to build next.', workflow: {} },
+    idea_to_production: { label: 'Idea → production', window: 'Idea → Deploy', about: 'Stops once the change is deployed and verified (or merged, where Sliploop does not deploy). You measure and decide what is next yourselves.', workflow: { skipGtm: true, skipAnalytics: true } },
     // Entry-later packages are chosen PER WORK ITEM (they only make sense when that item brings its own work).
     design_to_production: { label: 'Design → production', window: 'Your PRD + design → Deploy', entry: 'prd', about: 'You bring the PRD and the design (attach or paste them). The pipeline records your PRD as written — no PRD or design gate — then builds, tests and ships it.',
-        workflow: { skipGtm: true, autoApproveStages: ['prd', 'ux'] },
+        workflow: { skipGtm: true, skipAnalytics: true, autoApproveStages: ['prd', 'ux'] },
         brief: 'THE HUMAN HAS ALREADY WRITTEN AND APPROVED THE PRD (and design) — it is in the request and the attached reference files. In the PRD stage, record it faithfully as the PRD artifact: do not re-scope it, do not add or drop requirements, do not ask to re-approve it. Build exactly that.' },
     code_to_production: { label: 'Code → production', window: 'Your branch → Deploy', entry: 'code', about: 'You bring the code on a branch. The pipeline builds on that branch: runs and adds tests, fixes only what fails, and opens the pull request at your gate.',
-        workflow: { skipGtm: true, autoApproveStages: ['prd', 'ux'] },
+        workflow: { skipGtm: true, skipAnalytics: true, autoApproveStages: ['prd', 'ux'] },
         brief: 'THE CHANGE IS ALREADY WRITTEN — it is on the branch you are starting from. Do NOT rewrite, redesign or re-scope it. Your job is to verify and ship it: read what the branch changes, run the existing tests, add the regression tests it is missing, fix ONLY what is broken, and prepare the pull request. If a PRD stage runs, describe what the branch already does.' },
-    design_first: { label: 'Design-led', window: 'Idea → Deploy, design always', about: 'Every feature goes through the UX stage and its design gate, even when it could reuse existing screens.', workflow: { skipGtm: true, requireUx: true } },
+    design_first: { label: 'Design-led', window: 'Idea → Deploy, design always', about: 'Every feature goes through the UX stage and its design gate, even when it could reuse existing screens.', workflow: { skipGtm: true, skipAnalytics: true, requireUx: true } },
 };
 
 /** Every run this process is dispatching, from the moment its row exists until it has been finished. This — not the
@@ -172,8 +179,9 @@ async function dispatchRunLocked(deps: DispatchDeps, ctx: TenantContext, workIte
 
     // Concurrency cap (per-tenant, from config).
     const active = (await ctx.listRuns()).filter((r) => r.state === 'running' || r.state === 'queued');
-    if (active.length >= config.maxConcurrentRuns) {
-        throw new Error(`concurrency cap reached (${config.maxConcurrentRuns} active runs for this tenant)`);
+    const capNow = Math.min(config.maxConcurrentRuns, (await deps.concurrencyMax?.(ctx.tenantId)) ?? config.maxConcurrentRuns);
+    if (active.length >= capNow) {
+        throw new Error(`concurrency cap reached (${capNow} active runs for this tenant)`);
     }
 
     // One step at a time per work item: a second human action while a step is running would fork its state.
@@ -325,6 +333,7 @@ export async function finishRun(deps: DispatchDeps, ctx: TenantContext, runId: s
         metered = true;
         await deps.meter.record({ tenantId: ctx.tenantId, runId, kind: 'run', quantity: 1 });
         if (out.engineItem) await deps.store.docPut(ctx.tenantId, ENGINE_DOC, workItemId, out.engineItem);
+        await deps.afterStep?.(ctx.tenantId, workItemId).catch(() => undefined);   // (a sandboxed step's state arrived through its checkpoints)
         // Input tokens are the number the context index exists to hold flat; keep them per work item.
         if (out.inputTokens || out.costTokens) {
             const add = { input: out.inputTokens || 0, cached: out.cachedTokens || 0, total: out.costTokens || 0 };

@@ -1810,7 +1810,8 @@ body.noscroll{overflow:hidden}
           <div class="setrow"><input class="inp" id="s-wsname" maxlength="80" autocomplete="off"><button class="btn" id="s-wssave">Save</button></div>
           <div class="setmsg" id="s-wsmsg"></div>
           <label class="tag" for="s-conc" style="margin-top:12px">Steps that can run at the same time</label>
-          <div class="setrow"><select class="inp" id="s-conc" style="flex:0 0 220px"><option value="1">1 — one at a time</option><option value="2">2</option><option value="3">3</option></select><button class="btn" id="s-concsave">Save</button></div>
+          <div class="setrow"><select class="inp" id="s-conc" style="flex:0 0 220px"><option value="1">1 — one at a time</option><option value="2">2</option><option value="3">3</option><option value="4">4 — Team plan</option><option value="5">5 — Team plan</option><option value="6">6 — Team plan</option></select><button class="btn" id="s-concsave">Save</button></div>
+          <div class="hint">Free allows up to 3 at once; Team up to 6. A higher setting is capped at the plan's limit.</div>
           <div class="hint">More than one lets work items progress side by side instead of waiting in line. Each running step uses its own sandbox and model calls, so spend grows with it.</div>
           <div class="setmsg" id="s-concmsg"></div>
           <div class="kv"><span class="k">Workspace ID</span><b class="mono" id="s-wsid">—</b></div>
@@ -1856,6 +1857,16 @@ body.noscroll{overflow:hidden}
           <div id="pd-list"></div>
           <div id="pd-form"></div>
           <div class="setmsg" id="pd-msg"></div>
+        </div>
+
+        <div class="card setcard" data-stab="repositories">
+          <div class="section-h"><h2>Deploy</h2><span class="chip mut" id="s-depstate" style="margin-left:auto">—</span></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">How a merged change reaches production in this repository. Sliploop never holds your cloud credentials: the deploy runs in your own pipeline — a GitHub Actions workflow Sliploop starts, a platform that deploys on merge, or a GitOps pull request. Sliploop gates it, watches it, verifies it from outside and, with a person's approval, rolls it back. With no target, work ends at the merge and is shown as <b>Merged — not deployed by Sliploop</b>.</p>
+          <div class="setrow" id="s-deppick" hidden><select class="inp" id="s-deprepo"></select></div>
+          <div id="s-depbody"></div>
+          <div class="actions"><button class="btn pri" id="s-depsave">Save deploy settings</button><button class="btn" id="s-depdetect">Suggest from the repository</button></div>
+          <div id="s-depsugg"></div>
+          <div class="setmsg" id="s-depmsg"></div>
         </div>
 
         <div class="card setcard" data-stab="repositories">
@@ -2020,22 +2031,29 @@ body.noscroll{overflow:hidden}
           <p class="lead" style="font-size:13px;margin-bottom:10px">Post to a channel when a work item needs a person, fails, or ships.</p>
           <div class="kv"><span class="k">Channel webhook</span><b id="s-notify">—</b></div>
           <div class="setrow"><input class="inp" id="s-notifyurl" type="password" placeholder="https://hooks.slack.com/services/…  or a Teams workflow webhook URL" autocomplete="off"><button class="btn" id="s-notifysave">Save &amp; send a test</button><button class="btn" id="s-notifyoff">Turn off</button></div>
-          <div class="hint">Slack: create an Incoming Webhook for the channel. Teams: add the "Post to a channel when a webhook request is received" workflow and paste its URL.</div>
+          <div class="hint">Slack: create an Incoming Webhook for the channel. Teams: in the channel, ⋯ → Workflows → "Send webhook alerts to a channel", then paste its URL. If notices stop arriving, the reason shows here.</div>
           <div class="setmsg" id="s-notifymsg"></div>
         </div>
         <div class="card setcard" data-stab="integrations">
-          <div class="section-h"><h2>Slack slash command</h2></div>
-          <p class="lead" style="font-size:13px;margin-bottom:10px">Start a run from Slack with <code>/sliploop Add a health endpoint…</code>, or check one with <code>/sliploop status wi_…</code>.</p>
-          <div class="kv"><span class="k">Request URL for the command</span></div><pre class="out code" data-copy id="s-slackurl" style="white-space:pre-wrap;user-select:all"></pre>
+          <div class="section-h"><h2>Slack app</h2></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">Start work with <code>/sliploop Add a health endpoint…</code> or by mentioning <code>@sliploop</code> in a channel, and approve or reject gates with the buttons on Sliploop's messages.</p>
+          <ol class="hint" style="margin:0 0 10px 18px;padding:0;line-height:1.7"><li>At api.slack.com/apps → <b>Create New App → From a manifest</b>, pick your Slack workspace and paste the manifest below (its URLs are already filled in).</li><li>Install the app to the workspace, choosing the channel for notices — copy that <b>Incoming Webhook URL</b> into Notifications above.</li><li>Paste the app's <b>Signing secret</b> (Basic Information) and <b>Bot User OAuth Token</b> (OAuth &amp; Permissions) here.</li><li>Each person sends <code>/sliploop link</code> once, so their approvals count as them.</li></ol>
+          <details class="reqbox" style="margin-bottom:10px"><summary>App manifest</summary><pre class="out code" data-copy id="s-slackmanifest" style="white-space:pre;max-height:280px;overflow:auto"></pre></details>
+          <div class="kv"><span class="k">Slash command URL</span></div><pre class="out code" data-copy id="s-slackurl" style="white-space:pre-wrap;user-select:all"></pre>
+          <div class="kv"><span class="k">Interactivity URL (buttons)</span></div><pre class="out code" data-copy id="s-slackinteract" style="white-space:pre-wrap;user-select:all"></pre>
+          <div class="kv"><span class="k">Event subscriptions URL (@mentions)</span></div><pre class="out code" data-copy id="s-slackevents" style="white-space:pre-wrap;user-select:all"></pre>
           <div class="kv" style="margin-top:8px"><span class="k">Signing secret</span><b id="s-slackstate">—</b></div>
           <div class="setrow"><input class="inp" id="s-slacksecret" type="password" placeholder="From your Slack app → Basic Information → App Credentials" autocomplete="off"><button class="btn" id="s-slacksave">Save</button></div>
+          <div class="kv" style="margin-top:8px"><span class="k">Bot token (to reply to @mentions)</span><b id="s-slackbotstate">—</b></div>
+          <div class="setrow"><input class="inp" id="s-slackbot" type="password" placeholder="xoxb-… from OAuth &amp; Permissions" autocomplete="off"><button class="btn" id="s-slackbotsave">Save</button></div>
+          <div class="hint">Save an empty value to switch either off.</div>
           <div class="setmsg" id="s-slackmsg"></div>
         </div>
         <div class="card setcard" data-stab="integrations">
           <div class="section-h"><h2>Chat commands &amp; approvals</h2></div>
           <p class="lead" style="font-size:13px;margin-bottom:10px">In Slack (<code>/sliploop …</code>) or Teams (<code>@Sliploop …</code>): describe work to start it, or send <code>status wi_…</code>, <code>approve wi_…</code>, <code>reject wi_… why</code>. To decide a gate from chat, each person sends <code>link</code> once and opens the URL while signed in — after that their chat identity acts with exactly their Sliploop role, and every decision is on the audit log under their name.</p>
           <h3 class="seth">Microsoft Teams</h3>
-          <div class="hint" style="margin-top:0">In a team: Manage team → Apps → Create an outgoing webhook, name it Sliploop, and use this callback URL. Teams then shows a security token — paste it here.</div>
+          <div class="hint" style="margin-top:0">In a team: Manage team → Apps → Create an outgoing webhook, name it Sliploop, and use this callback URL. Teams then shows a security token — paste it here. Teams only allows outgoing webhooks in public channels, and expects an answer within 5 seconds. Save an empty value to switch either command off.</div>
           <pre class="out code" data-copy id="s-teamsurl" style="white-space:pre-wrap;user-select:all"></pre>
           <div class="kv" style="margin-top:8px"><span class="k">Security token</span><b id="s-teamsstate">—</b></div>
           <div class="setrow"><input class="inp" id="s-teamssecret" type="password" placeholder="Security token from Teams" autocomplete="off"><button class="btn" id="s-teamssave">Save</button></div>
@@ -2070,7 +2088,7 @@ body.noscroll{overflow:hidden}
         </div>
         <div class="card setcard" data-stab="integrations">
           <div class="section-h"><h2>MCP server</h2></div>
-          <p class="lead" style="font-size:13px;margin-bottom:10px">Start and follow runs from any MCP client (an IDE assistant, a desktop assistant). It can start and read work; it cannot approve a gate.</p>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">Add Sliploop to Claude.ai, Claude Desktop or ChatGPT by its URL: each person signs in, picks the workspace and approves what it may do. It acts as them — gate decisions follow the same rules as here. Clients that send a header, such as Claude Code, can use a personal access token or a workspace API key.</p>
           <pre class="out code" data-copy id="s-mcp" style="white-space:pre-wrap"></pre>
         </div>
         <div class="card setcard" data-stab="integrations">
@@ -2087,7 +2105,7 @@ body.noscroll{overflow:hidden}
 
         <div class="card setcard" data-stab="api">
           <div class="section-h"><h2>API keys</h2></div>
-          <p class="lead" style="font-size:13px;margin-bottom:10px">Start runs from CI, a script or the command line. A key can start and read work; it can never approve a restricted gate or change settings.</p>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">Start runs from CI, a script or the command line. A key belongs to the workspace: it can start and read work, never decide a gate, answer, message or change settings. To act as yourself from a script, create a personal access token in Settings → Your account. API reference: <a href="/docs#api" target="_blank" rel="noopener">docs</a> · <a href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI</a>.</p>
           <div id="s-keys"></div>
           <label class="tag" for="s-keyname" style="margin-top:12px">Create a key</label>
           <div class="setrow"><input class="inp" id="s-keyname" maxlength="60" placeholder="Where it will be used, e.g. github-actions"><button class="btn" id="s-keyadd">Create</button></div>
@@ -2123,7 +2141,7 @@ body.noscroll{overflow:hidden}
           <p class="hint" style="margin-top:0">Every entry is kept for 90 days, then removed. Export the CSV to keep a copy for longer.</p>
           <div class="lbar" id="au-bar">
             <input class="inp lsearch" id="au-q" type="search" maxlength="200" placeholder="Search — person, work item, text…" aria-label="Search the audit log">
-            <select class="inp" id="au-action" style="flex:0 0 200px" aria-label="Kind of action"><option value="">Every action</option><option value="workitem">Work items</option><option value="workitem.gate">Gate decisions</option><option value="member">Members & roles</option><option value="governance">Governance</option><option value="group">Approver groups</option><option value="gate_groups">Approvers per repo/item</option><option value="secret">Keys & secrets</option><option value="apikey">API keys</option><option value="integration">Integrations</option><option value="billing">Billing</option><option value="embeddings">Embeddings</option><option value="schedule">Schedules</option><option value="audit">Audit exports</option></select>
+            <select class="inp" id="au-action" style="flex:0 0 200px" aria-label="Kind of action"><option value="">Every action</option><option value="workitem">Work items</option><option value="workitem.gate">Gate decisions</option><option value="member">Members & roles</option><option value="governance">Governance</option><option value="group">Approver groups</option><option value="gate_groups">Approvers per repo/item</option><option value="secret">Keys & secrets</option><option value="apikey">API keys</option><option value="pat">Personal access tokens</option><option value="oauth">Connected apps</option><option value="integration">Integrations</option><option value="billing">Billing</option><option value="embeddings">Embeddings</option><option value="schedule">Schedules</option><option value="audit">Audit exports</option></select>
             <input class="inp" id="au-from" type="date" style="flex:0 0 150px" aria-label="From">
             <input class="inp" id="au-to" type="date" style="flex:0 0 150px" aria-label="To">
             <a class="btn sm" id="au-csv" href="#" download>⇩ Export CSV</a>
@@ -2159,6 +2177,26 @@ body.noscroll{overflow:hidden}
           <div class="setrow"><input class="inp" id="s-pwnew" type="password" autocomplete="new-password" placeholder="At least 8 characters"><button class="btn" id="s-pwsave">Update</button></div>
           <div class="hint">Changing your password signs you out on every other device.</div>
           <div class="setmsg" id="s-pwmsg"></div>
+        </div>
+<div class="card setcard" data-stab="account">
+          <div class="section-h"><h2>Personal access tokens</h2></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">For the API, the CLI and MCP clients that send a header. A token acts as you, with your role, limited to its scopes — gate decisions made with it follow every rule the console does. Shown once; only a hash is kept.</p>
+          <div id="s-pats"></div>
+          <label class="tag" for="s-patname" style="margin-top:12px">Create a token</label>
+          <div class="setrow"><input class="inp" id="s-patname" maxlength="60" placeholder="Where it will be used, e.g. laptop CLI"><select class="inp" id="s-patexp" style="flex:0 0 150px" aria-label="Expires"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option><option value="">Never</option></select><button class="btn" id="s-patadd">Create</button></div>
+          <div class="setrow" id="s-patscopes" style="margin-top:8px;flex-wrap:wrap;gap:14px;font-size:13px">
+            <label><input type="checkbox" value="runs:read" checked disabled> <span class="mono">runs:read</span> — see runs</label>
+            <label><input type="checkbox" value="runs:write" checked> <span class="mono">runs:write</span> — start, message, answer, cancel</label>
+            <label><input type="checkbox" value="gates:decide"> <span class="mono">gates:decide</span> — approve, reject, merge</label>
+          </div>
+          <div id="s-patonce" hidden></div>
+          <div class="setmsg" id="s-patmsg"></div>
+        </div>
+        <div class="card setcard" data-stab="account">
+          <div class="section-h"><h2>Connected apps</h2><label class="hint" id="s-appsallw" hidden style="margin:0 0 0 auto"><input type="checkbox" id="s-appsall"> Everyone in this workspace</label></div>
+          <p class="lead" style="font-size:13px;margin-bottom:10px">MCP connectors you approved — Claude.ai, Claude Desktop, ChatGPT and others. Each acts as you, with the permissions you gave it. Disconnecting one ends its access at once.</p>
+          <div id="s-apps"></div>
+          <div class="setmsg" id="s-appsmsg"></div>
         </div>
 <div class="card setcard" data-stab="account">
           <div class="section-h"><h2>Sessions</h2></div>
@@ -2676,6 +2714,47 @@ async function loadContext(){
     if(c.indexing) CTX_T=setTimeout(function(){ if(VIEW==='settings'&&STAB==='repositories') loadContext(); },3000);
   }catch(e){ if(e.message!=='session expired'){ setMsg('s-ctxmsg',e.message,false); CTX_T=setTimeout(function(){ if(VIEW==='settings'&&STAB==='repositories') loadContext(); },5000); } }
 }
+/* Settings → Repositories → Deploy: the repository's deploy target, environments, verification and release approvers. */
+var DEP_TARGETS=[['none','None — Sliploop stops at the merge'],['workflow','GitHub Actions workflow (Sliploop starts it)'],['push','Push to deploy (Vercel, Netlify, Render, Argo/Flux on the default branch)'],['gitops','GitOps (a pull request in a manifests repository)']];
+function depRepoId(){ var rs=S.repos||[]; return $('s-deprepo').value||(rs[0]&&rs[0].id)||''; }
+function depForm(c,groups){
+  var admin=isAdmin(), dis=admin?'':' disabled', wf=c.workflow||{}, go=c.gitops||{}, sm=(c.smoke||[]).map(function(x){return x.url+(x.expect&&x.expect!==200?' '+x.expect:'')}).join('\n');
+  return '<div class="setrow"><label class="ql" style="flex:0 0 150px">Target</label><select class="inp" id="dep-target"'+dis+'>'+DEP_TARGETS.map(function(t){return '<option value="'+t[0]+'"'+(c.target===t[0]?' selected':'')+'>'+esc(t[1])+'</option>'}).join('')+'</select></div>'
+    +'<div id="dep-wf"'+(c.target==='workflow'?'':' hidden')+'><div class="setrow"><label class="ql" style="flex:0 0 150px">Workflow file</label><input class="inp" id="dep-file" placeholder="deploy.yml (needs a workflow_dispatch trigger)" value="'+esc(wf.file||'')+'"'+dis+'></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Inputs</label><input class="inp" id="dep-shain" placeholder="sha" value="'+esc(wf.shaInput||'sha')+'"'+dis+' title="the workflow input that receives the commit"><input class="inp" id="dep-envin" placeholder="environment" value="'+esc(wf.envInput==null?'environment':wf.envInput)+'"'+dis+' title="the workflow input that receives the environment (empty: none)"></div></div>'
+    +'<div id="dep-go"'+(c.target==='gitops'?'':' hidden')+'><div class="setrow"><label class="ql" style="flex:0 0 150px">Manifests repository</label><input class="inp" id="dep-gorepo" placeholder="owner/manifests" value="'+esc(go.repo||'')+'"'+dis+'></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Production file</label><input class="inp" id="dep-gopath" placeholder="apps/web/prod/values.yaml" value="'+esc(go.path||'')+'"'+dis+'><input class="inp" id="dep-gostg" placeholder="staging file (optional)" value="'+esc(go.stagingPath||'')+'"'+dis+'></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Version pattern</label><input class="inp" id="dep-gopat" placeholder="tag:\\s*([A-Za-z0-9._-]+)" value="'+esc(go.pattern||'')+'"'+dis+'></div></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Environments</label><label class="check"><input type="checkbox" checked disabled> <span>production</span></label><label class="check"><input type="checkbox" id="dep-staging"'+((c.environments||[]).indexOf('staging')>=0?' checked':'')+dis+'> <span>staging first (the same commit is promoted)</span></label></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Health URL</label><input class="inp" id="dep-health" placeholder="https://app.example.com/healthz" value="'+esc(c.healthUrl||'')+'"'+dis+'></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Smoke endpoints</label><textarea class="inp" id="dep-smoke" rows="3" placeholder="one per line: https://app.example.com/api/status 200 (up to 5)"'+dis+'>'+esc(sm)+'</textarea></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Verification window</label><input class="inp" id="dep-win" type="number" min="0" max="1440" value="'+esc(String(c.windowMinutes==null?15:c.windowMinutes))+'"'+dis+' style="flex:0 0 110px"><span class="dim" style="font-size:13px">minutes watched before it counts as verified</span></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Measure for</label><input class="inp" id="dep-days" type="number" min="0" max="90" value="'+esc(String(c.measureDays==null?7:c.measureDays))+'"'+dis+' style="flex:0 0 110px"><span class="dim" style="font-size:13px">days after release — Analytics &amp; Observability compares the success metric to its baseline</span></div>'
+    +'<div class="setrow"><label class="ql" style="flex:0 0 150px">Release approvers</label><span class="ggc">'+(groups.length?groups.map(function(g){return '<label class="check"><input type="checkbox" class="dep-grp" value="'+esc(g.id)+'"'+((c.approverGroups||[]).indexOf(g.id)>=0?' checked':'')+dis+'> <span>'+esc(g.name)+'</span></label>'}).join(''):'<span class="dim" style="font-size:13px">owners and admins (create approver groups in Governance to name others)</span>')+'</span></div>'
+    +'<div class="hint">Deploying to production and rolling back are gates: decided by the release approvers (or owners and admins), never by the person who submitted the change when someone else can. Health and smoke URLs must be public https addresses — private networks are refused.</div>';
+}
+async function loadDeploy(){
+  var rs=S.repos||[]; if(!rs.length){ $('s-depbody').innerHTML='<div class="hint" style="margin-top:0">Connect a repository first.</div>'; $('s-depsave').disabled=true; $('s-depdetect').disabled=true; return; }
+  if($('s-deprepo').options.length!==rs.length){ fillRepoSelect('s-deprepo'); $('s-deprepo').onchange=loadDeploy; } $('s-deppick').hidden=rs.length<2;
+  $('s-depsave').disabled=!isAdmin(); $('s-depdetect').disabled=false; $('s-depsugg').innerHTML='';
+  try{ var d=await api(T+S.tid+'/repos/'+encodeURIComponent(depRepoId())+'/deploy'); if(STAB!=='repositories') return;
+    $('s-depstate').textContent=d.config.target==='none'?'not deployed by Sliploop':d.config.target+((d.config.environments||[]).indexOf('staging')>=0?' · staging → production':' · production');
+    $('s-depbody').innerHTML=depForm(d.config,d.groups||[]);
+    $('dep-target').onchange=function(){ $('dep-wf').hidden=$('dep-target').value!=='workflow'; $('dep-go').hidden=$('dep-target').value!=='gitops'; };
+  }catch(e){ if(e.message!=='session expired') setMsg('s-depmsg',e.message,false); }
+}
+$('s-depsave').onclick=function(){ saveAct($('s-depsave'),'s-depmsg',async function(){
+  var smoke=$('dep-smoke').value.split('\n').map(function(l){ return l.trim(); }).filter(Boolean).map(function(l){ var p=l.split(/\s+/); return { url:p[0], expect:Number(p[1]||200) }; });
+  var body={ target:$('dep-target').value, environments:$('dep-staging').checked?['staging','production']:['production'], healthUrl:$('dep-health').value.trim(), smoke:smoke, windowMinutes:$('dep-win').value, measureDays:$('dep-days').value,
+    approverGroups:[].slice.call(document.querySelectorAll('#s-depbody .dep-grp:checked')).map(function(i){return i.value}) };
+  if(body.target==='workflow') body.workflow={ file:$('dep-file').value.trim(), shaInput:$('dep-shain').value.trim(), envInput:$('dep-envin').value.trim() };
+  if(body.target==='gitops') body.gitops={ repo:$('dep-gorepo').value.trim(), path:$('dep-gopath').value.trim(), stagingPath:$('dep-gostg').value.trim(), pattern:$('dep-gopat').value.trim() };
+  await api(T+S.tid+'/repos/'+encodeURIComponent(depRepoId())+'/deploy',body,'PUT'); await loadDeploy(); },'Saved'); };
+$('s-depdetect').onclick=async function(){ var b=$('s-depdetect'); b.disabled=true; setMsg('s-depmsg','Reading the repository…',true);
+  try{ var d=await api(T+S.tid+'/repos/'+encodeURIComponent(depRepoId())+'/deploy/suggestions'); setMsg('s-depmsg',d.error||(d.suggestions.length?'':'Nothing recognisable found — set the target yourself.'),!d.error);
+    $('s-depsugg').innerHTML=d.suggestions.length?'<h3 class="seth">Found in the repository — confirm one</h3>'+d.suggestions.map(function(s,i){ return '<div class="keyrow"><div class="rt">'+esc(s.detail)+'</div>'+(isAdmin()?'<button class="btn sm" data-depuse="'+i+'">Use this</button>':'')+'</div>'; }).join(''):'';
+    document.querySelectorAll('[data-depuse]').forEach(function(x){ x.onclick=function(){ var s=d.suggestions[Number(x.getAttribute('data-depuse'))]; $('dep-target').value=s.target; $('dep-target').onchange(); if(s.workflow) $('dep-file').value=s.workflow.file; if(s.gitops) $('dep-gopath').value=s.gitops.path; setMsg('s-depmsg','Filled in — check it, then Save deploy settings',true); }; });
+  }catch(e){ if(e.message!=='session expired') setMsg('s-depmsg',e.message,false); } b.disabled=false; };
 $('s-ctxbuild').onclick=function(){ saveAct($('s-ctxbuild'),'s-ctxmsg',async function(){ await api(T+S.tid+'/repos/'+encodeURIComponent($('s-ctxrepo').value||S.repoId)+'/index',{}); setTimeout(loadContext,800); },'Rebuilding — this takes a few seconds'); };
 async function loadRepoList(){
   var rs=S.repos||[], insts=(S.gh&&S.gh.installations)||[], admin=isAdmin();
@@ -2730,13 +2809,13 @@ async function loadProducts(){
   }catch(e){ if(e.message!=='session expired') setMsg('pd-msg',e.message,false); }
 }
 function loadRepoTab(){
-  loadContext(); loadEmbeddings(); loadRepoGroups(); loadRepoList(); loadProducts();
+  loadContext(); loadEmbeddings(); loadRepoGroups(); loadRepoList(); loadProducts(); loadDeploy();
   $('s-repo').textContent=S.repo||'not connected';
   $('s-gh').textContent=!S.repo?'—':(S.instKind==='app'?'GitHub App — short-lived, repo-scoped tokens':(S.instKind==='token'?'Personal access token':'disconnected — reconnect'));
   $('s-reconnect').disabled=!isAdmin();
 }
 function loadAccount(){
-  loadLink(); loadWorkspaces().then(drawAccountWorkspaces);
+  loadLink(); loadWorkspaces().then(drawAccountWorkspaces); loadPats(); loadApps();
   api(T+S.tid+'/profile').then(function(d){ $('s-first').value=d.me.firstName||''; $('s-last').value=d.me.lastName||''; $('s-title').value=d.me.title||''; nameFrom('s-namefrom',d.me); }).catch(function(){});
   var u=S.user||{};
   $('s-email').textContent=u.email||'—'; $('s-role').textContent=u.role||'—'; $('s-method').textContent=METHOD[u.authProvider]||METHOD.password;
@@ -2747,6 +2826,30 @@ function loadAccount(){
   $('s-pwtitle').textContent=u.hasPassword?'Change password':'Set a password'; $('s-pwcurwrap').hidden=!u.hasPassword; $('s-pwsave').textContent=u.hasPassword?'Update':'Set password';
   $('s-sessabs').textContent=S.session?fmtDate(S.session.absoluteExpiresAt*1000):'—';
 }
+// Personal access tokens and connected OAuth apps (Settings → Your account).
+async function loadPats(){
+  try{ var d=await api('/v1/me/tokens');
+    $('s-pats').innerHTML=(d.tokens||[]).map(function(t){ return '<div class="keyrow"><div class="rt"><b>'+esc(t.name)+'</b> <span class="mono" style="font-size:11.5px;color:var(--faint)">pat.…'+esc(t.last4)+'</span>'+(t.expired?' <span class="chip mut">expired</span>':'')+'<span class="rs">'+esc((t.scopes||[]).join(' · '))+' · created '+esc(fmtDate(t.createdAt))+' · '+(t.expiresAt?(t.expired?'expired ':'expires ')+esc(fmtDate(t.expiresAt)):'never expires')+' · '+(t.lastUsedAt?'last used '+esc(fmtWhen(t.lastUsedAt)):'never used')+'</span></div><button class="xbtn" data-pat="'+esc(t.id)+'">Revoke</button></div>'; }).join('')||'<div class="hint" style="margin-top:0">No tokens yet.</div>';
+    document.querySelectorAll('#s-pats [data-pat]').forEach(function(b){ b.onclick=async function(){ if(b.textContent!=='Confirm revoke'){ b.textContent='Confirm revoke'; return; } b.disabled=true; try{ await api('/v1/me/tokens/'+encodeURIComponent(b.getAttribute('data-pat')),null,'DELETE'); setMsg('s-patmsg','Token revoked',true); loadPats(); }catch(e){ setMsg('s-patmsg',e.message,false); } }; });
+  }catch(e){ if(e.message!=='session expired') setMsg('s-patmsg',e.message,false); }
+}
+$('s-patadd').onclick=function(){ saveAct($('s-patadd'),'s-patmsg',async function(){
+  var scopes=[]; document.querySelectorAll('#s-patscopes input').forEach(function(c){ if(c.checked) scopes.push(c.value); });
+  var exp=$('s-patexp').value;
+  var d=await api('/v1/me/tokens',{name:$('s-patname').value.trim(),scopes:scopes,expiresInDays:exp?Number(exp):null}); $('s-patname').value='';
+  var box=$('s-patonce'); box.hidden=false; box.innerHTML='<div class="tokenbox"><b>Copy this token now — it will not be shown again.</b><code id="s-pattoken"></code><button class="btn sm" id="s-patcopy">Copy</button></div>';
+  $('s-pattoken').textContent=d.token; $('s-patcopy').onclick=function(){ navigator.clipboard&&navigator.clipboard.writeText(d.token).then(function(){ $('s-patcopy').textContent='Copied'; }); };
+  loadPats();
+},'Token created'); };
+async function loadApps(){
+  var admin=isAdmin(); $('s-appsallw').hidden=!admin;
+  var all=admin&&$('s-appsall').checked;
+  try{ var d=await api('/v1/me/apps'+(all?'?all=1':''));
+    $('s-apps').innerHTML=(d.apps||[]).map(function(a){ return '<div class="keyrow"><div class="rt"><b>'+esc(a.client)+'</b>'+(all?' <span style="font-size:12px;color:var(--faint)">'+esc(a.email)+'</span>':'')+'<span class="rs">'+esc((a.scopes||[]).join(' · '))+' · connected '+esc(fmtDate(a.createdAt))+' · '+(a.lastUsedAt?'last used '+esc(fmtWhen(a.lastUsedAt)):'not used yet')+'</span></div><button class="xbtn" data-app="'+esc(a.id)+'">Disconnect</button></div>'; }).join('')||'<div class="hint" style="margin-top:0">No connected apps. Add Sliploop to Claude.ai or ChatGPT with the connector URL in Settings → Integrations → MCP server.</div>';
+    document.querySelectorAll('#s-apps [data-app]').forEach(function(b){ b.onclick=async function(){ if(b.textContent!=='Confirm disconnect'){ b.textContent='Confirm disconnect'; return; } b.disabled=true; try{ await api('/v1/me/apps/'+encodeURIComponent(b.getAttribute('data-app')),null,'DELETE'); setMsg('s-appsmsg','Disconnected',true); loadApps(); }catch(e){ setMsg('s-appsmsg',e.message,false); } }; });
+  }catch(e){ if(e.message!=='session expired') setMsg('s-appsmsg',e.message,false); }
+}
+$('s-appsall').onchange=function(){ loadApps(); };
 var GROUPS=[];
 $('s-grpadd').onclick=function(){ saveAct($('s-grpadd'),'s-grpmsg',async function(){ await api(T+S.tid+'/groups',{name:$('s-grpname').value.trim(),members:[]}); $('s-grpname').value=''; await loadGov(); },'Group created — tick its members and save'); };
 async function loadGov(){
@@ -2959,12 +3062,12 @@ async function loadBilling(){
     $('s-credits').textContent=Number(d.balance||0).toLocaleString()+' credits';
     $('s-topup').textContent=d.topUpAvailable?'Top-ups are enabled on this deployment.':'Top-ups are not enabled on this deployment. Every workspace starts with starter credits; runs debit the wallet by tokens used (input served from the model\'s cache counts at a tenth).';
     $('s-packs').hidden=!(d.packs&&d.packs.length&&isAdmin());
-    $('s-packs').innerHTML=(d.packs||[]).map(function(p){ return '<button class="btn" data-pack="'+p.amountInr+'">Add '+Number(p.credits).toLocaleString()+' credits · ₹'+Number(p.amountInr).toLocaleString('en-IN')+'</button>'; }).join('');
+    $('s-packs').innerHTML=(d.packs||[]).map(function(p){ return '<button class="btn" data-pack="'+p.amountInr+'">₹'+Number(p.amountInr).toLocaleString('en-IN')+' · '+Number(p.credits).toLocaleString('en-IN')+' credits (≈'+(p.tokens?(p.tokens>=1e6?(p.tokens/1e6).toFixed(1)+'M':Math.round(p.tokens/1e3)+'k'):'?')+' tokens)</button>'; }).join('');
     document.querySelectorAll('#s-packs [data-pack]').forEach(function(b){ b.onclick=function(){ topUp(Number(b.getAttribute('data-pack')),b); }; });
     $('s-ledger').innerHTML=(d.entries||[]).map(function(e){ return '<div class="lrow"><div class="rt" style="flex:1;min-width:0;overflow-wrap:anywhere">'+esc(e.ref)+'<span class="rs" style="display:block;font-size:11.5px;color:var(--faint)">'+esc(fmtWhen(e.at))+' · balance '+Number(e.balance).toLocaleString()+'</span></div><span class="d '+(e.delta<0?'neg':'pos')+'">'+(e.delta>0?'+':'')+Number(e.delta).toLocaleString()+'</span></div>'; }).join('')||'<div class="hint" style="margin-top:0">No activity yet.</div>';
   }catch(e){ if(e.message!=='session expired') $('s-ledger').innerHTML='<div class="setmsg err">'+esc(e.message)+'</div>'; }
 }
-var AUDIT_LABEL={'workitem.stopped':'stopped a step','workitem.closed':'closed a work item','workitem.reopened':'reopened a work item','workitem.restarted':'started a work item again','group.created':'created an approver group','group.updated':'changed an approver group','group.deleted':'deleted an approver group','gate_groups.updated':'set approvers for a repository or work item','embeddings.updated':'changed the embeddings provider','audit.exported':'exported the audit log','chat.linked':'linked a chat identity','billing.plan':'bought a plan','member.invited':'invited a teammate','member.joined':'joined the workspace','member.role':'changed a role','member.removed':'removed a member','schedule.created':'added a schedule','schedule.removed':'removed a schedule','integration.updated':'changed an integration','proposal.dismissed':'dismissed a proposal','product.created':'started a new product','billing.topup':'topped up credits','workitem.prd_edited':'edited a PRD','workitem.submitted':'submitted work','workitem.gate':'decided a gate','workitem.answer':'answered questions','workitem.message':'sent a message','workitem.revise':'revised a stage','workitem.defer':'deferred a requirement','governance.updated':'changed governance','rule.added':'added a rule','rule.removed':'removed a rule','apikey.created':'created an API key','apikey.revoked':'revoked an API key'};
+var AUDIT_LABEL={'workitem.stopped':'stopped a step','workitem.closed':'closed a work item','workitem.reopened':'reopened a work item','workitem.restarted':'started a work item again','group.created':'created an approver group','group.updated':'changed an approver group','group.deleted':'deleted an approver group','gate_groups.updated':'set approvers for a repository or work item','embeddings.updated':'changed the embeddings provider','audit.exported':'exported the audit log','chat.linked':'linked a chat identity','billing.plan':'bought a plan','member.invited':'invited a teammate','member.joined':'joined the workspace','member.role':'changed a role','member.removed':'removed a member','schedule.created':'added a schedule','schedule.removed':'removed a schedule','integration.updated':'changed an integration','proposal.dismissed':'dismissed a proposal','product.created':'started a new product','billing.topup':'topped up credits','workitem.prd_edited':'edited a PRD','workitem.submitted':'submitted work','workitem.gate':'decided a gate','workitem.answer':'answered questions','workitem.message':'sent a message','workitem.revise':'revised a stage','workitem.defer':'deferred a requirement','governance.updated':'changed governance','rule.added':'added a rule','rule.removed':'removed a rule','apikey.created':'created an API key','apikey.revoked':'revoked an API key','pat.created':'created a personal access token','pat.revoked':'revoked a personal access token','oauth.authorized':'connected an app','oauth.revoked':'disconnected an app'};
 var AU_NEXT=null;
 function auParams(){ var u=new URLSearchParams(); var q=$('au-q').value.trim(), a=$('au-action').value, f=$('au-from').value, t=$('au-to').value; if(q) u.set('q',q); if(a) u.set('action',a); if(f) u.set('from',f); if(t) u.set('to',t); return u; }
 async function loadAudit(more){
@@ -3257,6 +3360,14 @@ async function loadAnalytics(){
     var tile=function(v,l,sub){ return '<div class="card stat"><div class="n mono">'+v+'</div><div class="l">'+esc(l)+(sub?'<br><span style="color:var(--faint)">'+esc(sub)+'</span>':'')+'</div></div>'; };
     var lead=d.leadTimeHours==null?'—':(d.leadTimeHours<1?Math.max(1,Math.round(d.leadTimeHours*60))+' min':d.leadTimeHours<48?d.leadTimeHours.toFixed(1)+' h':(d.leadTimeHours/24).toFixed(1)+' d');
     var h='<div class="grid g4" style="margin-bottom:16px">'+tile(d.shipped,'Shipped',d.workItems+' work items · '+d.inFlight+' in flight')+tile(lead,'Lead time',lead==='—'?'appears once a work item is shipped (merged and confirmed)':'request → shipped, median')+tile(d.autonomyRate==null?'—':d.autonomyRate+'%','Autonomy rate',d.autonomyRate==null?'appears once a work item is shipped':'shipped without rework')+tile(d.tokensPerStep==null?'—':d.tokensPerStep.toLocaleString(),'Tokens per step',d.tokens.toLocaleString()+' in total')+'</div>';
+    var dr=a.dora;
+    if(dr){ var hrs=function(x){ return x==null?'—':x<1?Math.max(1,Math.round(x*60))+' min':x<48?Number(x).toFixed(1)+' h':(x/24).toFixed(1)+' d'; };
+      h+='<div class="card" style="margin-bottom:16px"><div class="section-h"><h2>Delivery performance (DORA)</h2><span class="tag" style="margin:0 0 0 auto">from the releases Sliploop ran and observed</span></div><div class="grid g4">'
+        +'<div class="mcard"><div class="v">'+(dr.deploysPerWeek==null?'—':esc(String(dr.deploysPerWeek)))+'</div><div class="l">Production deploys per week<br><span class="dim">'+dr.deploysLast30d+' in the last 30 days</span></div></div>'
+        +'<div class="mcard"><div class="v">'+hrs(dr.leadTimeHours)+'</div><div class="l">Lead time to production<br><span class="dim">request → production, median</span></div></div>'
+        +'<div class="mcard"><div class="v">'+(dr.changeFailureRate==null?'—':dr.changeFailureRate+'%')+'</div><div class="l">Change failure rate<br><span class="dim">'+dr.failed+' of '+dr.productionDeploys+' failed verification or were rolled back</span></div></div>'
+        +'<div class="mcard"><div class="v">'+hrs(dr.timeToRestoreHours)+'</div><div class="l">Time to restore<br><span class="dim">failure → rollback done, median</span></div></div></div><div class="hint">'+esc(dr.note)+'</div>'
+        +((a.releases||[]).length?'<table class="ctable" style="margin-top:10px"><tr><th>Release</th><th>State</th><th>Analytics</th></tr>'+a.releases.map(function(r){ return '<tr data-wid="'+esc(r.id)+'" style="cursor:pointer"><td>'+esc(r.title)+' <span class="mono dim">'+esc(r.sha)+'</span></td><td>'+esc(RELEASE_LABEL[r.state]||r.state)+'</td><td>'+esc(r.verdict?VERDICT_LABEL[r.verdict]:'—')+'</td></tr>'; }).join('')+'</table>':'')+'</div>'; }
     h+='<div class="card" style="margin-bottom:16px"><div class="section-h"><h2>Context efficiency</h2><span class="tag" style="margin:0 0 0 auto">input tokens should stay flat as the repository grows</span></div><div class="grid g4"><div class="mcard"><div class="v">'+(d.inputTokensPerStep==null?'—':d.inputTokensPerStep.toLocaleString())+'</div><div class="l">Input tokens per step</div>'+spark(d.inputTrend||[],null)+'</div><div class="mcard"><div class="v">'+(d.cachedShare==null?'—':d.cachedShare+'%')+'</div><div class="l">of input served from the provider\'s prompt cache</div></div></div><div class="hint">Each stage starts from the repository index and the files relevant to its work item instead of exploring the codebase. See Settings → Repositories for what is indexed.</div></div>';
     h+='<div class="card" style="margin-bottom:16px"><div class="section-h"><h2>Insights &amp; proposals</h2><span class="tag" style="margin:0 0 0 auto">read from your numbers</span></div>'
       +(a.proposals.length?a.proposals.map(function(p){ return '<div class="prop"><b>'+esc(p.title)+'</b><p>'+esc(p.why)+'</p><p style="font-family:var(--font-m);font-size:12px">'+esc(p.evidence)+'</p><div class="actions" style="margin-top:10px"><button class="btn pri sm" data-papprove="'+esc(p.id)+'">Approve → open the PRD gate</button><button class="btn sm" data-pdismiss="'+esc(p.id)+'">Dismiss</button></div></div>'; }).join('')
@@ -3331,22 +3442,23 @@ async function loadScheds(){
 }
 $('s-schadd').onclick=function(){ saveAct($('s-schadd'),'s-schmsg',async function(){ await api(T+S.tid+'/schedules',{intent:$('s-schintent').value.trim(),everyHours:Number($('s-schevery').value),repoId:$('s-schrepo').value}); $('s-schintent').value=''; loadScheds(); },'Schedule added'); };
 async function loadInteg(){
-  var admin=isAdmin(); ['s-notifyurl','s-notifysave','s-notifyoff','s-slacksecret','s-slacksave'].forEach(function(id){ $(id).disabled=!admin; });
+  var admin=isAdmin(); ['s-notifyurl','s-notifysave','s-notifyoff','s-slacksecret','s-slacksave','s-slackbot','s-slackbotsave'].forEach(function(id){ $(id).disabled=!admin; });
   try{ var d=await api(T+S.tid+'/integrations');
-    $('s-notify').textContent=d.notify?(d.notify.kind==='slack'?'Slack':'Teams')+' · '+d.notify.host:'not connected';
-    $('s-slackurl').textContent=d.slack.commandUrl; $('s-slackstate').textContent=d.slack.signingSecretSet?'saved (encrypted)':'not set';
+    $('s-notify').textContent=d.notify?(d.notify.kind==='slack'?'Slack':'Teams')+' · '+d.notify.host+(d.notify.lastError?' — last notice failed '+fmtWhen(d.notify.lastError.at)+' ('+d.notify.lastError.why+'). Check the webhook still exists, then send a test.':''):'not connected';
+    $('s-slackurl').textContent=d.slack.commandUrl; $('s-slackstate').textContent=d.slack.signingSecretSet?'saved (encrypted)':'not set'; $('s-slackinteract').textContent=d.slack.interactUrl||''; $('s-slackevents').textContent=d.slack.eventsUrl||''; $('s-slackmanifest').textContent=d.slack.manifest||''; $('s-slackbotstate').textContent=d.slack.botTokenSet?'saved (encrypted)':'not set';
     $('s-teamsurl').textContent=d.teams.webhookUrl; $('s-teamsstate').textContent=d.teams.secretSet?'saved (encrypted)':'not set';
     $('s-linearurl').textContent=d.linear.webhookUrl; $('s-linearstate').textContent=d.linear.secretSet?'connected':'not set'; $('s-jirastate').textContent=d.jira.tokenSet?'a URL is active':'not set';
     ['s-teamssecret','s-teamssave','s-linearsecret','s-linearsave','s-jiragen','s-srcadd'].forEach(function(id){ $(id).disabled=!admin; });
     loadSources();
-    $('s-mcp').textContent='# Streamable HTTP MCP server\nURL:     '+d.mcp.url+'\nHeader:  Authorization: Bearer <workspace API key>\nTools:   start_run · get_run · list_runs\n\n# e.g. Claude Code\nclaude mcp add --transport http sliploop '+d.mcp.url+' --header "Authorization: Bearer $SLIPLOOP_API_KEY"';
+    $('s-mcp').textContent='# Connector URL (OAuth: Claude.ai, Claude Desktop, ChatGPT)\n'+d.mcp.url+'\n\n# Claude.ai / Claude Desktop\nSettings → Connectors → Add custom connector → paste the URL → Connect → approve in Sliploop\n\n# ChatGPT\nSettings → Apps & Connectors → Create (developer mode) → paste the URL → OAuth → approve in Sliploop\n\n# Claude Code (a header: personal access token, or a workspace API key for start + read only)\nclaude mcp add --transport http sliploop '+d.mcp.url+' --header "Authorization: Bearer $SLIPLOOP_TOKEN"\n\nTools: start_run · list_runs · get_run · get_events · list_repos · send_message · answer_questions · cancel_run · decide_gate · merge_pr';
     $('s-ingest').textContent='# a production problem → a gated fix (Auto-fix)\ncurl -X POST '+d.signals.url+' -H "Authorization: Bearer $SLIPLOOP_API_KEY" -H "Content-Type: application/json" \\\n  -d \'{"title":"Token auto-refresh failed","detail":"<log lines>","source":"log daemon","occurrences":1204}\'\n\n# a product number → tracked against its target (Analytics)\ncurl -X POST '+d.metrics.url+' -H "Authorization: Bearer $SLIPLOOP_API_KEY" -H "Content-Type: application/json" \\\n  -d \'{"name":"email_open_rate","label":"Weekly email opens","unit":"%","value":38,"target":25}\'';
   }catch(e){ if(e.message!=='session expired') setMsg('s-notifymsg',e.message,false); }
 }
 $('s-notifysave').onclick=function(){ saveAct($('s-notifysave'),'s-notifymsg',async function(){ var v=$('s-notifyurl').value.trim(); if(!v) throw new Error('Paste the webhook URL first'); await api(T+S.tid+'/integrations',{notifyUrl:v,test:true}); $('s-notifyurl').value=''; loadInteg(); },'Connected — a test message was posted to the channel'); };
 $('s-notifyoff').onclick=function(){ saveAct($('s-notifyoff'),'s-notifymsg',async function(){ await api(T+S.tid+'/integrations',{notifyUrl:''}); loadInteg(); },'Notifications turned off'); };
-$('s-slacksave').onclick=function(){ saveAct($('s-slacksave'),'s-slackmsg',async function(){ await api(T+S.tid+'/integrations',{slackSigningSecret:$('s-slacksecret').value.trim()}); $('s-slacksecret').value=''; loadInteg(); },'Signing secret saved'); };
-$('s-teamssave').onclick=function(){ saveAct($('s-teamssave'),'s-teamsmsg',async function(){ await api(T+S.tid+'/integrations',{teamsSecret:$('s-teamssecret').value.trim()}); $('s-teamssecret').value=''; loadInteg(); },'Security token saved'); };
+$('s-slacksave').onclick=function(){ saveAct($('s-slacksave'),'s-slackmsg',async function(){ await api(T+S.tid+'/integrations',{slackSigningSecret:$('s-slacksecret').value.trim()}); $('s-slacksecret').value=''; loadInteg(); },$('s-slacksecret').value.trim()?'Signing secret saved':'Slash command switched off'); };
+$('s-slackbotsave').onclick=function(){ var v=$('s-slackbot').value.trim(); saveAct($('s-slackbotsave'),'s-slackmsg',async function(){ await api(T+S.tid+'/integrations',{slackBotToken:v}); $('s-slackbot').value=''; loadInteg(); },v?'Bot token saved':'Bot token removed'); };
+$('s-teamssave').onclick=function(){ saveAct($('s-teamssave'),'s-teamsmsg',async function(){ await api(T+S.tid+'/integrations',{teamsSecret:$('s-teamssecret').value.trim()}); $('s-teamssecret').value=''; loadInteg(); },$('s-teamssecret').value.trim()?'Security token saved':'Teams command switched off'); };
 $('s-linearsave').onclick=function(){ saveAct($('s-linearsave'),'s-ticketmsg',async function(){ await api(T+S.tid+'/integrations',{linearSecret:$('s-linearsecret').value.trim()}); $('s-linearsecret').value=''; loadInteg(); },'Linear connected'); };
 $('s-jiragen').onclick=function(){ saveAct($('s-jiragen'),'s-ticketmsg',async function(){ var d=await api(T+S.tid+'/integrations',{jira:'rotate'});
   var box=$('s-jiraonce'); box.hidden=false; box.innerHTML='<div class="tokenbox"><b>Copy this URL into Jira now — it will not be shown again.</b><code id="s-jiraurl"></code><button class="btn sm" id="s-jiracopy">Copy</button></div>';
@@ -3366,16 +3478,18 @@ var LINK_CODE=(function(){ var c=new URLSearchParams(location.search).get('link'
 async function loadLink(){
   if(!LINK_CODE){ $('s-linkcard').hidden=true; return; }
   try{ var d=await api(T+S.tid+'/chat-link/'+LINK_CODE); $('s-linkcard').hidden=STAB!=='account';
-    $('s-linktext').textContent='Link the '+(d.platform==='slack'?'Slack':'Teams')+' user "'+d.name+'" to '+S.email+'? Commands they send from chat will then act as you — including approving gates you are allowed to approve.';
+    $('s-linktext').textContent='Link the '+(d.platform==='slack'?'Slack':'Teams')+' user "'+d.name+'" (ID '+(d.id||'?')+(d.team?', '+(d.platform==='slack'?'workspace ':'tenant ')+d.team:'')+') to '+S.email+'? Only do this if you sent `link` yourself. Commands they send from chat will then act as you — including approving gates you are allowed to approve.';
   }catch(e){ $('s-linkcard').hidden=STAB!=='account'; $('s-linktext').textContent=e.message; $('s-linkgo').hidden=true; }
 }
 $('s-linkgo').onclick=function(){ saveAct($('s-linkgo'),'s-linkmsg',async function(){ await api(T+S.tid+'/chat-link/'+LINK_CODE,{}); LINK_CODE=null; $('s-linkgo').hidden=true; history.replaceState(null,'','/app/settings/account'); },'Linked — go back to chat and try the command again'); };
 async function loadPlans(){
   try{ var d=await api(T+S.tid+'/billing/plans'), admin=isAdmin();
     $('s-plancur').textContent=d.current==='team'?'Team · until '+fmtDate(d.until):'Free';
-    $('s-plans').innerHTML=d.plans.map(function(p){ var cur=p.id===d.current, inuse=p.id==='managed'&&d.model==='managed';
-      var btn=p.action==='buy'?(admin?'<button class="btn pri sm" data-plan="buy">Buy 30 days</button>':'<span class="hint" style="margin:0">Ask an owner to upgrade</span>'):p.action==='contact'?'<a class="btn sm" href="/contact?topic=sales" target="_blank" rel="noopener">Talk to us</a>':p.action==='remove-key'?'<span class="hint" style="margin:0">Using your own model key. Remove it in Settings → Models to run on ours.</span>':'';
+    $('s-plans').innerHTML=d.plans.map(function(p){ var cur=p.id===d.current, inuse=p.id==='credits'&&d.model==='managed';
+      var buyBtns=(p.periods||[]).map(function(x,i){ return '<button class="btn '+(i?'':'pri ')+'sm" data-plan="'+esc(x.id)+'">'+(p.action==='extend'?'Add ':'Buy ')+esc(x.label)+' · ₹'+Number(x.inr).toLocaleString('en-IN')+'</button>'; }).join(' ');
+      var btn=(p.action==='buy'||p.action==='extend')?(admin?buyBtns:'<span class="hint" style="margin:0">Ask an owner to upgrade</span>'):p.action==='contact'?'<a class="btn sm" href="/contact?topic=sales" target="_blank" rel="noopener">Talk to us</a>':p.action==='remove-key'?'<span class="hint" style="margin:0">Using your own model key. Remove it in Settings → Models to run on ours.</span>':'';
       return '<div class="mcard"'+(cur?' style="border-color:var(--accent)"':'')+'><div class="l" style="margin:0;font-weight:700;color:var(--fg);font-size:14px">'+esc(p.label)+(cur?' <span class="chip good" style="margin-left:6px">your plan</span>':inuse?' <span class="chip mut" style="margin-left:6px" title="How model calls are paid — on any plan">model calls billed here</span>':'')+'</div><div class="v" style="font-size:18px;margin-top:6px">'+esc(p.price)+'</div><ul style="margin:8px 0 10px;padding-left:18px;font-size:12.5px;color:var(--muted)">'+p.points.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul>'+btn+'</div>'; }).join('');
+    if(d.contact) $('s-plans').insertAdjacentHTML('beforeend','<div class="hint" style="grid-column:1/-1;margin-top:4px">'+esc(d.contact)+' <a href="/contact?topic=sales" target="_blank" rel="noopener">Contact us</a></div>');
     document.querySelectorAll('#s-plans [data-plan]').forEach(function(b){ b.onclick=function(){ buyPlan(b); }; });
   }catch(e){ if(e.message!=='session expired') setMsg('s-planmsg',e.message,false); }
 }
@@ -3389,7 +3503,8 @@ async function rzpOpen(o,description,done){
       catch(e){ done(null,e); } }}).open();
 }
 async function buyPlan(btn){ setMsg('s-planmsg',''); btn.disabled=true;
-  try{ var o=await api(T+S.tid+'/billing/subscribe',{}); await rzpOpen(o,'Team plan · 30 days',function(r,e){ if(e) setMsg('s-planmsg',e.message,false); else { setMsg('s-planmsg','Team plan active',true); loadPlans(); } }); }
+  var year=btn.getAttribute('data-plan')==='year';
+  try{ var o=await api(T+S.tid+'/billing/subscribe',{period:year?'year':'month'}); await rzpOpen(o,'Team plan · '+(year?'12 months':'30 days'),function(r,e){ if(e) setMsg('s-planmsg',e.message,false); else { setMsg('s-planmsg','Team plan active',true); loadPlans(); } }); }
   catch(e){ if(e.message!=='session expired') setMsg('s-planmsg',e.message,false); }
   btn.disabled=false; }
 async function loadLeads(){
@@ -3403,7 +3518,7 @@ async function topUp(amountInr,btn){ setMsg('s-topupmsg',''); btn.disabled=true;
   btn.disabled=false; }
 
 // ---- tasks ----
-var STATUS_META={closed:['mut','closed'],running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused']};
+var STATUS_META={closed:['mut','closed'],running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused'],deploying:['acc','deploying'],measuring:['acc','measuring']};
 function statusChip(st){ var m=STATUS_META[st]||['mut',st||'—']; return '<span class="chip '+m[0]+'">'+(m[0]==='mut'?'':'<span class="dot" style="background:var(--'+(m[0]==='acc'?'accent':m[0])+')"></span> ')+esc(m[1])+'</span>'; }
 function prOf(u){ return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
 // CI on the pull request, as one line: shown wherever someone is about to approve or merge it.
@@ -3515,10 +3630,14 @@ $('n-go').onclick=async function(){ var btn=$('n-go'); $('n-err').textContent=''
 // ---- run console ----
 var STAGE_LABEL={triage:'Triage',research:'Research',prd:'PRD',ux:'UX / UI',dev:'Dev',fix:'Fix',testing:'Test',deploy:'Deploy',analytics:'Analytics',gtm:'GTM',infra_plan:'Infra plan',infra_change:'Infra change',infra_verify:'Infra verify',infra_apply:'Infra apply'};
 function sl(s){ s=String(s||''); return STAGE_LABEL[s]||(s.charAt(0).toUpperCase()+s.slice(1).replace(/_/g,' ')); }
-var GATE_LABEL={prd_approval:'PRD approval',design_approval:'Design approval',metrics_approval:'Metrics approval',gtm_approval:'GTM approval',pr_approval:'Pull-request approval',infra_plan_approval:'Infra plan approval',coverage_review:'Requirements coverage review',merge_confirmation:'Merge confirmation'};
+var GATE_LABEL={prd_approval:'PRD approval',design_approval:'Design approval',metrics_approval:'Metrics approval',gtm_approval:'GTM approval',pr_approval:'Pull-request approval',infra_plan_approval:'Infra plan approval',coverage_review:'Requirements coverage review',merge_confirmation:'Merge confirmation',deploy_approval:'Deploy to production',rollback:'Rollback'};
+/* What a release is doing, in words. */
+var RELEASE_LABEL={not_deployed:'merged — not deployed by Sliploop',staging:'deploying to staging',awaiting_production:'awaiting production approval',production:'deploying to production',verified:'deployed · verified',unverified:'deployed · not verified',failed:'release failed',rolled_back:'rolled back',blocked:'release blocked'};
+var ENV_LABEL={pending:'not started',awaiting_approval:'awaiting approval',held:'held',deploying:'deploying',verifying:'verifying',verified:'verified',inconclusive:'deployed · inconclusive',failed:'failed',rolling_back:'rolling back',rolled_back:'rolled back'};
+var VERDICT_LABEL={improved:'improved',no_change:'no change',regressed:'regressed',not_enough_data:'not enough data'};
 function gateLabel(k){ return GATE_LABEL[k]||String(k||'').replace(/_/g,' '); }
 var GATED={prd:1,ux:1,deploy:1,gtm:1,infra_plan:1,infra_apply:1};
-var TABS=[['overview','Overview'],['logs','Logs'],['reasoning','Reasoning'],['changes','Changes'],['tests','Tests'],['quality','Quality'],['coverage','Coverage'],['cost','Cost']];
+var TABS=[['overview','Overview'],['logs','Logs'],['reasoning','Reasoning'],['changes','Changes'],['tests','Tests'],['release','Release'],['quality','Quality'],['coverage','Coverage'],['cost','Cost']];
 var MILESTONES={stage_start:1,stage_done:1,stage_skip:1,gate_open:1,gate_decided:1,needs_input:1,error:1,'run.finished':1,'run.error':1,'run.started':1,'obs.quality.scored':1,'obs.coverage.checked':1,'obs.requirements.extracted':1,'obs.requirement.deferred':1,'obs.branch.pushed':1,'obs.clarify.asked':1};
 var C=null;   // the open work item: {wid, view, events, lastN, es, sel, tab, pipe, follow, ...}
 function fmtDur(ms){ if(ms==null||ms<0||isNaN(ms)) return ''; var s=Math.round(ms/1000); if(s<60) return s+'s'; var m=Math.floor(s/60); if(m<60) return m+'m '+('0'+(s%60)).slice(-2)+'s'; var h=Math.floor(m/60); return h+'h '+('0'+(m%60)).slice(-2)+'m'; }
@@ -3616,7 +3735,7 @@ function stageState(s){
   var v=C.view, e=v.engine; if(!e) return s==='triage'&&isRunning()?'running':'pending';
   if(v.status==='done') return 'passed';
   var path=v.path, i=path.indexOf(s), cur=path.indexOf(e.status.stage);
-  if(i===cur){ var st=e.status.state; return st==='pending'?(isRunning()?'running':'pending'):st==='running'&&!isRunning()?'pending':st; }
+  if(i===cur){ var st=e.status.state; if(st==='releasing'||st==='measuring') return 'running'; return st==='pending'?(isRunning()?'running':'pending'):st==='running'&&!isRunning()?'pending':st; }
   return i<cur?'passed':'pending';
 }
 /** Per-stage working time and time spent waiting on a human, from the event trail. */
@@ -3644,7 +3763,8 @@ function artLine(s){
   if(s==='ux') return e.design?'design spec':'screens + spec';
   if(s==='dev'||s==='fix') return e.dev?(e.dev.filesTouched||[]).length+' file'+((e.dev.filesTouched||[]).length===1?'':'s')+' changed':'code on a branch';
   if(s==='testing') return e.tests?(e.tests.verdict==='green'?'passed':'failed')+' · '+e.tests.functional.passed+' ok / '+e.tests.functional.failed+' failed':'verification';
-  if(s==='deploy') return prOf(e.deploy&&e.deploy.prUrl)?(e.deploy.mergedBy?'merged':'PR open'):'pull request';
+  if(s==='deploy') return e.release?(RELEASE_LABEL[e.release.state]||e.release.state):prOf(e.deploy&&e.deploy.prUrl)?(e.deploy.mergedBy?'merged':'PR open'):'pull request';
+  if(s==='analytics') return e.analyticsResult?(e.analyticsResult.state==='measuring'?'measuring until '+fmtWhen(e.analyticsResult.windowEndsAt):(VERDICT_LABEL[e.analyticsResult.verdict]||'measured')):'measure the release';
   if(s==='research') return e.research?'findings':'investigation';
   return '';
 }
@@ -3717,6 +3837,8 @@ function renderDag(){
     $('c-dag').innerHTML='<div class="flow">'+v.path.map(function(s,i){
       var st=stageState(s), q=e.quality&&e.quality[s], badge='';
       if(s==='deploy'&&st==='awaiting_gate'&&v.gate&&v.gate.kind==='merge_confirmation') badge='<em>PR open</em>';
+      else if(s==='deploy'&&e.release) badge='<em class="'+(e.release.state==='verified'?'ok':['failed','rolled_back','blocked'].indexOf(e.release.state)>=0?'bad':'')+'">'+esc(RELEASE_LABEL[e.release.state]||e.release.state)+'</em>';
+      else if(s==='analytics'&&e.analyticsResult&&e.analyticsResult.verdict) badge='<em class="'+(e.analyticsResult.verdict==='improved'?'ok':e.analyticsResult.verdict==='regressed'?'bad':'')+'">'+esc(VERDICT_LABEL[e.analyticsResult.verdict])+'</em>';
       else if((s==='testing'||s==='infra_verify')&&st==='passed'&&e.tests) badge='<em class="'+(e.tests.verdict==='green'?'ok':'bad')+'">'+(e.tests.verdict==='green'?'pass':'fail')+'</em>';
       else if(q) badge='<em>Q'+q.score+'</em>';
       return (i?'<span class="arr">→</span>':'')+'<button class="fnode s-'+esc(st)+(C.sel===s?' sel':'')+'" data-stage="'+esc(s)+'" title="'+esc(sl(s)+' · '+st.replace(/_/g,' '))+'">'+(st==='running'?'<span class="spin"></span>':st==='passed'?'✓':st==='failed'?'✕':st==='awaiting_gate'||st==='awaiting_input'?'⏸':'○')+' '+esc(sl(s))+badge+'</button>';
@@ -3749,6 +3871,7 @@ function renderTab(){
   if(C.tab==='quality'){ pane.innerHTML=qualityHtml(e.quality&&e.quality[s],s,st); return; }
   if(C.tab==='coverage'){ pane.innerHTML=coverageHtml(e,s); bindCoverage(); return; }
   if(C.tab==='cost'){ pane.innerHTML=costHtml(e); return; }
+  if(C.tab==='release'){ pane.innerHTML=releaseHtml(e); bindRelease(); return; }
 }
 function stageWho(s,e,tm){
   var dec=null; for(var i=C.events.length-1;i>=0;i--){ var x=C.events[i]; if(x.type==='obs.gate.decided'||x.type==='gate_decided'){ var p=(x.payload&&(x.payload.payload||x.payload))||{}; if(p.stage===s){ dec={by:p.by,decision:p.decision,at:x.ts}; break; } } }
@@ -3777,8 +3900,10 @@ function overviewHtml(s,e,st){
   else if((s==='dev'||s==='fix')&&e.dev){ h+='<p class="lead" style="font-size:13.5px">'+esc(e.dev.diffSummary||'')+'</p>'+(e.dev.rootCause?'<div class="dlabel">Root cause</div><p class="lead" style="font-size:13px">'+esc(e.dev.rootCause)+'</p>':'')+listHtml('Files changed',e.dev.filesTouched)+(e.dev.branch?kv('Branch','<span class="mono">'+esc(e.dev.branch)+'</span>'):'')+(e.dev.infraNeed&&e.dev.infraNeed.required?kv('Infra needed',esc(e.dev.infraNeed.summary||e.dev.infraNeed.kinds.join(', '))):'')+'<div class="actions"><button class="btn sm" data-goto="changes">View the diff</button></div>'; }
   else if(s==='testing'&&e.tests){ h+=testsHtml(e)+'<div class="actions"><button class="btn sm" data-goto="logs">View the test commands</button></div>'; }
   else if(s==='deploy'){ var pr=prOf(e.deploy&&e.deploy.prUrl);
-    h+=(pr?'<a class="btn pri" href="'+esc(pr)+'" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:10px">Open the pull request ↗</a>':'<p class="lead" style="font-size:13.5px">The pull request opens when the PR gate is approved. Nothing is merged by the platform.</p>')
-      +(e.deploy&&e.deploy.approvedBy?kv('PR approved by',esc(e.deploy.approvedBy)):'')+(e.deploy&&e.deploy.mergedBy?kv('Merged — confirmed by',esc(e.deploy.mergedBy)+' · '+esc(fmtWhen(e.deploy.mergedAt))):'')+(e.deploy&&e.deploy.rolledBack?kv('Rolled back','yes'):''); }
+    h+=(pr?'<a class="btn pri" href="'+esc(pr)+'" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:10px">Open the pull request ↗</a>':'<p class="lead" style="font-size:13.5px">When Deploy runs, a draft pull request is opened on GitHub and held at the pull-request gate for review. Nothing is merged without a person.</p>')
+      +(e.deploy&&e.deploy.approvedBy?kv('PR approved by',esc(e.deploy.approvedBy)):'')+(e.deploy&&e.deploy.mergedBy?kv('Merged — confirmed by',esc(e.deploy.mergedBy)+' · '+esc(fmtWhen(e.deploy.mergedAt))):'')+(e.deploy&&e.deploy.rolledBack?kv('Rolled back','yes'):'')
+      +(e.release?kv('Release','<span>'+esc(RELEASE_LABEL[e.release.state]||e.release.state)+'</span>')+(e.release.note?'<p class="lead" style="font-size:13px">'+esc(e.release.note)+'</p>':'')+'<div class="actions"><button class="btn sm" data-goto="release">Open the release</button></div>':''); }
+  else if(s==='analytics'&&e.analyticsResult){ h+=analyticsHtml(e.analyticsResult); }
   else h+='<p class="lead" style="font-size:13.5px">'+(st==='running'?'Working…':'No artifact recorded for this stage.')+'</p>';
   h+=memUsedHtml(s);
   var ku=C.view&&C.view.knowledgeUsed; if(ku&&ku.files&&ku.files.length&&s===(C.view.reached||[])[0]) h+='<div class="dlabel" style="margin-top:14px">Knowledge files given to this work item <span class="dim">· ~'+ku.tokens+' tokens</span></div><div class="hint" style="margin-top:4px">'+ku.files.map(esc).join(' · ')+'</div>';
@@ -3792,6 +3917,48 @@ function bindOverview(){
   on('p-save',async function(b){ b.disabled=true; setMsg('p-msg','');
     try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/prd',{problem:$('p-problem').value,acceptanceCriteria:$('p-ac').value.split('\n'),outOfScope:$('p-oos').value.split('\n')}); C.editPrd=false; refetch(0); setTimeout(function(){ if(C) renderTab(); },400); }
     catch(e){ b.disabled=false; if(e.message!=='session expired') setMsg('p-msg',e.message,false); } }); document.querySelectorAll('#c-tabpane [data-goto]').forEach(function(b){ b.onclick=function(){ C.tab=b.getAttribute('data-goto'); renderTabbar(); renderTab(); }; }); }
+/* Release tab: per environment the commit, status, links, times, the verifier's checks and verdict; Roll back / Retry. */
+function checklistHtml(items){
+  return (items||[]).map(function(c){ var cls=c.state==='ok'?'good':c.state==='fail'?'crit':c.state==='warn'?'warn':'mut', mark=c.state==='ok'?'✓':c.state==='fail'?'✕':c.state==='warn'?'!':'?';
+    return '<div class="kv"><span class="k"><span class="chip '+cls+'">'+mark+'</span> '+esc(c.name)+'</span><b style="font-weight:500;text-align:right;overflow-wrap:anywhere">'+esc(c.detail)+'</b></div>'; }).join('');
+}
+function releaseHtml(e){
+  var r=e.release;
+  if(!r) return '<div class="empty">'+(e.deploy&&e.deploy.mergedAt?'Merged. The release record appears in a moment.':'Nothing is released before the pull request is merged. After the merge, this tab shows each environment: the commit, the deploy run, verification and rollback.')+'</div>';
+  var link=function(u,t){ return u&&/^https:\/\//.test(u)?'<a class="prlink" href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(t)+' ↗</a>':''; };
+  var h='<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="chip '+(r.state==='verified'?'good':['failed','rolled_back','blocked'].indexOf(r.state)>=0?'crit':r.state==='not_deployed'||r.state==='unverified'?'mut':'acc')+'">'+esc(RELEASE_LABEL[r.state]||r.state)+'</span><span class="mono" style="font-size:12px">'+esc(r.target)+(r.mergeSha?' · '+esc(String(r.mergeSha).slice(0,7)):'')+'</span></div>';
+  if(r.note) h+='<p class="lead" style="font-size:13px">'+esc(r.note)+'</p>';
+  (r.envs||[]).forEach(function(env){
+    var v=env.verification;
+    h+='<div class="card" style="margin:10px 0;padding:12px"><div class="section-h"><h2 style="font-size:15px">'+esc(env.name)+'</h2><span class="chip '+(env.status==='verified'?'good':env.status==='failed'||env.status==='rolled_back'?'crit':env.status==='inconclusive'||env.status==='held'?'warn':'acc')+'" style="margin-left:auto">'+esc(ENV_LABEL[env.status]||env.status)+'</span></div>'
+      +kv('Commit','<span class="mono">'+esc(String(env.sha||'').slice(0,12))+'</span>')
+      +(env.approvedBy?kv('Authorized by',esc(who(env.approvedBy))):'')+(env.heldBy?kv('Held by',esc(who(env.heldBy))):'')
+      +(env.startedAt?kv('Started',esc(fmtWhen(env.startedAt))):'')+(env.deployedAt?kv('Deployed',esc(fmtWhen(env.deployedAt))):'')+(env.endedAt?kv('Finished',esc(fmtWhen(env.endedAt))):'')
+      +(env.envUrl?kv('Environment',link(env.envUrl,env.envUrl)):'')
+      +(env.runUrl||env.deploymentUrl||env.gitopsPrUrl?'<p style="margin:6px 0">'+link(env.runUrl,'Workflow run'+(env.runId?' #'+env.runId:''))+' '+link(env.deploymentUrl,'Deployment'+(env.deploymentId?' #'+env.deploymentId:''))+' '+link(env.gitopsPrUrl,'GitOps pull request')+'</p>':'')
+      +(env.error?'<p class="gp mono" style="color:var(--crit);overflow-wrap:anywhere">'+esc(env.error)+'</p>':'')
+      +(v?'<div class="dlabel">Verification — '+esc(v.verdict)+(v.final?'':' (watching)')+' · '+esc(fmtWhen(v.at))+'</div>'+checklistHtml(v.checks.map(function(c){ return {name:c.name,state:c.ok===true?'ok':c.ok===false?'fail':'unknown',detail:c.detail}; })):'')
+      +'</div>';
+  });
+  (r.rollbacks||[]).forEach(function(rb){ h+='<div class="kv"><span class="k">Rollback of '+esc(rb.environment)+'</span><b style="font-weight:500">'+esc(rb.state)+(rb.toSha?' · to '+esc(String(rb.toSha).slice(0,7)):'')+' · approved by '+esc(who(rb.approvedBy))+(rb.endedAt?' · done '+esc(fmtWhen(rb.endedAt)):'')+' '+link(rb.runUrl,'run')+link(rb.revertPrUrl,'revert pull request')+'</b></div>'; });
+  var deployed=(r.envs||[]).some(function(x){ return x.deployedAt&&x.status!=='rolled_back'; });
+  var busy=(r.envs||[]).some(function(x){ return x.status==='deploying'||x.status==='verifying'||x.status==='rolling_back'; });
+  h+='<div class="actions">'+(deployed&&!busy&&!(C.view.gate&&C.view.gate.kind==='rollback')?'<button class="btn sm danger" id="r-rollback">Roll back…</button>':'')+(r.state==='blocked'||r.state==='failed'&&(r.envs||[]).some(function(x){return x.status==='failed'&&!x.deployedAt;})?'<button class="btn sm" id="r-retry">Retry the release</button>':'')+'</div><div class="setmsg" id="r-msg"></div>';
+  h+='<p class="hint">Sliploop never holds cloud credentials: the deploy runs in your own pipeline. A rollback is a gate like any other — it re-runs the deploy at the last good commit (workflow) or opens a revert pull request (push, GitOps).</p>';
+  return h;
+}
+function bindRelease(){
+  on('r-rollback',async function(b){ b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/rollback',{}); setMsg('r-msg','Rollback requested — it waits at the rollback gate for a decision.',true); refetch(200); }catch(e){ b.disabled=false; if(e.message!=='session expired') setMsg('r-msg',e.message,false); } });
+  on('r-retry',async function(b){ b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/release-retry',{}); setMsg('r-msg','Retrying…',true); refetch(200); }catch(e){ b.disabled=false; if(e.message!=='session expired') setMsg('r-msg',e.message,false); } });
+}
+/* Analytics & Observability: the baseline at release time, what came after, and the verdict (computed, not judged). */
+function analyticsHtml(a){
+  var h='<p class="lead" style="font-size:13.5px">'+(a.successMetric?'Success metric from the PRD: <b>'+esc(a.successMetric)+'</b>. ':'')+(a.state==='measuring'?'Measuring until '+esc(fmtWhen(a.windowEndsAt))+'.':'Measured '+esc(fmtWhen(a.measuredAt))+' — verdict <b>'+esc(VERDICT_LABEL[a.verdict]||a.verdict||'—')+'</b>.')+'</p>';
+  if(a.metrics&&a.metrics.length) h+='<table class="ctable"><tr><th>Metric</th><th class="n">Baseline</th><th class="n">After</th><th class="n">Change</th><th>Verdict</th></tr>'+a.metrics.map(function(m){ return '<tr><td>'+esc(m.label)+(m.target!=null?' <span class="dim">target '+(m.goodWhen==='below'?'≤':'≥')+' '+esc(String(m.target))+esc(m.unit)+'</span>':'')+'</td><td class="n">'+(m.baseline==null?'—':esc(String(m.baseline))+esc(m.unit))+'</td><td class="n">'+(m.after==null?'—':esc(String(m.after))+esc(m.unit))+(m.samples?' <span class="dim">('+m.samples+')</span>':'')+'</td><td class="n">'+(m.change==null?'—':(m.change>0?'+':'')+esc(String(m.change)))+'</td><td>'+esc(m.verdict?VERDICT_LABEL[m.verdict]:'measuring')+(m.onTarget===false?' · off target':'')+'</td></tr>'; }).join('')+'</table>';
+  if(a.note) h+='<p class="hint">'+esc(a.note)+'</p>';
+  if(a.proposalId) h+='<p class="hint">A follow-up was proposed on the Analytics screen — approving it opens a new, gated work item.</p>';
+  return h;
+}
 function testsHtml(e){
   var t=e.tests; if(!t) return '<div class="empty">Testing has not run yet.</div>';
   var h='<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="chip '+(t.verdict==='green'?'good':'crit')+'">'+(t.verdict==='green'?'passed':'failed')+'</span><span class="mono" style="font-size:12px">'+t.functional.passed+' passed · '+t.functional.failed+' failed'+(t.attempts>1?' · attempt '+t.attempts:'')+'</span></div>';
@@ -4053,7 +4220,13 @@ function renderRight(){
     if(k==='merge_confirmation') h='<div class="gatebox"><div class="gh"><b>PR open — awaiting merge</b></div><p class="gp">The pull request is approved and open. <b>Nothing is deployed yet.</b> Merge it on GitHub, then confirm here so the pipeline reflects reality.</p>'+ciHtml(v.ci,can,v.meta&&v.meta.ciFollowup)+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Open the pull request ↗</a>':'')+lock+'<div class="actions">'+(pr?'<button class="btn pri sm" id="g-mergepr"'+dis+'>Merge on GitHub now</button><button class="btn sm" id="g-updatepr"'+dis+' title="Bring the branch up to date with its base, like GitHub\'s Update branch">Update branch</button>':'')+'<button class="btn sm" id="g-approve"'+dis+'>I merged it — confirm</button></div><p class="gp" style="margin-top:8px">Merge here, or on GitHub — with the GitHub App connected, Sliploop notices a merge on GitHub by itself; otherwise confirm it here. Not merged yet? Leave this open — it keeps waiting.</p><div class="setmsg" id="g-err"></div></div>';
     else if(k==='coverage_review') h='<div class="gatebox"><div class="gh"><b>'+((e.coverage&&e.coverage[v.gate.stage]&&e.coverage[v.gate.stage].unmet.length)||0)+' required instruction(s) not covered</b></div><p class="gp">'+esc(sl(v.gate.stage))+' did not address every instruction, and it cannot pass these on its own. Re-run the stage to try again, or defer each one explicitly.</p>'+adviceHtml(gateAdvice(v,e,v.gate.stage))+lock+'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>↻ Re-run stage</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm" id="g-coverage">Review &amp; defer</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
     if(v.approvals) lock+='<p class="gp"><b>'+v.approvals.have.length+' of '+v.approvals.need+' approvals</b>'+(v.approvals.have.length?' — '+esc(v.approvals.have.map(who).join(', ')):'')+'</p>';
-    if(k==='merge_confirmation'||k==='coverage_review'){}
+    if(k==='deploy_approval'){ var eg=e.gate||{}, held=((e.release&&e.release.envs)||[]).some(function(x){return x.status==='held';});
+      h='<div class="gatebox"><div class="gh"><b>Deploy to '+esc(eg.environment||'production')+'?</b><span class="chip mut mono" style="margin-left:auto">'+esc(String(eg.sha||'').slice(0,7))+'</span></div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+checklistHtml(eg.checklist)+(held?'<p class="gp"><b>On hold.</b> '+esc((e.release&&e.release.note)||'')+'</p>':'')+lock
+        +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>Authorize deploy</button><button class="btn sm" id="g-reject"'+dis+' title="Nothing is deployed; this stays open for later">Hold</button><button class="btn sm" data-goto-release="1">Release details</button></div><p class="gp dim" style="margin-top:8px">The deploy runs in your own pipeline; Sliploop starts it, watches it and verifies it. A failed verification offers a rollback.</p><div class="setmsg" id="g-err"></div></div>'; }
+    else if(k==='rollback'){ var rg=e.gate||{};
+      h='<div class="gatebox bad"><div class="gh"><b>Roll back '+esc(rg.environment||'production')+'?</b></div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+lock
+        +'<div class="actions"><button class="btn pri sm danger" id="g-approve"'+dis+(rg.how==='redispatch'&&!rg.toSha?' disabled title="No earlier commit is known — revert on GitHub"':'')+'>Roll back</button><button class="btn sm" id="g-reject"'+dis+'>Keep as is</button><button class="btn sm" data-goto-release="1">Release details</button></div><div class="setmsg" id="g-err"></div></div>'; }
+    if(k==='merge_confirmation'||k==='coverage_review'||k==='deploy_approval'||k==='rollback'){}
     else h='<div class="gatebox"><div class="gh"><b>'+esc(gateLabel(k))+'</b>'+(q?'<span class="chip '+(q.pass?'good':'warn')+'" style="margin-left:auto">Q '+q.score+'</span>':'')+'</div><p class="gp">'+esc(v.gate.summary||'')+'</p>'+adviceHtml(gateAdvice(v,e,v.gate.stage))+lock
       +(k==='pr_approval'?ciHtml(v.ci,can,v.meta&&v.meta.ciFollowup):'')+(k==='pr_approval'&&e.deploy&&e.deploy.mergedOnGithub&&e.deploy.mergedOnGithub.prUrl===pr?'<p class="gp" style="margin-top:0"><b>Already merged on GitHub</b> by '+esc(e.deploy.mergedOnGithub.by)+' — that did not count as approval here. Approving now finishes the work item.</p>':'')+(k==='pr_approval'&&pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a><p class="gp dim" style="margin-top:0">It opens as a draft. Review it here or on GitHub — an approving review, Request changes or comments on GitHub count here too (for members who signed in with GitHub). Approving here marks it ready on GitHub; you then merge it from here or on GitHub.</p>':'')
       +'<div class="actions"><button class="btn pri sm" id="g-approve"'+dis+'>'+(k==='pr_approval'?'Approve the pull request':k==='prd_approval'?'Approve PRD':'Approve')+'</button><button class="btn sm" id="g-changes">Request changes</button><button class="btn sm danger" id="g-reject"'+dis+'>Reject</button></div><div class="setmsg" id="g-err"></div></div>';
@@ -4066,15 +4239,27 @@ function renderRight(){
       +(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a>':'')
       +(v.resumeGate&&v.canControl?'<p class="gp dim" style="margin-top:0">The last attempt stopped before finishing anything, so '+esc(gateLabel(v.resumeGate.kind))+' is exactly as it was. Go back to it to approve, request changes or reject.</p><div class="actions"><button class="btn pri sm" id="g-resume">↩ Back to '+esc(gateLabel(v.resumeGate.kind))+'</button></div>':'')
       +(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':(v.canControl?'<div class="actions"><button class="btn sm" id="g-restart">↻ Start again</button></div>':'<p class="gp">It stopped before saving any progress — whoever started it can start it again.</p>'))+'<div class="setmsg" id="g-err"></div></div>';
+  } else if(v.status==='deploying'||v.status==='measuring'){
+    var rr=e.release||{}, ar=e.analyticsResult;
+    h='<div class="gatebox run"><div class="gh"><span class="spin"></span><b>'+(v.status==='measuring'?'Measuring the release':esc(RELEASE_LABEL[rr.state]||'Releasing'))+'</b></div><p class="gp">'+(v.status==='measuring'?'Deployed and verified. Analytics &amp; Observability compares the success metric with its baseline'+(ar?' until '+esc(fmtWhen(ar.windowEndsAt)):'')+'.':'Your pipeline is deploying '+esc(String(rr.mergeSha||'').slice(0,7))+'; Sliploop is watching it and verifies it from outside before it counts.')+'</p><div class="actions"><button class="btn sm" data-goto-release="1">Release details</button></div></div>';
   } else if(v.status==='done'){
-    h='<div class="gatebox ok"><div class="gh"><b>Shipped</b></div><p class="gp">Merged — confirmed by '+esc(who(e.deploy&&e.deploy.mergedBy)||'a human')+'.</p>'+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener">Open the pull request ↗</a>':'')+'</div>';
+    var rel=e.release, shipped=rel&&rel.state==='verified'?'Deployed and verified':rel&&rel.state==='unverified'?'Deployed — not verified':'Merged — not deployed by Sliploop';
+    h='<div class="gatebox ok"><div class="gh"><b>'+esc(shipped)+'</b></div><p class="gp">Merged — confirmed by '+esc(who(e.deploy&&e.deploy.mergedBy)||'a human')+'.'+(rel&&rel.note?' '+esc(rel.note):'')+(e.analyticsResult&&e.analyticsResult.verdict?' Analytics: <b>'+esc(VERDICT_LABEL[e.analyticsResult.verdict])+'</b>.':'')+'</p>'+(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener">Open the pull request ↗</a>':'')+(rel&&rel.envs&&rel.envs.length?'<div class="actions"><button class="btn sm" data-goto-release="1">Release details</button></div>':'')+'</div>';
   }
+  if(v.status==='failed'&&e.release&&e.release.state!=='not_deployed') h=h.replace('<div class="setmsg" id="g-err"></div></div>','<p class="gp">'+esc(e.release.note||'')+'</p><div class="actions"><button class="btn sm" data-goto-release="1">Release details</button></div><div class="setmsg" id="g-err"></div></div>');
   var sig=C.wid+'|'+v.status+'|'+(v.gate?v.gate.kind+':'+v.gate.stage:'')+'|'+JSON.stringify((e.questions||[]).map(function(q){return q&&q.question||q})).length;
   var typed={}; if(slot.getAttribute('data-sig')===sig) slot.querySelectorAll('textarea').forEach(function(el,i){ if(el.value) typed[el.id||('i'+i)]=el.value; });
   slot.innerHTML=h; slot.setAttribute('data-sig',sig);
   slot.querySelectorAll('textarea').forEach(function(el,i){ var k=el.id||('i'+i); if(typed[k]!=null&&!el.value) el.value=typed[k]; });
   var b;
   on('g-approve',function(b){ act('gate',{decision:'approve'},b,'g-err'); });
+  slot.querySelectorAll('[data-goto-release]').forEach(function(x){ x.onclick=function(){ C.sel='deploy'; C.tab='release'; renderRail(); renderDag(); renderTabbar(); renderTab(); }; });
+  (function(){ var qs=new URLSearchParams(location.search), want=qs.get('gate'), gk=qs.get('gk'); if(want!=='approve'&&want!=='reject') return;
+    if(gk&&C&&C.view&&(!C.view.gate||C.view.gate.kind!==gk)){ history.replaceState(null,'',location.pathname); toast('That gate is no longer open — this is where the work item is now.'); return; }
+    var b=$(want==='approve'?'g-approve':'g-reject'); if(!b||b.disabled) return;
+    var box=b.closest('.gatebox'); if(box&&!box.querySelector('.fromchat')){ var n=document.createElement('div'); n.className='fromchat'; n.style.cssText='margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--accent-weak);font-size:13px'; n.textContent='You chose '+(want==='approve'?'Approve':'Reject')+' in chat — confirm it here.'; box.insertBefore(n,box.firstChild); }
+    b.style.outline='3px solid var(--accent)'; b.style.outlineOffset='2px'; try{ b.focus({preventScroll:true}); b.scrollIntoView({block:'center'}); }catch(e){}
+    history.replaceState(null,'',location.pathname); })();
   on('g-mergepr',async function(b){ b.disabled=true; setMsg('g-err','Merging on GitHub…',true); try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/merge-pr',{}); setMsg('g-err','Merged on GitHub',true); C.view.status='running'; C.follow=true; renderHeader(); renderRight(); refetch(250); }catch(e){ if(e.message!=='session expired') setMsg('g-err',e.message+(/behind|out-of-date|not up to date|update the branch/i.test(e.message)?' — the branch is probably behind its base: press Update branch, wait for its checks, then merge.':''),false); b.disabled=false; } });
   on('g-runnow',async function(b){ b.disabled=true; try{ await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/run-now',{}); setMsg('g-err','Starting…',true); refetch(500); }catch(e){ if(e.message!=='session expired') setMsg('g-err',e.message,false); b.disabled=false; } });
   on('g-updatepr',async function(b){ b.disabled=true; setMsg('g-err','Updating the branch on GitHub…',true); try{ var r=await api(T+S.tid+'/work-items/'+encodeURIComponent(C.wid)+'/update-pr',{}); setMsg('g-err',r.note||'Updated',true); }catch(e){ if(e.message!=='session expired') setMsg('g-err',e.message,false); } b.disabled=false; });

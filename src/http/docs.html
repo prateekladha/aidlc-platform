@@ -23,13 +23,13 @@ pre{font:13px/1.6 var(--font-m);background:var(--surface);border:1px solid var(-
 table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:top}th{color:var(--faint);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}td{color:var(--muted)}td:first-child{color:var(--fg);font-weight:500}
 .tw{overflow-x:auto}.ok{color:var(--accent-ink);font-weight:600}.no{color:var(--warn);font-weight:600}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px}
-.foot{border-top:1px solid var(--border);padding:22px 20px;text-align:center;color:var(--faint);font-size:13px}.foot a{color:var(--muted);margin:0 8px}
+.foot{border-top:1px solid var(--border);padding:22px 20px;text-align:center;color:var(--faint);font-size:13px}.foot a{color:var(--muted);margin:2px 8px;display:inline-block}
 @media(max-width:720px){h1{font-size:27px}.top nav{display:none}.wrap{padding-top:24px}}
 </style></head><body>
 <div class="top"><div class="in"><a class="brand" href="/"><span class="logo"><svg viewBox="8 8 48 48" width="72%" height="72%" aria-hidden="true" style="display:block"><path d="M46.05 22.36 A17 17 0 1 0 46.05 41.64" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><circle cx="49" cy="32" r="4.6" fill="currentColor"/></svg></span>Sliploop</a><nav><a href="/#h-loop">Product</a><a href="/#s-pricing">Pricing</a><a href="/blog">Blog</a><a href="/docs" class="on">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a></nav><span class="sp"></span><a class="btn" href="/signin">Sign in</a><a class="btn pri" href="/signin?mode=signup">Start free</a></div></div>
 <div class="wrap" style="display:grid;grid-template-columns:210px minmax(0,1fr);gap:34px">
 <style>.toc{position:sticky;top:80px;align-self:start;font-size:13.5px;display:flex;flex-direction:column;gap:6px}.toc a{color:var(--muted)}.toc b{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--faint);margin-top:10px}@media(max-width:860px){.wrap{display:block!important}.toc{position:static;flex-direction:row;flex-wrap:wrap;gap:6px 14px;margin-bottom:20px}.toc b{display:none}}</style>
-<aside class="toc"><b>Start</b><a href="#quickstart">Quickstart</a><a href="#pipeline">The pipeline</a><a href="#gates">Human gates</a><a href="#console">Run console</a><a href="#context">Repository context</a><a href="#attachments">Attachments</a><a href="#prd">PRD studio</a><a href="#browser">Browser tests</a><b>Configure</b><a href="#packages">Lifecycle packages</a><a href="#models">Model routing</a><a href="#rules">Rules</a><a href="#governance">Governance</a><a href="#team">Team</a><a href="#plans">Plans &amp; credits</a><b>Run from anywhere</b><a href="#surfaces">Surfaces</a><a href="#cli">CLI &amp; CI</a><a href="#autofix">Auto-fix &amp; signals</a><a href="#schedules">Schedules</a><a href="#chat">Slack &amp; Teams</a><a href="#tickets">Ticket trackers</a><a href="#mcp">MCP</a><a href="#api">API reference</a><b>Measure</b><a href="#analytics">Analytics</a><a href="#newproduct">New product</a><b>Trust</b><a href="#security">Security</a><a href="#changelog">Changelog</a><a href="#roadmap">Not built yet</a></aside>
+<aside class="toc"><b>Start</b><a href="#quickstart">Quickstart</a><a href="#pipeline">The pipeline</a><a href="#gates">Human gates</a><a href="#console">Run console</a><a href="#context">Repository context</a><a href="#attachments">Attachments</a><a href="#prd">PRD studio</a><a href="#browser">Browser tests</a><b>Configure</b><a href="#packages">Lifecycle packages</a><a href="#models">Model routing</a><a href="#rules">Rules</a><a href="#governance">Governance</a><a href="#team">Team</a><a href="#plans">Plans &amp; credits</a><b>Run from anywhere</b><a href="#surfaces">Surfaces</a><a href="#cli">CLI &amp; CI</a><a href="#autofix">Auto-fix &amp; signals</a><a href="#schedules">Schedules</a><a href="#chat">Slack &amp; Teams</a><a href="#tickets">Ticket trackers</a><a href="#mcp">MCP &amp; connectors</a><a href="#api">API reference</a><b>Ship &amp; measure</b><a href="#releases">Releases</a><a href="#analytics">Analytics</a><a href="#newproduct">New product</a><b>Trust</b><a href="#security">Security</a><a href="#changelog">Changelog</a><a href="#roadmap">Not built yet</a></aside>
 <main>
 <h1>Documentation</h1>
 <p class="lead">Sliploop turns a plain-English request into a reviewed pull request. Specialist agents specify, build and test the change in an isolated sandbox, and the pipeline stops for a named human at every gate.</p>
@@ -46,8 +46,8 @@ table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{t
 <h2 id="pipeline">The pipeline</h2>
 <p>Every request enters at <b>Triage</b>, which classifies it and picks the path. The path is adaptive, not fixed:</p>
 <div class="tw"><table><tr><th>Request</th><th>Path</th></tr>
-<tr><td>Bug, chore, or a small feature</td><td>Triage → Fix → Test → Deploy</td></tr>
-<tr><td>Standard or large feature</td><td>Triage → PRD → (UX when new design is needed) → Dev → Test → Deploy → post-ship</td></tr>
+<tr><td>Bug, chore, or a small feature</td><td>Triage → Fix → Test → Deploy (merge → deploy → verify)</td></tr>
+<tr><td>Standard or large feature</td><td>Triage → PRD → (UX when new design is needed) → Dev → Test → Deploy (merge → deploy → verify) → Analytics &amp; Observability</td></tr>
 <tr><td>Infra or data migration</td><td>Triage → Infra plan → change → verify → apply</td></tr>
 <tr><td>Ambiguous ask</td><td>Triage → Research → PRD → …</td></tr></table></div>
 <p>A failing Test sends the work back to the stage that built it, up to three times. A separate critic scores each stage against a rubric and loops it back when it falls below the bar — before you see it. A requirements-coverage check holds a building stage until every must-have instruction is covered or a human defers it.</p>
@@ -59,7 +59,9 @@ table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{t
 <tr><td>Design approval</td><td>After UX, when it runs</td><td>Starts Dev on that design.</td></tr>
 <tr><td>Requirements coverage review</td><td>A building stage left a must-have uncovered</td><td>Re-runs the stage. Or defer each requirement explicitly, with a reason, on the record.</td></tr>
 <tr><td>Pull-request approval</td><td>After Test is green</td><td>A <b>draft</b> pull request is already open so you can review the real diff on GitHub. Approving accepts it and moves to merge confirmation. Owner/admin only by default; can require two or three different approvers.</td></tr>
-<tr><td>Merge confirmation</td><td>The pull request is open</td><td>Merge on GitHub — Sliploop notices it — or press <b>Merge on GitHub now</b>: only the approved commit is merged (an <b>Update branch</b> that brings in nothing but the base's own changes keeps the approval). The platform never force-pushes, and never merges what was not approved.</td></tr></table></div>
+<tr><td>Merge confirmation</td><td>The pull request is open</td><td>Merge on GitHub — Sliploop notices it — or press <b>Merge on GitHub now</b>: only the approved commit is merged (an <b>Update branch</b> that brings in nothing but the base's own changes keeps the approval). The platform never force-pushes, and never merges what was not approved. <b>I merged it — confirm</b> is checked on GitHub first: a pull request GitHub does not show as merged is not recorded as merged.</td></tr>
+<tr><td>Deploy to production</td><td>After the merge (and after staging is verified, when there is a staging environment)</td><td>Shows a checklist — code review, CI on the merge commit, the staging result, migrations in the change (and whether they can be rolled back), the money-path verifier, change size. <b>Authorize deploy</b> starts your deploy; <b>Hold</b> keeps it waiting. Owners and admins by default, or the repository's release approvers; the submitter cannot authorize their own change when someone else can.</td></tr>
+<tr><td>Rollback</td><td>A deploy failed its verification — or any time later, from the Release tab</td><td>Re-runs your deploy workflow at the last good commit, or opens a revert pull request (push-to-deploy, GitOps). Decided under the same rules as the production gate.</td></tr></table></div>
 <p>Between steps nothing is running: each step executes in a fresh sandbox, stops at the next gate, and the sandbox is destroyed. When you decide, a new sandbox picks the work back up from its branch.</p>
 
 <h2 id="console">Run console</h2>
@@ -127,12 +129,12 @@ table{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px}th,td{t
 <tr><td>Slack</td><td class="ok">Available</td><td><a href="#chat">Start, check and approve with /sliploop; channel notifications</a></td></tr>
 <tr><td>Microsoft Teams</td><td class="ok">Available</td><td><a href="#chat">Start, check and approve by @mention; channel notifications</a></td></tr>
 <tr><td>Linear, Jira, GitHub Issues</td><td class="ok">Available</td><td><a href="#tickets">Label a ticket "sliploop"</a></td></tr>
-<tr><td>MCP</td><td class="ok">Available</td><td><a href="#mcp">Streamable HTTP server</a></td></tr>
+<tr><td>MCP</td><td class="ok">Available</td><td><a href="#mcp">Claude.ai, Claude Desktop, ChatGPT (OAuth) and Claude Code</a></td></tr>
 <tr><td>Schedules</td><td class="ok">Available</td><td><a href="#schedules">Hourly to weekly</a></td></tr>
 <tr><td>Monitoring signals</td><td class="ok">Available</td><td><a href="#autofix">POST /v1/signals</a></td></tr></table></div>
 
 <h2 id="cli">CLI &amp; CI</h2>
-<p>Create a key in Settings → API keys. A key can start and read work; it can never approve a restricted gate or change settings.</p>
+<p>Create a key in Settings → API keys. A key can start and read work; it can never approve a gate, answer, message or change settings. To act as yourself from a script, use a <a href="#tokens">personal access token</a> instead.</p>
 <pre><code># the tool is served by your own instance — it is not an npm package
 export SLIPLOOP_URL=https://your-sliploop-host
 curl -fsSL $SLIPLOOP_URL/cli/sliploop.mjs -o sliploop.mjs
@@ -162,8 +164,8 @@ node sliploop.mjs status wi_…</code></pre>
 
 <h2 id="chat">Slack &amp; Teams</h2>
 <p>Settings → Integrations.</p>
-<ul><li><b>Notifications</b> — paste a Slack incoming-webhook URL or a Teams workflow webhook URL. The channel is told when a work item needs a person, fails, or ships, with a link to the gate.</li>
-<li><b>Slack</b> — create a slash command in your Slack app pointing at the Request URL shown in Settings, and save the app's signing secret.</li>
+<ul><li><b>Notifications</b> — paste a Slack incoming-webhook URL or a Teams workflow webhook URL. The channel is told when a work item needs a person, fails, is deployed or is done. A gate notice carries <b>Approve</b> and <b>Reject</b> buttons: in Slack they decide the gate in place; in Teams they open the gate in Sliploop, ready to confirm with one click.</li>
+<li><b>Slack</b> — Settings shows a ready-made <b>app manifest</b> with your URLs filled in: create the app from it (api.slack.com/apps → Create New App → From a manifest), install it, and save its signing secret and bot token. That gives you the <code>/sliploop</code> command, <code>@sliploop</code> mentions in channels (it replies in the thread), and working buttons.</li>
 <li><b>Teams</b> — in a team, create an Outgoing Webhook with the callback URL shown in Settings and paste the security token Teams gives you. Then @mention it.</li></ul>
 <div class="tw"><table><tr><th>Send</th><th>What happens</th></tr>
 <tr><td>a description of the work</td><td>Starts a run on the workspace's repository.</td></tr>
@@ -178,13 +180,33 @@ node sliploop.mjs status wi_…</code></pre>
 <li><b>Jira</b> — generate the webhook URL (it carries a secret, shown once) and add it under System → WebHooks for issue created and updated.</li>
 <li><b>GitHub Issues</b> — through the Sliploop GitHub App on connected repositories; the app needs the Issues permission and event.</li></ul>
 
-<h2 id="mcp">MCP</h2>
-<p>A streamable-HTTP MCP server at <code>/mcp</code>, authenticated with a workspace API key. Tools: <code>start_run</code>, <code>get_run</code>, <code>list_runs</code>. It can start and read work; it cannot approve a gate.</p>
+<h2 id="mcp">MCP &amp; connectors</h2>
+<p>A streamable-HTTP MCP server at <code>https://your-sliploop-host/mcp</code>. Tools: <code>start_run</code>, <code>list_runs</code>, <code>get_run</code>, <code>get_events</code>, <code>list_repos</code>, <code>send_message</code>, <code>answer_questions</code>, <code>cancel_run</code>, <code>decide_gate</code> and <code>merge_pr</code>. A client only sees the tools its access allows.</p>
+<h3>Claude.ai and Claude Desktop</h3>
+<p>Settings → Connectors → <b>Add custom connector</b>, paste <code>https://your-sliploop-host/mcp</code>, and connect. You sign in to Sliploop, pick the workspace, see the permissions it asks for (you can untick <code>gates:decide</code>), and approve. Nothing else to configure: the connector registers itself and uses OAuth 2.1 with PKCE.</p>
+<h3>ChatGPT</h3>
+<p>Settings → Apps &amp; Connectors → <b>Create</b> (developer mode), paste the same URL, choose <b>OAuth</b>, and connect. The same consent screen follows.</p>
+<h3>Claude Code and other clients that send a header</h3>
 <pre><code>claude mcp add --transport http sliploop https://your-sliploop-host/mcp \
-  --header "Authorization: Bearer $SLIPLOOP_API_KEY"</code></pre>
+  --header "Authorization: Bearer $SLIPLOOP_TOKEN"
+# $SLIPLOOP_TOKEN: a personal access token (acts as you) or a workspace API key (start and read only)</code></pre>
+<h3>What a connected app can do</h3>
+<p>A connector acts <b>as you</b>, with your current role. <code>decide_gate</code> and <code>merge_pr</code> go through exactly the same checks as the console — who decides that gate, the self-approval block, the number of approvers — and the audit log records the decision under your name. The connection ends when you disconnect it (Settings → Your account → Connected apps), when an owner or admin disconnects it, or when you leave the workspace. Access tokens last an hour and work only at <code>/mcp</code>; refresh tokens rotate on every use, and a refresh token used twice ends the connection.</p>
+<p>For developers of MCP clients: protected-resource metadata at <code>/.well-known/oauth-protected-resource/mcp</code> (RFC 9728), authorization-server metadata at <code>/.well-known/oauth-authorization-server</code> (RFC 8414), dynamic client registration at <code>POST /oauth/register</code> (RFC 7591) or an https <code>client_id</code> metadata document, <code>/oauth/authorize</code> (PKCE S256 required, <code>resource</code> honoured, <code>iss</code> returned), <code>/oauth/token</code> (<code>authorization_code</code>, <code>refresh_token</code>), <code>/oauth/revoke</code> (RFC 7009). Public clients only; redirect URIs must be https, or http on localhost.</p>
+
+<h2 id="releases">Releases: deploy, verify, roll back</h2>
+<p>Sliploop never holds your cloud credentials. Your deploy keeps running in your own pipeline; Sliploop starts it, gates it, watches it, verifies it and — with a person's approval — rolls it back. Configure it per repository in <b>Settings → Repositories → Deploy</b> (Sliploop suggests a target from the repository: workflows with a <code>workflow_dispatch</code> trigger, <code>vercel.json</code>, <code>netlify.toml</code>, <code>render.yaml</code>, Argo CD / Flux folders — you confirm it).</p>
+<div class="tw"><table><tr><th>Target</th><th>How a release runs</th><th>Rollback</th></tr>
+<tr><td><b>workflow</b></td><td>Sliploop starts the named GitHub Actions workflow with <code>workflow_dispatch</code>, passing the commit (<code>sha</code>) and the environment, then follows that run to completion. Give the workflow a run name that includes the commit — <code>run-name: deploy ${{ inputs.sha }} to ${{ inputs.environment }}</code> — so Sliploop can always tell its run apart from others.</td><td>The same workflow, at the last verified commit.</td></tr>
+<tr><td><b>push</b></td><td>Your platform deploys on merge to the default branch; Sliploop follows the GitHub deployment (and its status) reported for the merge commit. The merge is the release decision, so there is no second gate.</td><td>A revert pull request.</td></tr>
+<tr><td><b>gitops</b></td><td>Sliploop opens a pull request in your manifests repository that sets the released commit in one file (matched by a version pattern), and merges it when your branch rules allow.</td><td>A revert of that pull request.</td></tr>
+<tr><td><b>none</b></td><td>Work ends at the merge and is shown as <b>Merged — not deployed by Sliploop</b>.</td><td>—</td></tr></table></div>
+<p>With a staging environment, the same commit is deployed and verified on staging first, then promoted to production through the <b>Deploy to production</b> gate. After each deploy a separate verifier checks, from outside: the deploy run or deployment succeeded, the health URL answers, and up to five smoke endpoints return their expected status — over a verification window (15 minutes by default) — plus, optionally, whether Sentry saw more new errors in this release than in the previous one. The verdict is <b>pass</b>, <b>fail</b> or <b>inconclusive</b>; too little evidence is inconclusive, never a silent pass. Health and smoke URLs must be public https addresses: private networks are refused. A failed verification opens the rollback gate at once. Each release is recorded on the work item (commit, environment, run or deployment, URLs, times, who authorized it, the verification, any rollback) and every deploy, verification and rollback is on the audit log.</p>
+<p><b>GitHub App permissions.</b> Releases need <i>Actions: read and write</i>, <i>Deployments: read and write</i>, <i>Checks: read</i> and <i>Commit statuses: read</i>, and the <i>Deployment</i>, <i>Deployment status</i>, <i>Workflow run</i> and <i>Check run</i> events. These tokens are minted for the control plane only — a pipeline step's sandbox never gets one. An installation that has not accepted the new permissions gets a clear message; an owner of the GitHub account accepts them under Settings → Applications → Installed GitHub Apps → Sliploop → Review request, and the release can then be retried.</p>
 
 <h2 id="analytics">Analytics &amp; observability</h2>
-<p>What shipped, lead time, how much went through without rework, and tokens by repository, member, source and stage — all computed from the run records. To close the loop with production, have your product report its numbers:</p>
+<p>The last stage of a full feature. After a verified production release, it links the release to the success metric the PRD named and to the workspace metrics tagged with the feature, records a baseline at release time and, after the measurement window (7 days by default), compares what came after with it: <b>improved</b>, <b>no change</b>, <b>regressed</b> or <b>not enough data</b> — arithmetic, not an opinion. A regression or an off-target result becomes a proposal, which opens a new gated work item when accepted.</p>
+<p>The screen shows DORA's four keys from the releases Sliploop ran and observed — deployment frequency, lead time to production, change failure rate (failed verification or rolled back) and time to restore — and what shipped, lead time, how much went through without rework, and tokens by repository, member, source and stage — all computed from the run records. To close the loop with production, have your product report its numbers:</p>
 <pre><code>POST /v1/metrics
 { "name": "email_open_rate", "label": "Weekly email opens", "unit": "%",
   "value": 38, "target": 25, "goodWhen": "above", "feature": "weekly-pnl-email" }</code></pre>
@@ -195,23 +217,66 @@ node sliploop.mjs status wi_…</code></pre>
 <p>Describe a product, pick a stack and a cloud, and the platform creates the GitHub repository, connects it, and runs the pipeline in it. Infrastructure is written as code in the repository with a plan; applying it stays with you. Creating repositories needs the GitHub App to have the Administration permission on an organisation, or a token that can create repositories — otherwise you are told to create the empty repository yourself.</p>
 
 <h2 id="api">API reference</h2>
-<p>Authenticate with <code>Authorization: Bearer &lt;workspace API key&gt;</code>.</p>
-<h3>Start a run</h3>
-<pre><code>POST /v1/runs
-{ "intent": "Add a GET /api/health endpoint with a regression test",
-  "repo": "owner/name",          // optional — defaults to the workspace's repository
-  "title": "Health endpoint",    // optional
-  "source": "ci" }               // optional label for the audit log
+<p>JSON over HTTPS. The full description is an <a href="/v1/openapi.json">OpenAPI 3.1 document at <code>/v1/openapi.json</code></a> — load it into your API client or a code generator.</p>
+<h3 id="tokens">Authentication</h3>
+<p>Send <code>Authorization: Bearer &lt;token&gt;</code>. There are two kinds of token:</p>
+<div class="tw"><table><tr><th></th><th>Personal access token <code>pat.…</code></th><th>Workspace API key <code>ak.…</code></th></tr>
+<tr><td>Made in</td><td>Settings → Your account, by each person</td><td>Settings → API keys, by an owner or admin</td></tr>
+<tr><td>Acts as</td><td>You, with your current role</td><td>The workspace (CI, scripts)</td></tr>
+<tr><td>Can</td><td>What its scopes allow: <code>runs:read</code>; <code>runs:write</code> (start, message, answer, cancel); <code>gates:decide</code> (approve, reject, merge)</td><td>Start and read runs only</td></tr>
+<tr><td>Gates</td><td>Decided as you, under the workspace's rules (who decides, no self-approval, approver counts)</td><td>Never</td></tr>
+<tr><td>Ends when</td><td>You revoke it, it expires (optional, up to a year), or you leave the workspace</td><td>Revoked, or its maker leaves or stops being an owner or admin</td></tr></table></div>
+<p>Only a hash of either is stored; the token is shown once. OAuth access tokens from <a href="#mcp">connectors</a> are for <code>/mcp</code> only.</p>
+<h3>Endpoints</h3>
+<div class="tw"><table><tr><th>Endpoint</th><th>Scope</th><th>What it does</th></tr>
+<tr><td><code>GET /v1/me</code></td><td>any</td><td>Who the token is: person, role, workspace, scopes</td></tr>
+<tr><td><code>GET /v1/repos</code></td><td>runs:read · key</td><td>Connected repositories</td></tr>
+<tr><td><code>GET /v1/runs</code></td><td>runs:read · key</td><td>Runs, newest first. <code>?status=</code> (e.g. <code>waiting</code>, <code>awaiting_gate,failed</code>), <code>?repo=owner/name</code>, <code>?limit=</code> (up to 100), <code>?cursor=</code></td></tr>
+<tr><td><code>POST /v1/runs</code></td><td>runs:write · key</td><td>Start a run. <code>Idempotency-Key</code> header: the same key within 24 hours returns the same run</td></tr>
+<tr><td><code>GET /v1/runs/{id}</code></td><td>runs:read · key</td><td>A run, its open gate (who may decide, approvals so far) and pending questions</td></tr>
+<tr><td><code>GET /v1/runs/{id}/events</code></td><td>runs:read · key</td><td>The activity trail; <code>?after=n</code>. Live with <code>Accept: text/event-stream</code> (or <code>?stream=1</code>)</td></tr>
+<tr><td><code>POST /v1/runs/{id}/gate</code></td><td>gates:decide</td><td><code>{"decision":"approve"|"reject","note":"…"}</code></td></tr>
+<tr><td><code>POST /v1/runs/{id}/answers</code></td><td>runs:write</td><td><code>{"answers":["…","…"]}</code></td></tr>
+<tr><td><code>POST /v1/runs/{id}/messages</code></td><td>runs:write</td><td><code>{"text":"…"}</code> — the current stage re-runs with it</td></tr>
+<tr><td><code>POST /v1/runs/{id}/cancel</code></td><td>runs:write</td><td>Stop and close (its starter, or an owner, admin or approvals manager)</td></tr>
+<tr><td><code>POST /v1/runs/{id}/merge</code></td><td>gates:decide</td><td>Merge the approved pull request on GitHub, at the merge gate</td></tr>
+<tr><td><code>GET /v1/openapi.json</code></td><td>none</td><td>The OpenAPI document</td></tr></table></div>
+<h3>Examples</h3>
+<pre><code>export SLIPLOOP_TOKEN=pat.…
+H="Authorization: Bearer $SLIPLOOP_TOKEN"
 
-201 { "id": "wi_…", "status": "queued", "repo": "owner/name", "url": "https://…/app/work/wi_…" }</code></pre>
-<h3>Read a run</h3>
-<pre><code>GET /v1/runs/{id}
+# start a run (safe to retry with the same Idempotency-Key)
+curl -X POST https://your-sliploop-host/v1/runs -H "$H" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: build-1234" \
+  -d '{"intent":"Add a GET /api/health endpoint with a regression test","repo":"owner/name"}'
+201 { "id": "wi_…", "status": "queued", "repo": "owner/name", "url": "https://…/app/work/wi_…" }
 
-200 { "id": "wi_…", "title": "…",
-      "status": "running | awaiting_gate | awaiting_input | failed | done",
-      "stage": "prd", "gate": { "kind": "prd_approval", "stage": "prd", "summary": "…" },
-      "prUrl": null, "costTokens": 14228, "url": "https://…/app/work/wi_…" }</code></pre>
-<p>Errors are JSON: <code>{ "error": "…" }</code> with 400 (your request), 401 (key), 404, or 409 (a step is already running).</p>
+# what is waiting on a person?
+curl "https://your-sliploop-host/v1/runs?status=waiting&amp;limit=20" -H "$H"
+200 { "runs": [ { "id": "wi_…", "status": "awaiting_gate", "gate": { "kind": "prd_approval", … }, … } ], "nextCursor": "…" }
+
+# read one run
+curl https://your-sliploop-host/v1/runs/wi_… -H "$H"
+200 { "id": "wi_…", "title": "…", "status": "awaiting_gate", "stage": "prd",
+      "gate": { "kind": "prd_approval", "stage": "prd", "summary": "…", "whoMayDecide": "any member",
+                "youMayDecide": true, "approvals": { "required": 1, "have": [] } },
+      "questions": null, "prUrl": null, "costTokens": 14228, "url": "https://…/app/work/wi_…" }
+
+# follow it live
+curl -N https://your-sliploop-host/v1/runs/wi_…/events -H "$H" -H "Accept: text/event-stream"
+
+# approve the gate (as you)
+curl -X POST https://your-sliploop-host/v1/runs/wi_…/gate -H "$H" -H "Content-Type: application/json" \
+  -d '{"decision":"approve","note":"Scope is right"}'
+202 { "ok": true, "action": "gate", "run": { … } }
+
+# answer its questions · send a message · cancel · merge (each with -H "$H" -H "Content-Type: application/json")
+curl -X POST https://your-sliploop-host/v1/runs/wi_…/answers  -d '{"answers":["Public","No"]}'
+curl -X POST https://your-sliploop-host/v1/runs/wi_…/messages -d '{"text":"Also return the build version"}'
+curl -X POST https://your-sliploop-host/v1/runs/wi_…/cancel   -d '{"reason":"not needed"}'
+curl -X POST https://your-sliploop-host/v1/runs/wi_…/merge</code></pre>
+<h3>Errors and limits</h3>
+<p>Errors are <code>{ "error": { "code": "…", "message": "…" } }</code>: 400 <code>invalid_request</code>, 401 <code>unauthorized</code> or <code>invalid_token</code>, 403 <code>forbidden</code> (your role or a gate rule), <code>insufficient_scope</code> or <code>key_not_allowed</code>, 404 <code>not_found</code>, 409 <code>conflict</code> (a step is running, no open gate, the run is closed), 422 <code>idempotency_mismatch</code>, and 429 — <code>rate_limited</code> (120 requests a minute per token, with <code>Retry-After</code>) or <code>daily_limit</code> (the free plan's daily limit on new runs).</p>
 
 <h2 id="security">Security</h2>
 <ul><li><b>Per-run isolation</b> — each step runs in its own Kubernetes pod: its own filesystem, a service account with no permissions, none of the platform's secrets. It is deleted when the step ends.</li>
@@ -224,6 +289,13 @@ node sliploop.mjs status wi_…</code></pre>
 <p>Isolation is container-level, not a microVM. SOC 2 is not certified.</p>
 
 <h2 id="changelog">Changelog</h2>
+<h3>19 December 2026</h3>
+<ul><li>Releases: deploy targets per repository (workflow, push, GitOps), staging promotion, a Deploy-to-production gate with a checklist, a separate verifier, and rollback at a gate; the Release tab in the run console.</li>
+<li>Analytics &amp; Observability is the last stage: a verified release is measured against its success metric; DORA metrics on the Analytics screen.</li>
+<li>Honest Deploy: "I merged it" is checked on GitHub, a failed push fails the stage, auto-merge never shows a merge that did not happen.</li>
+<li>Personal access tokens with scopes; decide gates, answer, message, cancel and merge from the API — as yourself, under the same rules as the console.</li>
+<li>OAuth for MCP connectors: add Sliploop to Claude.ai, Claude Desktop or ChatGPT by its URL. Connected apps in Settings → Your account.</li>
+<li>Ten MCP tools; run listing with filters and cursors; live events over SSE; Idempotency-Key; per-token rate limits; an OpenAPI 3.1 document.</li></ul>
 <h3>14 December 2026</h3>
 <ul><li>PRD studio, Auto-fix, Analytics &amp; observability and New product screens.</li>
 <li>Attachments; start from your own PRD or your own branch; schedules; team invitations, roles and removal.</li>
@@ -239,8 +311,8 @@ node sliploop.mjs status wi_…</code></pre>
 
 <h2 id="roadmap">By design, and not built</h2>
 <p><b>By design:</b> the platform never merges a pull request nobody approved, and never applies infrastructure. Infrastructure changes are written as code with a plan and a rollback, reviewed at their own gate, and applied by your pipeline when you merge. The platform does not hold cloud-admin credentials.</p>
-<p><b>Not built:</b> device farms and visual-diff baselines; an in-browser IDE; recurring card mandates (plans are bought a period at a time); SOC 2 certification.</p>
-</main></div><div class="foot">Sliploop — autonomous software delivery, held at a human gate.<br><a href="/">Home</a><a href="/blog">Blog</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a></div>
+<p><b>Not built:</b> device farms and visual-diff baselines; an in-browser IDE; recurring card mandates (plans are bought a period at a time); SOC 2 certification; webhooks that push run events to your own endpoint (follow a run over the event stream instead).</p>
+</main></div><div class="foot">Sliploop — autonomous software delivery, held at a human gate.<br><a href="/">Home</a><a href="/blog">Blog</a><a href="/docs">Docs</a><a href="/status">Status</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/refunds">Refunds</a><a href="/delivery">Delivery</a></div>
 <style>.codewrap{position:relative}.codewrap pre{padding-top:34px}.cbcopy{all:unset;position:absolute;top:7px;right:8px;font:600 11.5px var(--font-b,system-ui);color:var(--muted,#888);background:var(--surface-2,#f3f3f3);border:1px solid var(--border,#ddd);border-radius:6px;padding:3px 8px;cursor:pointer}</style>
 <script>document.querySelectorAll('pre').forEach(function(pre){ var w=document.createElement('div'); w.className='codewrap'; pre.parentNode.insertBefore(w,pre); w.appendChild(pre);
   var b=document.createElement('button'); b.type='button'; b.className='cbcopy'; b.textContent='⧉ Copy'; b.setAttribute('aria-label','Copy'); w.appendChild(b);

@@ -208,7 +208,9 @@ export interface WorkItem {
 // or auto-approve named gates for an unattended run. The DAG guards + supervisor consult these.
 export interface WorkflowOverrides {
     requireUx?: boolean;           // run the UX stage even if the PRD said reuse-existing
-    skipGtm?: boolean;             // end at Deploy even for features/changes
+    skipGtm?: boolean;             // (legacy) GTM no longer runs unless enableGtm is set
+    enableGtm?: boolean;           // run the old GTM stage after Deploy (off by default: Analytics & Observability is the terminal stage)
+    skipAnalytics?: boolean;       // end at Deploy (deployed + verified) without the Analytics & Observability measurement
     forceMoneyTier?: boolean;      // treat as a money path (max bar + money verifier) regardless of detection
     requireInfra?: boolean;        // force the infra sub-flow even if the builder didn't ask for it
     autoApproveStages?: Stage[];   // gates to auto-approve for THIS item (overrides the global config list)
@@ -293,7 +295,9 @@ export interface Gate {
     // 'merge_confirmation' holds AFTER a PR is approved+opened when auto-merge is OFF (the safe default):
     // the PR is open and awaiting a human MERGE on GitHub, so Deploy is NOT "done" and GTM must not run yet.
     // Approving this gate = "I merged + deployed it" → Deploy goes green, the pipeline continues.
-    kind: 'prd_approval' | 'design_approval' | 'metrics_approval' | 'gtm_approval' | 'pr_approval' | 'infra_plan_approval' | 'coverage_review' | 'merge_confirmation';
+    // 'deploy_approval' (deploy to production) and 'rollback' are opened by the control plane's release flow after the
+    // merge (src/deploy/release.ts) — never by a stage-agent — and decided under the same gate rules.
+    kind: 'prd_approval' | 'design_approval' | 'metrics_approval' | 'gtm_approval' | 'pr_approval' | 'infra_plan_approval' | 'coverage_review' | 'merge_confirmation' | 'deploy_approval' | 'rollback';
     summary: string;
     pending?: PendingProposal;    // present when the gate originated from a propose-tier tool
     createdAt: string;

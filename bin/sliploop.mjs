@@ -29,7 +29,7 @@ async function api(method, path, body) {
     try { r = await fetch(base + path, { method, headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) }); }
     catch (e) { die(`could not reach ${base} (${e?.cause?.code || e?.name || 'network error'})`, 1); }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) die(`${j.error || `HTTP ${r.status}`}`, 1);
+    if (!r.ok) die(`${(j.error && typeof j.error === 'object' ? j.error.message : j.error) || `HTTP ${r.status}`}`, 1);   // the API answers {error:{code,message}}
     return j;
 }
 const line = (r) => `${r.status.replace(/_/g, ' ')}${r.stage ? ` · ${r.stage}` : ''}${r.gate ? ` · gate: ${r.gate.kind.replace(/_/g, ' ')}` : ''}${r.prUrl ? ` · ${r.prUrl}` : ''}`;
@@ -46,6 +46,7 @@ async function follow(id) {
         if (r.status === 'done') { console.log(`\nShipped — ${r.url}`); return 0; }
         if (r.status === 'failed') { console.error(`\nFailed — ${r.url}`); return 1; }
         if (r.status === 'paused') { console.log(`\nPaused — ${r.url}`); return 0; }
+        if (r.status === 'closed') { console.log(`\nClosed in Sliploop — ${r.url}`); return 0; }
         if (Date.now() > until) { console.error(`\nStill ${r.status} after ${minutes} min — stopped watching. It carries on by itself: ${r.url}`); return 3; }
         await new Promise((z) => setTimeout(z, 5000));
     }

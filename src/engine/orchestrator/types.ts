@@ -80,6 +80,8 @@ export interface DevResult {
     // a config/scaling param, or an IAM/security change? If required, the pipeline runs the Infra sub-flow
     // (plan→change→verify) on THIS branch before testing. Optional — most changes set required=false.
     infraNeed?: { required: boolean; kinds: Array<'schema' | 'migration' | 'provisioning' | 'config' | 'iam' | 'security'>; summary: string };
+    /** Public read-only endpoints this change adds, which the release verifier calls on the deployed site. */
+    liveChecks?: Array<{ path: string; expect?: number; contains?: string }>;
 }
 
 export type Viewport = 'mobile' | 'tablet' | 'desktop';

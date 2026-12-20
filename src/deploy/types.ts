@@ -19,6 +19,8 @@ export interface DeployConfig {
     /** staging is checked at its own addresses (never production's) */
     stagingHealthUrl?: string;
     stagingSmoke?: Array<{ url: string; expect: number }>;
+    /** the change's own public endpoints (declared by the build stage), checked on the deployed site */
+    liveChecks?: Array<{ path: string; expect: number; contains?: string }>;
     smoke: SmokeCheck[];
     /** How long a deploy is watched before it counts as verified (minutes, default 15). */
     windowMinutes: number;
@@ -87,7 +89,7 @@ export interface Release {
     lastGood?: Record<string, string>;
     rollbacks: RollbackRecord[];
     checklist?: ChecklistItem[];
-    config: Pick<DeployConfig, 'target' | 'windowMinutes' | 'healthUrl' | 'smoke' | 'stagingHealthUrl' | 'stagingSmoke' | 'workflow' | 'gitops' | 'measureDays' | 'sentry'>;
+    config: Pick<DeployConfig, 'target' | 'windowMinutes' | 'healthUrl' | 'smoke' | 'stagingHealthUrl' | 'stagingSmoke' | 'liveChecks' | 'workflow' | 'gitops' | 'measureDays' | 'sentry'>;
 }
 
 export type MetricVerdict = 'improved' | 'no_change' | 'regressed' | 'not_enough_data';

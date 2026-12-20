@@ -218,3 +218,20 @@ it('release: Hold after an Authorize won does nothing; two rollback requests ope
     const g = (await store.docGet('t1', 'engine', 'wi_2')).gate;
     assert.strictEqual(g.kind, 'rollback'); assert.strictEqual(g.toSha, 'old1234', 'back to the last good release');
 });
+
+it('live checks: a new endpoint that the site answers with its home page fails verification; the real endpoint passes; unsafe paths are dropped', async () => {
+    const { cleanLiveChecks } = await import('../deploy/release');
+    assert.deepStrictEqual(cleanLiveChecks([{ path: '/api/ping', expect: 200, contains: '"ok"' }, { path: '//evil.example/x' }, { path: '/../etc' }, { path: 'https://evil.example/' }, { path: '/x', expect: 99 }]), [{ path: '/api/ping', expect: 200, contains: '"ok"' }]);
+    process.env.AIDLC_METRICS_ALLOW_HOSTS = 'app.example:443,app.example';
+    try {
+        const site = (body: string, type = 'text/html') => (async () => new Response(body, { status: 200, headers: { 'content-type': type } })) as any;
+        const base = { deployOk: true, deployDetail: 'deployed', config: { healthUrl: 'https://app.example/healthz', smoke: [] }, final: true, liveBase: 'https://app.example', liveChecks: [{ path: '/api/ping', expect: 200, contains: '"ok"' }] };
+        const spa = await verifyRelease({ ...base, fetch: site('<!doctype html><title>Home</title>') });
+        assert.strictEqual(spa.verdict, 'fail', 'the home page answering 200 is not the endpoint');
+        assert.match(spa.checks.find((c) => /this change/.test(c.name))!.detail, /is the change in the app the site serves/);
+        const real = await verifyRelease({ ...base, fetch: site('{"ok": true, "service": "x"}', 'application/json') });
+        assert.strictEqual(real.verdict, 'pass');
+        const noBase = await verifyRelease({ ...base, liveBase: null, fetch: site('{"ok": true}') });
+        assert.strictEqual(noBase.verdict, 'inconclusive', 'cannot check without an address: never a silent pass');
+    } finally { delete process.env.AIDLC_METRICS_ALLOW_HOSTS; }
+});

@@ -12,6 +12,9 @@ export interface VerifyInput {
     deployOk: boolean | null;
     deployDetail: string;
     config: Pick<DeployConfig, 'healthUrl' | 'smoke' | 'sentry'>;
+    /** the change's own endpoints: paths on `liveBase` (the environment's origin), each with a status and maybe a body fragment */
+    liveChecks?: Array<{ path: string; expect: number; contains?: string }>;
+    liveBase?: string | null;
     /** a final check (the window is over) or an early one (only a failure is decisive) */
     final: boolean;
     sentry?: { token: string | null; release: string; previous?: string | null };
@@ -19,14 +22,18 @@ export interface VerifyInput {
     now?: () => number;
 }
 
-async function probe(url: string, expect: number, name: string, f: typeof fetch): Promise<CheckResult> {
+async function probe(url: string, expect: number, name: string, f: typeof fetch, contains?: string): Promise<CheckResult> {
     let u: URL;
     try { u = await assertPublicUrlCore(url, name); }
     catch (e: any) { return { name, ok: null, detail: `not checked — ${String(e?.message || e)}` }; }
     try {
         const r = await f(u, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'sliploop-verifier' } });
-        try { await r.body?.cancel(); } catch { /* the body is not needed */ }
-        return r.status === expect ? { name, ok: true, detail: `${u.host}${u.pathname} → HTTP ${r.status}` } : { name, ok: false, detail: `${u.host}${u.pathname} → HTTP ${r.status}, expected ${expect}` };
+        if (r.status !== expect) { try { await r.body?.cancel(); } catch { /* not needed */ } return { name, ok: false, detail: `${u.host}${u.pathname} → HTTP ${r.status}, expected ${expect}` }; }
+        if (!contains) { try { await r.body?.cancel(); } catch { /* not needed */ } return { name, ok: true, detail: `${u.host}${u.pathname} → HTTP ${r.status}` }; }
+        // A body fragment only the real endpoint returns: a site that answers every path with its home page (200) must not pass.
+        const body = (await r.text().catch(() => '')).slice(0, 64 * 1024);
+        return body.includes(contains) ? { name, ok: true, detail: `${u.host}${u.pathname} → HTTP ${r.status}, response as expected` }
+            : { name, ok: false, detail: `${u.host}${u.pathname} → HTTP ${r.status}, but the response is not the endpoint's (expected it to contain ${JSON.stringify(contains.slice(0, 40))}) — is the change in the app the site serves?` };
     } catch (e: any) { return { name, ok: false, detail: `${u.host}${u.pathname} did not answer (${String(e?.cause?.code || e?.name || e?.message || e).slice(0, 80)})` }; }
 }
 
@@ -58,6 +65,11 @@ export async function verifyRelease(i: VerifyInput): Promise<Verification> {
     const checks: CheckResult[] = [{ name: 'Deploy run', ok: i.deployOk, detail: i.deployDetail }];
     if (i.config.healthUrl) checks.push(await probe(i.config.healthUrl, 200, 'the health URL', f));
     for (const x of i.config.smoke || []) checks.push(await probe(x.url, x.expect, `smoke ${x.url}`.slice(0, 120), f));
+    for (const x of i.liveChecks || []) {
+        const name = `this change: GET ${x.path}`.slice(0, 120);
+        if (!i.liveBase) { checks.push({ name, ok: null, detail: 'not checked — no address is known for this environment (add a health URL)' }); continue; }
+        checks.push(await probe(new URL(x.path, i.liveBase).toString(), x.expect, name, f, x.contains));
+    }
     if (i.final && i.config.sentry && i.sentry) checks.push(await sentryCheck(i.config.sentry, i.sentry, f));
     const live = checks.slice(1);
     let verdict: Verdict;

@@ -132,7 +132,7 @@ function makePushDeployPort(baseBranch: string, fullName: string, tok: RepoToken
             // The engine sometimes emits escaped newlines (literal "\n") in the PR body — unescape so the
             // Markdown renders.
             const md = body.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\t/g, '  ').trim();
-            const title = (md.split('\n').find((l) => l.trim()) || `AIDLC: ${branch}`).replace(/^#+\s*/, '').slice(0, 72);
+            const title = (md.split('\n').find((l) => l.trim()) || `AIDLC: ${branch}`).replace(/^#+\s*/, '').replace(/^(.{0,72})(\s.*)?$/s, (all, head, rest) => (rest ? `${head}…` : all)).slice(0, 73);
             await sh(wt, 'git add -A');
             await sh(wt, `git ${AUTHOR()} commit -m ${shq(title)} --no-verify`);
             const token = await tok.get();

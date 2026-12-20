@@ -39,7 +39,7 @@ export function openApiDocument(base: string): Record<string, unknown> {
             '/v1/runs': {
                 get: op({ id: 'listRuns', summary: 'List runs, newest first', tags: ['Runs'], scope: 'runs:read', key: true,
                     params: [
-                        { name: 'status', in: 'query', schema: { type: 'string' }, description: 'Comma-separated statuses (`queued`, `running`, `paused`, `awaiting_gate`, `awaiting_input`, `failed`, `done`, `closed`) or groups (`waiting`, `progress`).' },
+                        { name: 'status', in: 'query', schema: { type: 'string' }, description: 'Comma-separated statuses (`queued`, `running`, `paused`, `awaiting_gate`, `awaiting_input`, `deploying`, `verifying`, `measuring`, `failed`, `done`, `closed`) or groups (`waiting`, `progress`).' },
                         { name: 'repo', in: 'query', schema: { type: 'string' }, description: '`owner/name` of a connected repository.' },
                         { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
                         { name: 'cursor', in: 'query', schema: { type: 'string' }, description: '`nextCursor` from the previous page.' },
@@ -92,7 +92,7 @@ export function openApiDocument(base: string): Record<string, unknown> {
                     whoMayDecide: { type: ['string', 'null'] }, youMayDecide: { type: 'boolean', description: 'This token can decide it now (its person is allowed, and it has gates:decide).' },
                     approvals: { type: 'object', properties: { required: { type: 'integer' }, have: { type: 'array', items: { type: 'string' } } } } } },
                 Questions: { type: ['object', 'null'], properties: { stage: { type: 'string' }, askedAt: { type: 'string' }, questions: { type: 'array', items: { type: 'string' } } } },
-                RunSummary: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['queued', 'running', 'paused', 'awaiting_gate', 'awaiting_input', 'failed', 'done', 'closed'] }, stage: { type: ['string', 'null'] },
+                RunSummary: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['queued', 'running', 'paused', 'awaiting_gate', 'awaiting_input', 'deploying', 'verifying', 'measuring', 'failed', 'done', 'closed'] }, stage: { type: ['string', 'null'] },
                     gate: { type: ['object', 'null'], properties: { kind: { type: 'string' }, stage: { type: 'string' }, summary: { type: 'string' } } }, repo: { type: ['string', 'null'] }, source: { type: 'string' }, prUrl: { type: ['string', 'null'] }, costTokens: { type: 'integer' }, createdAt: { type: 'string' }, updatedAt: { type: 'string' }, url: { type: 'string' } } },
                 Run: { allOf: [ref('RunSummary'), { type: 'object', properties: { gate: ref('Gate'), questions: ref('Questions'), closed: { type: ['object', 'null'] }, path: { type: 'array', items: { type: 'string' } } } }] },
                 Events: { type: 'object', properties: { events: { type: 'array', items: { type: 'object', properties: { n: { type: 'integer' }, type: { type: 'string' }, seq: { type: 'integer' }, at: { type: 'string' }, payload: {} } } }, last: { type: 'integer' }, more: { type: 'boolean' }, active: { type: 'boolean' } } },

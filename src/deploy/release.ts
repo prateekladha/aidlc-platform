@@ -56,11 +56,24 @@ const short = (sha?: string) => String(sha || '').slice(0, 7);
 const TERMINAL_ENV = new Set(['verified', 'inconclusive', 'failed', 'rolled_back']);
 
 /** What the release looks like from outside — the status shown for the work item while it is past the merge. */
-export function releaseStatusOf(engine: any): 'deploying' | 'measuring' | null {
+export function releaseStatusOf(engine: any): 'deploying' | 'verifying' | 'measuring' | null {
     const st = String(engine?.status?.state || '');
-    if (st === 'releasing') return 'deploying';
+    if (st === 'releasing') return (engine?.release?.envs || []).some((x: any) => x.status === 'verifying') && !(engine?.release?.envs || []).some((x: any) => x.status === 'deploying') ? 'verifying' : 'deploying';
     if (st === 'measuring') return 'measuring';
     return null;
+}
+
+/** The build stage's declared live checks, made safe: plain GET paths on the environment's own site only. */
+export function cleanLiveChecks(raw: unknown): Array<{ path: string; expect: number; contains?: string }> {
+    if (!Array.isArray(raw)) return [];
+    const out: Array<{ path: string; expect: number; contains?: string }> = [];
+    for (const x of raw.slice(0, 5)) {
+        const path = String((x as any)?.path || '').trim(), expect = Number((x as any)?.expect ?? 200), contains = typeof (x as any)?.contains === 'string' ? (x as any).contains.slice(0, 200) : '';
+        if (!/^\/[A-Za-z0-9_\-./~%?=&+,:]*$/.test(path) || path.startsWith('//') || path.includes('..') || path.length > 300) continue;
+        if (!(Number.isInteger(expect) && expect >= 200 && expect <= 599)) continue;
+        out.push({ path, expect, ...(contains ? { contains } : {}) });
+    }
+    return out;
 }
 
 export class ReleaseEngine {
@@ -99,7 +112,7 @@ export class ReleaseEngine {
         const cfg = await this.config(tid, repo.id);
         const at = iso(this.now());
         const base = (e: any): Release => ({ target: cfg?.target || 'none', repo: repo.fullName, prUrl: e.deploy?.prUrl, mergedAt: e.deploy?.mergedAt, createdAt: at, state: 'not_deployed', envs: [], rollbacks: [],
-            config: { target: cfg?.target || 'none', windowMinutes: cfg?.windowMinutes ?? 15, healthUrl: cfg?.healthUrl, smoke: cfg?.smoke || [], stagingHealthUrl: cfg?.stagingHealthUrl, stagingSmoke: cfg?.stagingSmoke || [], workflow: cfg?.workflow, gitops: cfg?.gitops, measureDays: cfg?.measureDays ?? 7, sentry: cfg?.sentry } });
+            config: { target: cfg?.target || 'none', windowMinutes: cfg?.windowMinutes ?? 15, healthUrl: cfg?.healthUrl, smoke: cfg?.smoke || [], stagingHealthUrl: cfg?.stagingHealthUrl, stagingSmoke: cfg?.stagingSmoke || [], liveChecks: cleanLiveChecks(e.dev?.liveChecks), workflow: cfg?.workflow, gitops: cfg?.gitops, measureDays: cfg?.measureDays ?? 7, sentry: cfg?.sentry } });
         if (!cfg || cfg.target === 'none') {
             // Honest end: merged, and nothing here deployed it.
             await this.mut(tid, wid, (e) => { if (e.release) return false; e.release = { ...base(e), state: 'not_deployed', note: 'Merged — not deployed by Sliploop. No deploy target is configured for this repository (Settings → Repositories → Deploy); whatever deploys it runs outside Sliploop and is not verified here.' }; });
@@ -347,7 +360,10 @@ export class ReleaseEngine {
         const prevSha = rel.lastGood?.[env.name] || null;
         // Each environment is checked at its OWN addresses: staging never borrows production's (it would report the old version's health).
         const envCfg = env.name === 'staging' ? { healthUrl: rel.config.stagingHealthUrl, smoke: rel.config.stagingSmoke || [], sentry: undefined } : rel.config;
+        const origin = (u?: string) => { try { return u ? new URL(u).origin : null; } catch { return null; } };
+        const liveBase = env.name === 'staging' ? origin(rel.config.stagingHealthUrl) : (origin(rel.config.healthUrl) || origin(env.envUrl));
         const v = await verifyRelease({ deployOk: deployCheck ? deployCheck.ok : null, deployDetail: deployCheck?.detail || 'deploy observed', config: envCfg, final, fetch: this.d.fetch, now: () => this.now(),
+            liveChecks: rel.config.liveChecks || [], liveBase,
             sentry: rel.config.sentry ? { token: sentryTok, release: env.sha, previous: prevSha } : undefined });
         if (v.verdict === 'fail') { await this.envFailed(tid, wid, env.name, `verification failed: ${v.checks.filter((c) => c.ok === false).map((c) => c.detail).join('; ')}`, { verification: v }); return; }
         if (!final) { await this.setEnv(tid, wid, env.name, { verification: v }, ['verifying']); return; }

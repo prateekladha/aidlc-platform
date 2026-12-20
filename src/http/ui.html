@@ -3519,7 +3519,7 @@ async function topUp(amountInr,btn){ setMsg('s-topupmsg',''); btn.disabled=true;
   btn.disabled=false; }
 
 // ---- tasks ----
-var STATUS_META={closed:['mut','closed'],running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused'],deploying:['acc','deploying'],measuring:['acc','measuring']};
+var STATUS_META={closed:['mut','closed'],running:['acc','running'],queued:['acc','starting'],awaiting_gate:['warn','waiting on you'],awaiting_input:['warn','needs your answer'],failed:['crit','failed'],done:['good','shipped'],paused:['mut','paused'],deploying:['acc','deploying'],verifying:['acc','verifying the release'],measuring:['acc','measuring']};
 function statusChip(st){ var m=STATUS_META[st]||['mut',st||'—']; return '<span class="chip '+m[0]+'">'+(m[0]==='mut'?'':'<span class="dot" style="background:var(--'+(m[0]==='acc'?'accent':m[0])+')"></span> ')+esc(m[1])+'</span>'; }
 function prOf(u){ return u&&/^https:\/\/[^\s"'<>]+$/.test(u)?u:null; }
 // CI on the pull request, as one line: shown wherever someone is about to approve or merge it.
@@ -4240,7 +4240,7 @@ function renderRight(){
       +(pr?'<a class="btn block" href="'+esc(pr)+'" target="_blank" rel="noopener" style="margin-bottom:8px">Review pull request #'+esc(prNum(pr))+' on GitHub ↗</a>':'')
       +(v.resumeGate&&v.canControl?'<p class="gp dim" style="margin-top:0">The last attempt stopped before finishing anything, so '+esc(gateLabel(v.resumeGate.kind))+' is exactly as it was. Go back to it to approve, request changes or reject.</p><div class="actions"><button class="btn pri sm" id="g-resume">↩ Back to '+esc(gateLabel(v.resumeGate.kind))+'</button></div>':'')
       +(e.status?'<div class="actions"><button class="btn sm" id="g-rerun">↻ Re-run '+esc(sl(v.stage))+'</button></div>':(v.canControl?'<div class="actions"><button class="btn sm" id="g-restart">↻ Start again</button></div>':'<p class="gp">It stopped before saving any progress — whoever started it can start it again.</p>'))+'<div class="setmsg" id="g-err"></div></div>';
-  } else if(v.status==='deploying'||v.status==='measuring'){
+  } else if(v.status==='deploying'||v.status==='verifying'||v.status==='measuring'){
     var rr=e.release||{}, ar=e.analyticsResult;
     h='<div class="gatebox run"><div class="gh"><span class="spin"></span><b>'+(v.status==='measuring'?'Measuring the release':esc(RELEASE_LABEL[rr.state]||'Releasing'))+'</b></div><p class="gp">'+(v.status==='measuring'?'Deployed and verified. Analytics &amp; Observability compares the success metric with its baseline'+(ar?' until '+esc(fmtWhen(ar.windowEndsAt)):'')+'.':'Your pipeline is deploying '+esc(String(rr.mergeSha||'').slice(0,7))+'; Sliploop is watching it and verifies it from outside before it counts.')+'</p><div class="actions"><button class="btn sm" data-goto-release="1">Release details</button></div></div>';
   } else if(v.status==='done'){

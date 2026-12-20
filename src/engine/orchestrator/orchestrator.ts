@@ -1136,8 +1136,8 @@ export class Supervisor implements Orchestrator {
     private makeMergeGate(wi: WorkItem, stage: Stage): Gate {
         const pr = wi.deploy?.prUrl;
         const summary = pr
-            ? `PR opened for "${wi.title}" — review + MERGE it on GitHub, then confirm here. Nothing is deployed until it is merged. ${pr}`
-            : `PR opened for "${wi.title}" — merge it, then confirm here. Nothing is deployed until it is merged.`;
+            ? `The pull request for "${wi.title}" is approved — merge it (here, or on GitHub). Nothing is deployed until it is merged; after the merge, a repository with a deploy target is deployed and verified. ${pr}`
+            : `The change for "${wi.title}" is approved — merge it. Nothing is deployed until it is merged.`;
         return { workItemId: wi.id, stage, kind: 'merge_confirmation', summary, createdAt: new Date().toISOString() };
     }
 

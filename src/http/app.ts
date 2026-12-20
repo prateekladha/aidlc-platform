@@ -2597,7 +2597,7 @@ export function createApp(opts: AppOptions): App {
                 if (all.some((r) => r.workItemId === wid && (r.state === 'running' || r.state === 'queued'))) return send(res, 409, { error: 'a step is already running for this work item — wait for it to finish' });
                 // While its release deploys or is measured, the work item's state belongs to the release: re-running a stage
                 // now would race it. (Gates the release opens are decided as usual.)
-                if (verb !== 'gate' && releaseStatusOf(engine)) return send(res, 409, { error: releaseStatusOf(engine) === 'deploying' ? 'this change is being deployed and verified — wait for the release to finish (or roll it back from the Release tab)' : 'this release is being measured — wait for the Analytics result' });
+                if (verb !== 'gate' && releaseStatusOf(engine)) return send(res, 409, { error: releaseStatusOf(engine) !== 'measuring' ? 'this change is being deployed and verified — wait for the release to finish (or roll it back from the Release tab)' : 'this release is being measured — wait for the Analytics result' });
                 const by = auth.user.email;
                 const st = String(engine.status?.state || '');
                 let action: RunAction; let detail: Record<string, unknown> = {};
@@ -3313,7 +3313,7 @@ export function createApp(opts: AppOptions): App {
      *  server. Filters: q (title or request text), status (a group: waiting | progress | done | failed | closed, or a
      *  raw status), source (web | ci | ticket | schedule | …), has=prd. Counts per status group come with every page. */
     type WiFilter = { q?: string; status?: string; source?: string; has?: string; limit?: number; offset?: number };
-    const STATUS_GROUPS: Record<string, string[]> = { waiting: ['awaiting_gate', 'awaiting_input'], progress: ['running', 'queued', 'paused', 'deploying', 'measuring'], done: ['done'], failed: ['failed'], closed: ['closed'] };
+    const STATUS_GROUPS: Record<string, string[]> = { waiting: ['awaiting_gate', 'awaiting_input'], progress: ['running', 'queued', 'paused', 'deploying', 'verifying', 'measuring'], done: ['done'], failed: ['failed'], closed: ['closed'] };
     async function workItemList(tid: string, f: WiFilter = {}) {
         const ctx = ctxFor(tid);
         const limit = Math.min(100, Math.max(1, Number(f.limit) || 100)), offset = Math.max(0, Number(f.offset) || 0);
@@ -3652,7 +3652,7 @@ export function createApp(opts: AppOptions): App {
             dora: doraOf(rows.flatMap((r) => [r.engine?.release, ...(r.engine?.pastReleases || [])].filter(Boolean).map((rel: any) => ({ createdAt: r.wi.createdAt, release: rel })))),
             releases: rows.filter((r) => r.engine?.release && r.engine.release.state !== 'not_deployed').sort((a, b) => (String(a.engine.release.createdAt) < String(b.engine.release.createdAt) ? 1 : -1)).slice(0, 10)
                 .map((r) => ({ id: r.wi.id, title: r.wi.title, state: r.engine.release.state, at: r.engine.release.createdAt, sha: String(r.engine.release.mergeSha || '').slice(0, 7), verdict: r.engine.analyticsResult?.verdict || null })),
-            delivery: { workItems: rows.length, shipped: done.length, inFlight: rows.filter((r) => ['running', 'awaiting_gate', 'awaiting_input', 'paused', 'queued', 'deploying', 'measuring'].includes(r.sum.status)).length, failed: rows.filter((r) => r.sum.status === 'failed').length,
+            delivery: { workItems: rows.length, shipped: done.length, inFlight: rows.filter((r) => ['running', 'awaiting_gate', 'awaiting_input', 'paused', 'queued', 'deploying', 'verifying', 'measuring'].includes(r.sum.status)).length, failed: rows.filter((r) => r.sum.status === 'failed').length,
                 waitingOnHuman: rows.filter((r) => r.sum.status === 'awaiting_gate' || r.sum.status === 'awaiting_input').length,
                 leadTimeHours: median(done.map(hours)), autonomyRate: done.length ? Math.round((done.filter((r) => !reworked(r)).length / done.length) * 100) : null,
                 tokens, tokensPerStep: steps.length ? Math.round(tokens / steps.length) : null,
